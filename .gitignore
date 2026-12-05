@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

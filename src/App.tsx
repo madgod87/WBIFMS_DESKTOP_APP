@@ -1,0 +1,210 @@
+import React, { useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { api, isTauriRuntime } from "./api/tauri";
+import type { AppSettings, BillDetail, NavTab } from "./types/wbifms";
+import { currentIndianFY } from "./utils/format";
+import { Sidebar } from "./components/Sidebar";
+import { DashboardView } from "./components/DashboardView";
+import { AllotmentImportView } from "./components/AllotmentImportView";
+import { BillEntryView } from "./components/BillEntryView";
+import { BillsRegisterView } from "./components/BillsRegisterView";
+import { HoaMasterView } from "./components/HoaMasterView";
+import { SettingsView } from "./components/SettingsView";
+import { SanctionPrintModal } from "./components/SanctionPrintModal";
+
+interface Toast {
+  id: number;
+  message: string;
+  type: "success" | "error" | "info";
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const [financialYear, setFinancialYear] = useState<string>(currentIndianFY());
+  const [availableFYs, setAvailableFYs] = useState<string[]>([currentIndianFY()]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [quickBillHoa, setQuickBillHoa] = useState<string | undefined>(undefined);
+  const [printBill, setPrintBill] = useState<BillDetail | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const notify = (message: string, type: "success" | "error" | "info" = "info") => {
+    setToast({ id: Date.now(), message, type });
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 5500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const loadGlobalMeta = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const [fys, cfg] = await Promise.all([
+        api.listFinancialYears(),
+        api.getSettings(),
+      ]);
+      if (fys.length > 0) setAvailableFYs(fys);
+      setSettings(cfg);
+      if (cfg.default_fy && fys.includes(cfg.default_fy)) {
+        setFinancialYear(cfg.default_fy);
+      }
+    } catch (err) {
+      notify(`Startup error: ${String(err)}`, "error");
+    }
+  };
+
+  useEffect(() => {
+    loadGlobalMeta();
+  }, []);
+
+  // F1-F6 keyboard navigation for fast office usage
+  useEffect(() => {
+    const map: Record<string, NavTab> = {
+      F1: "dashboard",
+      F2: "allotments",
+      F3: "bill-entry",
+      F4: "bills",
+      F5: "hoa-master",
+      F6: "settings",
+    };
+    const handler = (e: KeyboardEvent) => {
+      if (map[e.key]) {
+        e.preventDefault();
+        setActiveTab(map[e.key]);
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
+
+  const handleDataChanged = () => {
+    setRefreshTick((v) => v + 1);
+    api
+      .listFinancialYears()
+      .then((fys) => {
+        if (fys.length > 0) setAvailableFYs(fys);
+      })
+      .catch(() => {});
+  };
+
+  const handleCompileTypstFromModal = async (billNo: string) => {
+    try {
+      const res = await api.generateSanctionPdf(billNo);
+      notify(res.message, res.typst_used ? "success" : "info");
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-slate-50">
+      <Sidebar
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+        financialYear={financialYear}
+        availableFYs={availableFYs}
+        onChangeFY={setFinancialYear}
+      />
+
+      <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {!isTauriRuntime() && (
+          <div className="bg-amber-100 border-b border-amber-300 px-6 py-2 text-xs text-amber-900">
+            Running in browser preview mode without Rust backend. Launch via{" "}
+            <code className="font-mono font-bold">npm run tauri dev</code> to use SQLite, PDF
+            parsing, and Excel exports.
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto p-6">
+          {activeTab === "dashboard" && (
+            <DashboardView
+              key={`dash-${refreshTick}`}
+              financialYear={financialYear}
+              onNotify={notify}
+              onQuickBill={(hoa) => {
+                setQuickBillHoa(hoa);
+                setActiveTab("bill-entry");
+              }}
+            />
+          )}
+
+          {activeTab === "allotments" && (
+            <AllotmentImportView
+              financialYear={financialYear}
+              onNotify={notify}
+              onDataChanged={handleDataChanged}
+            />
+          )}
+
+          {activeTab === "bill-entry" && (
+            <BillEntryView
+              financialYear={financialYear}
+              initialHoa={quickBillHoa}
+              onNotify={notify}
+              onBillCreated={handleDataChanged}
+              onOpenPrintPreview={(bill) => setPrintBill(bill)}
+            />
+          )}
+
+          {activeTab === "bills" && (
+            <BillsRegisterView
+              key={`bills-${refreshTick}`}
+              financialYear={financialYear}
+              onNotify={notify}
+              onDataChanged={handleDataChanged}
+              onOpenPrintPreview={(bill) => setPrintBill(bill)}
+            />
+          )}
+
+          {activeTab === "hoa-master" && <HoaMasterView onNotify={notify} />}
+
+          {activeTab === "settings" && (
+            <SettingsView
+              onNotify={notify}
+              onSettingsSaved={(cfg) => setSettings(cfg)}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 max-w-md rounded-xl shadow-lg border px-4 py-3 flex items-start gap-2.5 text-sm ${
+            toast.type === "success"
+              ? "bg-emerald-900 text-white border-emerald-700"
+              : toast.type === "error"
+              ? "bg-red-900 text-white border-red-700"
+              : "bg-navy-900 text-white border-navy-800"
+          }`}
+        >
+          {toast.type === "success" && (
+            <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+          )}
+          {toast.type === "error" && (
+            <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+          )}
+          {toast.type === "info" && (
+            <Info className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
+          )}
+          <span className="flex-1 text-xs leading-relaxed">{toast.message}</span>
+          <button onClick={() => setToast(null)} className="opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Printable A4 Sanction Order Modal */}
+      {printBill && settings && (
+        <SanctionPrintModal
+          bill={printBill}
+          settings={settings}
+          onClose={() => setPrintBill(null)}
+          onCompileTypst={handleCompileTypstFromModal}
+        />
+      )}
+    </div>
+  );
+}

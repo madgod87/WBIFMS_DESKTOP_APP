@@ -1,0 +1,200 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoaMaster {
+    pub hoa_accounting: String,
+    pub hoa_wbifms_raw: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllotmentRecord {
+    pub allotment_key: String,
+    pub wbifms_allotment_id: String,
+    pub hoa_accounting: String,
+    pub hoa_description: String,
+    pub financial_year: String,
+    pub allotment_date: String,
+    pub memo_no: String,
+    pub allotted_amount: f64,
+    pub withdrawal: f64,
+    pub net_allotted: f64,
+    pub total_billed: f64,
+    pub remaining_balance: f64,
+    pub imported_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManualAllotmentInput {
+    pub wbifms_allotment_id: String,
+    pub hoa_raw_or_accounting: String,
+    pub hoa_description: Option<String>,
+    pub financial_year: String,
+    pub allotment_date: String,
+    pub memo_no: String,
+    pub allotted_amount: f64,
+    pub withdrawal: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedAllotmentRow {
+    pub allotment_key: String,
+    pub wbifms_allotment_id: String,
+    pub hoa_wbifms_raw: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub allotment_date: String,
+    pub memo_no: String,
+    pub allotted_amount: f64,
+    pub withdrawal: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfParsePreview {
+    pub detected_fy: String,
+    pub records: Vec<ParsedAllotmentRow>,
+    pub warnings: Vec<String>,
+    pub raw_text_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllotmentImportSummary {
+    pub inserted_count: usize,
+    pub updated_count: usize,
+    pub unchanged_count: usize,
+    pub total_parsed: usize,
+    pub new_allotments: Vec<ParsedAllotmentRow>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoaClosingBalance {
+    pub hoa_accounting: String,
+    pub hoa_description: String,
+    pub financial_year: String,
+    pub allotment_count: i64,
+    pub total_allotted: f64,
+    pub total_withdrawal: f64,
+    pub total_net_allotted: f64,
+    pub total_expenditure: f64,
+    pub closing_balance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardStats {
+    pub financial_year: String,
+    pub total_net_allotted: f64,
+    pub total_expenditure: f64,
+    pub total_closing_balance: f64,
+    pub total_bills: i64,
+    pub total_allotments: i64,
+    pub hoa_balances: Vec<HoaClosingBalance>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeneficiaryInput {
+    pub beneficiary_name: String,
+    pub amount: f64,
+    pub grn_number: String,
+    pub challan_no: String,
+    pub challan_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeneficiaryRow {
+    pub id: i64,
+    pub bill_no: String,
+    pub beneficiary_name: String,
+    pub amount: f64,
+    pub grn_number: String,
+    pub challan_no: String,
+    pub challan_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillAllotmentChargeInput {
+    pub allotment_key: String,
+    pub amount_charged: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillAllotmentChargeRow {
+    pub id: i64,
+    pub bill_no: String,
+    pub allotment_key: String,
+    pub wbifms_allotment_id: String,
+    pub memo_no: String,
+    pub allotment_date: String,
+    pub amount_charged: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateBillRequest {
+    pub bill_no: String,
+    pub bill_date: String,
+    pub bill_type: String, // "STANDARD" or "EMD"
+    pub sanction_order_no: String,
+    pub sanction_date: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub purpose_text: String,
+    pub beneficiaries: Vec<BeneficiaryInput>,
+    pub allotment_charges: Vec<BillAllotmentChargeInput>,
+    pub allow_overdraft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillSummary {
+    pub bill_no: String,
+    pub bill_date: String,
+    pub bill_type: String,
+    pub sanction_order_no: String,
+    pub sanction_date: String,
+    pub hoa_accounting: String,
+    pub hoa_description: String,
+    pub financial_year: String,
+    pub purpose_text: String,
+    pub total_amount: f64,
+    pub beneficiary_count: i64,
+    pub allotment_keys_csv: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillDetail {
+    pub bill_no: String,
+    pub bill_date: String,
+    pub bill_type: String,
+    pub sanction_order_no: String,
+    pub sanction_date: String,
+    pub hoa_accounting: String,
+    pub hoa_description: String,
+    pub financial_year: String,
+    pub purpose_text: String,
+    pub total_amount: f64,
+    pub total_amount_words: String,
+    pub beneficiaries: Vec<BeneficiaryRow>,
+    pub allotment_charges: Vec<BillAllotmentChargeRow>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub output_base_dir: String,
+    pub office_name: String,
+    pub office_address: String,
+    pub ddo_designation: String,
+    pub ddo_code: String,
+    pub treasury_name: String,
+    pub typst_binary_path: String,
+    pub default_fy: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SanctionPdfResult {
+    pub bill_folder: String,
+    pub pdf_path: Option<String>,
+    pub json_path: String,
+    pub typst_used: bool,
+    pub message: String,
+}

@@ -1,0 +1,326 @@
+import React, { useEffect, useState } from "react";
+import {
+  Download,
+  RefreshCw,
+  Search,
+  Wallet,
+  ArrowDownCircle,
+  IndianRupee,
+  FileSpreadsheet,
+  ChevronDown,
+  ChevronRight,
+} from "lucide-react";
+import { api } from "../api/tauri";
+import type { AllotmentRecord, DashboardStats } from "../types/wbifms";
+import { formatINR } from "../utils/format";
+
+interface DashboardViewProps {
+  financialYear: string;
+  onNotify: (msg: string, type?: "success" | "error" | "info") => void;
+  onQuickBill: (hoa: string) => void;
+}
+
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  financialYear,
+  onNotify,
+  onQuickBill,
+}) => {
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [expandedHoa, setExpandedHoa] = useState<string | null>(null);
+  const [hoaAllotments, setHoaAllotments] = useState<AllotmentRecord[]>([]);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const data = await api.getDashboardStats(financialYear);
+      setStats(data);
+    } catch (err) {
+      onNotify(`Failed loading dashboard: ${String(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+    setExpandedHoa(null);
+  }, [financialYear]);
+
+  const toggleExpand = async (hoa: string) => {
+    if (expandedHoa === hoa) {
+      setExpandedHoa(null);
+      return;
+    }
+    setExpandedHoa(hoa);
+    try {
+      const rows = await api.listAllotments(financialYear, hoa);
+      setHoaAllotments(rows);
+    } catch (err) {
+      onNotify(`Failed loading allotments: ${String(err)}`, "error");
+    }
+  };
+
+  const handleExportExcel = async () => {
+    try {
+      const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+      const outPath = await api.pickSaveExcelPath(`Closing_Balance_${safeFy}.xlsx`);
+      if (!outPath) return;
+      const saved = await api.exportClosingBalanceExcel(financialYear, outPath);
+      onNotify(`Closing Balance Excel saved to ${saved}`, "success");
+    } catch (err) {
+      onNotify(`Excel export failed: ${String(err)}`, "error");
+    }
+  };
+
+  const filtered = (stats?.hoa_balances ?? []).filter(
+    (h) =>
+      h.hoa_accounting.toLowerCase().includes(search.toLowerCase()) ||
+      h.hoa_description.toLowerCase().includes(search.toLowerCase())
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-navy-900">
+            Closing Balance Dashboard
+          </h2>
+          <p className="text-sm text-slate-500">
+            Live SQLite balance views across Heads of Account ({financialYear === "ALL" ? "All FYs" : `FY ${financialYear}`})
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={loadData}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <button
+            onClick={handleExportExcel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-sm"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Export Closing Balance (.xlsx)
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs uppercase tracking-wider">
+            <span>Net Allotted</span>
+            <ArrowDownCircle className="w-4 h-4 text-sky-600" />
+          </div>
+          <div className="mt-2 text-xl font-bold text-slate-900 font-mono">
+            {formatINR(stats?.total_net_allotted ?? 0)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            {stats?.total_allotments ?? 0} allotment entries
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs uppercase tracking-wider">
+            <span>Total Expenditure</span>
+            <IndianRupee className="w-4 h-4 text-amber-600" />
+          </div>
+          <div className="mt-2 text-xl font-bold text-slate-900 font-mono">
+            {formatINR(stats?.total_expenditure ?? 0)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            {stats?.total_bills ?? 0} bills booked
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-teal-200 p-4 shadow-sm bg-teal-50/30">
+          <div className="flex items-center justify-between text-teal-800 text-xs uppercase tracking-wider font-semibold">
+            <span>Closing Balance</span>
+            <Wallet className="w-4 h-4 text-teal-600" />
+          </div>
+          <div className="mt-2 text-xl font-bold text-teal-900 font-mono">
+            {formatINR(stats?.total_closing_balance ?? 0)}
+          </div>
+          <div className="mt-1 text-xs text-teal-700">
+            Available across {stats?.hoa_balances.length ?? 0} HOAs
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs uppercase tracking-wider">
+            <span>Utilization Rate</span>
+            <Download className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="mt-2 text-xl font-bold text-slate-900 font-mono">
+            {stats && stats.total_net_allotted > 0
+              ? `${((stats.total_expenditure / stats.total_net_allotted) * 100).toFixed(1)}%`
+              : "0.0%"}
+          </div>
+          <div className="mt-2 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-teal-600 rounded-full"
+              style={{
+                width: `${
+                  stats && stats.total_net_allotted > 0
+                    ? Math.min(100, (stats.total_expenditure / stats.total_net_allotted) * 100)
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* HOA Closing Balance Table */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-semibold text-slate-800">
+            Head of Account Wise Closing Balance
+          </h3>
+          <div className="relative w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              placeholder="Search HOA or description..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
+              <tr>
+                <th className="py-2.5 px-3 text-left w-8"></th>
+                <th className="py-2.5 px-3 text-left">Head of Account</th>
+                <th className="py-2.5 px-3 text-left">Description</th>
+                <th className="py-2.5 px-3 text-right">Net Allotted</th>
+                <th className="py-2.5 px-3 text-right">Expenditure</th>
+                <th className="py-2.5 px-3 text-right">Closing Balance</th>
+                <th className="py-2.5 px-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                    No allotment data found for this Financial Year. Import a WBIFMS{" "}
+                    <span className="font-mono text-slate-600">ddoWiseAllotment.pdf</span>{" "}
+                    or add a manual allotment to get started.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((h) => {
+                  const isExpanded = expandedHoa === h.hoa_accounting;
+                  const lowBalance = h.closing_balance < 0;
+                  return (
+                    <React.Fragment key={`${h.hoa_accounting}-${h.financial_year}`}>
+                      <tr className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-3">
+                          <button
+                            onClick={() => toggleExpand(h.hoa_accounting)}
+                            className="text-slate-500 hover:text-slate-900"
+                            title="Show Sanction IDs under this HOA"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-navy-900">
+                          {h.hoa_accounting}
+                          <span className="ml-2 text-[11px] font-sans font-normal text-slate-400">
+                            ({h.allotment_count})
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 max-w-xs truncate">
+                          {h.hoa_description || <span className="italic text-slate-400">—</span>}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          {formatINR(h.total_net_allotted)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-amber-700">
+                          {formatINR(h.total_expenditure)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-semibold ${
+                            lowBalance ? "text-red-600" : "text-emerald-700"
+                          }`}
+                        >
+                          {formatINR(h.closing_balance)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            onClick={() => onQuickBill(h.hoa_accounting)}
+                            className="text-xs px-2.5 py-1 rounded-md bg-navy-900 text-white hover:bg-navy-800"
+                          >
+                            + Bill
+                          </button>
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={7} className="px-8 py-3">
+                            <div className="text-xs font-semibold text-slate-600 mb-2">
+                              Sanction / Allotment IDs under {h.hoa_accounting}
+                            </div>
+                            <table className="w-full text-xs border border-slate-200 bg-white rounded-md overflow-hidden">
+                              <thead className="bg-slate-100 text-slate-600">
+                                <tr>
+                                  <th className="py-1.5 px-2.5 text-left">Allotment ID</th>
+                                  <th className="py-1.5 px-2.5 text-left">Date</th>
+                                  <th className="py-1.5 px-2.5 text-left">Memo / GO No</th>
+                                  <th className="py-1.5 px-2.5 text-right">Net Allotted</th>
+                                  <th className="py-1.5 px-2.5 text-right">Billed</th>
+                                  <th className="py-1.5 px-2.5 text-right">Remaining</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {hoaAllotments.map((a) => (
+                                  <tr key={a.allotment_key}>
+                                    <td className="py-1.5 px-2.5 font-mono font-medium">
+                                      {a.wbifms_allotment_id}
+                                    </td>
+                                    <td className="py-1.5 px-2.5">{a.allotment_date}</td>
+                                    <td className="py-1.5 px-2.5">{a.memo_no || "—"}</td>
+                                    <td className="py-1.5 px-2.5 text-right font-mono">
+                                      {formatINR(a.net_allotted)}
+                                    </td>
+                                    <td className="py-1.5 px-2.5 text-right font-mono">
+                                      {formatINR(a.total_billed)}
+                                    </td>
+                                    <td
+                                      className={`py-1.5 px-2.5 text-right font-mono font-semibold ${
+                                        a.remaining_balance <= 0
+                                          ? "text-red-600"
+                                          : "text-emerald-700"
+                                      }`}
+                                    >
+                                      {formatINR(a.remaining_balance)}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
