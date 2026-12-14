@@ -1,6 +1,5 @@
 use crate::models::{AllotmentRecord, BillSummary, HoaClosingBalance};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Formula, Workbook};
-use std::path::Path;
 
 const INR_EXCEL_FMT: &str = r###"[>=10000000]"₹"##\,##\,##\,##0.00;[>=100000]"₹"##\,##\,##0.00;"₹"#,##0.00"###;
 
@@ -60,13 +59,12 @@ fn make_styles() -> (Format, Format, Format, Format, Format, Format, Format) {
     )
 }
 
-pub fn export_closing_balance_xlsx(
-    output_path: &Path,
+pub fn export_closing_balance_bytes(
     office_name: &str,
     financial_year: &str,
     hoa_balances: &[HoaClosingBalance],
     allotments: &[AllotmentRecord],
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let mut workbook = Workbook::new();
     let (title_fmt, subtitle_fmt, header_fmt, cell_text, cell_num, total_label, total_num) =
         make_styles();
@@ -153,7 +151,7 @@ pub fn export_closing_balance_xlsx(
     }
 
     if !hoa_balances.is_empty() {
-        let last_data_row = row_idx; // 1-indexed Excel row number for last data row
+        let last_data_row = row_idx;
         sheet1
             .write_string_with_format(row_idx, 4, "GRAND TOTAL", &total_label)
             .map_err(|e| e.to_string())?;
@@ -205,8 +203,7 @@ pub fn export_closing_balance_xlsx(
             .map_err(|e| e.to_string())?;
     }
 
-    let mut r2: u32 = 3;
-    for a in allotments {
+    for (r2, a) in (3_u32..).zip(allotments.iter()) {
         sheet2
             .write_string_with_format(r2, 0, &a.wbifms_allotment_id, &cell_text)
             .map_err(|e| e.to_string())?;
@@ -237,7 +234,6 @@ pub fn export_closing_balance_xlsx(
         sheet2
             .write_number_with_format(r2, 9, a.remaining_balance, &cell_num)
             .map_err(|e| e.to_string())?;
-        r2 += 1;
     }
 
     let widths2 = [18.0, 28.0, 12.0, 14.0, 24.0, 18.0, 16.0, 18.0, 18.0, 20.0];
@@ -248,18 +244,15 @@ pub fn export_closing_balance_xlsx(
     }
 
     workbook
-        .save(output_path)
-        .map_err(|e| format!("Failed saving Excel workbook: {}", e))?;
-
-    Ok(output_path.display().to_string())
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating Excel workbook: {}", e))
 }
 
-pub fn export_bill_register_xlsx(
-    output_path: &Path,
+pub fn export_bill_register_bytes(
     office_name: &str,
     financial_year: &str,
     bills: &[BillSummary],
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let mut workbook = Workbook::new();
     let (title_fmt, subtitle_fmt, header_fmt, cell_text, cell_num, total_label, total_num) =
         make_styles();
@@ -362,8 +355,6 @@ pub fn export_bill_register_xlsx(
     }
 
     workbook
-        .save(output_path)
-        .map_err(|e| format!("Failed saving Bill Register Excel: {}", e))?;
-
-    Ok(output_path.display().to_string())
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating Bill Register Excel: {}", e))
 }

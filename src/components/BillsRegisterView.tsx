@@ -7,7 +7,7 @@ import {
   Printer,
   FileSpreadsheet,
 } from "lucide-react";
-import { api } from "../api/tauri";
+import { api } from "../api/client";
 import type { BillDetail, BillSummary } from "../types/wbifms";
 import { formatINR } from "../utils/format";
 
@@ -60,7 +60,9 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     try {
       const res = await api.generateSanctionPdf(billNo);
       onNotify(res.message, res.typst_used ? "success" : "info");
-      if (!res.typst_used) {
+      if (res.typst_used) {
+        await api.downloadSanctionPdf(billNo);
+      } else {
         const detail = await api.getBillDetail(billNo);
         onOpenPrintPreview(detail);
       }
@@ -80,11 +82,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 
   const handleExportRegister = async () => {
     try {
-      const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
-      const outPath = await api.pickSaveExcelPath(`Bill_Register_${safeFy}.xlsx`);
-      if (!outPath) return;
-      const saved = await api.exportBillRegisterExcel(financialYear, outPath);
-      onNotify(`Bill Register exported to ${saved}`, "success");
+      const saved = await api.downloadBillRegisterExcel(financialYear);
+      onNotify(`Downloaded ${saved}`, "success");
     } catch (err) {
       onNotify(String(err), "error");
     }

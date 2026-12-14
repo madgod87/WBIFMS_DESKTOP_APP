@@ -148,10 +148,21 @@ fn current_indian_fy() -> String {
     }
 }
 
+pub fn default_output_base_dir() -> String {
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(docs) = user_dirs.document_dir() {
+            return docs.join("WBIFMS_Bills").display().to_string();
+        }
+        return user_dirs.home_dir().join("WBIFMS_Bills").display().to_string();
+    }
+    "WBIFMS_Bills".to_string()
+}
+
 fn seed_default_settings(conn: &Connection) -> Result<(), String> {
     let default_fy = current_indian_fy();
+    let default_dir = default_output_base_dir();
     let defaults = [
-        ("output_base_dir", r"D:\WBIFMS_Bills"),
+        ("output_base_dir", default_dir.as_str()),
         ("office_name", "OFFICE OF THE BLOCK DEVELOPMENT OFFICER"),
         ("office_address", "Krishnanagar, Nadia, West Bengal"),
         ("ddo_designation", "Block Development Officer"),
@@ -179,8 +190,9 @@ pub fn get_settings(conn: &Connection) -> Result<AppSettings, String> {
         )
         .unwrap_or_else(|_| fallback.to_string())
     };
+    let default_dir = default_output_base_dir();
     Ok(AppSettings {
-        output_base_dir: fetch("output_base_dir", r"D:\WBIFMS_Bills"),
+        output_base_dir: fetch("output_base_dir", &default_dir),
         office_name: fetch("office_name", "OFFICE OF THE BLOCK DEVELOPMENT OFFICER"),
         office_address: fetch("office_address", "West Bengal"),
         ddo_designation: fetch("ddo_designation", "Block Development Officer"),
@@ -685,26 +697,32 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         return Err(format!("Bill No '{}' already exists.", bill_no));
     }
 
-    // Overdraft check against live balances inside the same transaction
+    // Overdraft check against live balances inside the same transaction (aggregated by allotment_key)
     if !req.allow_overdraft {
+        let mut requested_by_key: std::collections::BTreeMap<String, i64> =
+            std::collections::BTreeMap::new();
         for charge in &req.allotment_charges {
+            let key = charge.allotment_key.trim().to_string();
+            let req_paise = (charge.amount_charged * 100.0).round() as i64;
+            if req_paise > 0 {
+                *requested_by_key.entry(key).or_insert(0) += req_paise;
+            }
+        }
+        for (key, req_paise) in requested_by_key {
             let rem: Option<f64> = tx
                 .query_row(
                     "SELECT remaining_balance FROM v_allotment_balances WHERE allotment_key = ?1",
-                    params![charge.allotment_key],
+                    params![key],
                     |r| r.get(0),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let rem_val = rem.ok_or_else(|| {
-                format!("Allotment key '{}' not found.", charge.allotment_key)
-            })?;
+            let rem_val = rem.ok_or_else(|| format!("Allotment key '{}' not found.", key))?;
             let rem_paise = (rem_val * 100.0).round() as i64;
-            let req_paise = (charge.amount_charged * 100.0).round() as i64;
             if req_paise > rem_paise {
                 return Err(format!(
                     "OVERDRAFT BLOCKED: Allotment '{}' has only ₹{:.2} remaining, cannot charge ₹{:.2}.",
-                    charge.allotment_key,
+                    key,
                     rem_paise as f64 / 100.0,
                     req_paise as f64 / 100.0
                 ));

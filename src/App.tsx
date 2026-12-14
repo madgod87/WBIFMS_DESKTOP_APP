@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
-import { api, isTauriRuntime } from "./api/tauri";
+import { api } from "./api/client";
 import type { AppSettings, BillDetail, NavTab } from "./types/wbifms";
 import { currentIndianFY } from "./utils/format";
 import { Sidebar } from "./components/Sidebar";
@@ -27,6 +27,7 @@ export default function App() {
   const [printBill, setPrintBill] = useState<BillDetail | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [serverOnline, setServerOnline] = useState(true);
 
   const notify = (message: string, type: "success" | "error" | "info" = "info") => {
     setToast({ id: Date.now(), message, type });
@@ -39,19 +40,20 @@ export default function App() {
   }, [toast]);
 
   const loadGlobalMeta = async () => {
-    if (!isTauriRuntime()) return;
     try {
       const [fys, cfg] = await Promise.all([
         api.listFinancialYears(),
         api.getSettings(),
       ]);
+      setServerOnline(true);
       if (fys.length > 0) setAvailableFYs(fys);
       setSettings(cfg);
       if (cfg.default_fy && fys.includes(cfg.default_fy)) {
         setFinancialYear(cfg.default_fy);
       }
     } catch (err) {
-      notify(`Startup error: ${String(err)}`, "error");
+      setServerOnline(false);
+      notify(`Server connection error: ${String(err)}`, "error");
     }
   };
 
@@ -93,6 +95,9 @@ export default function App() {
     try {
       const res = await api.generateSanctionPdf(billNo);
       notify(res.message, res.typst_used ? "success" : "info");
+      if (res.typst_used) {
+        await api.downloadSanctionPdf(billNo);
+      }
     } catch (err) {
       notify(String(err), "error");
     }
@@ -102,18 +107,27 @@ export default function App() {
     <div className="h-screen w-screen flex overflow-hidden bg-slate-50">
       <Sidebar
         activeTab={activeTab}
-        onSelect={setActiveTab}
+        onSelect={(tab) => {
+          if (tab !== "bill-entry") setQuickBillHoa(undefined);
+          setActiveTab(tab);
+        }}
         financialYear={financialYear}
         availableFYs={availableFYs}
         onChangeFY={setFinancialYear}
       />
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {!isTauriRuntime() && (
-          <div className="bg-amber-100 border-b border-amber-300 px-6 py-2 text-xs text-amber-900">
-            Running in browser preview mode without Rust backend. Launch via{" "}
-            <code className="font-mono font-bold">npm run tauri dev</code> to use SQLite, PDF
-            parsing, and Excel exports.
+        {!serverOnline && (
+          <div className="bg-amber-100 border-b border-amber-300 px-6 py-2 text-xs text-amber-900 flex items-center justify-between">
+            <span>
+              Local WBIFMS server is unreachable or stopped. Start or restart it from the system tray icon, then click Retry.
+            </span>
+            <button
+              onClick={loadGlobalMeta}
+              className="px-2.5 py-1 bg-amber-900 text-white rounded font-medium hover:bg-amber-800"
+            >
+              Retry
+            </button>
           </div>
         )}
 

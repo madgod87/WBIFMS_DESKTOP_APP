@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import React, { useEffect, useRef, useState } from "react";
 import {
   FileUp,
   CheckCircle2,
@@ -8,7 +7,7 @@ import {
   Terminal,
   UploadCloud,
 } from "lucide-react";
-import { api, isTauriRuntime } from "../api/tauri";
+import { api } from "../api/client";
 import type {
   AllotmentImportSummary,
   AllotmentRecord,
@@ -42,6 +41,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [showRawText, setShowRawText] = useState(false);
   const [showManual, setShowManual] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Manual allotment form
   const [mId, setMId] = useState("");
@@ -65,40 +65,11 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     loadAllotments();
   }, [financialYear]);
 
-  // Native Tauri v2 Drag & Drop handler for ddoWiseAllotment.pdf
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let unlisten: (() => void) | undefined;
-
-    getCurrentWebview()
-      .onDragDropEvent((event) => {
-        if (event.payload.type === "over") {
-          setIsDragging(true);
-        } else if (event.payload.type === "leave") {
-          setIsDragging(false);
-        } else if (event.payload.type === "drop") {
-          setIsDragging(false);
-          const dropped = event.payload.paths?.[0];
-          if (dropped) {
-            handleParsePath(dropped);
-          }
-        }
-      })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, [overrideFy]);
-
-  const handleParsePath = async (filePath: string) => {
-    setSelectedFile(filePath);
+  const handleParseFile = async (file: File) => {
+    setSelectedFile(file.name);
     setImportSummary(null);
     try {
-      const res = await api.previewAllotmentFile(filePath, overrideFy);
+      const res = await api.previewAllotmentFile(file, overrideFy);
       setPreview(res);
       if (res.records.length > 0) {
         onNotify(
@@ -116,10 +87,34 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     }
   };
 
-  const handlePickFile = async () => {
-    const path = await api.pickAllotmentFile();
-    if (path) {
-      await handleParsePath(path);
+  const handlePickFile = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await handleParseFile(file);
+    }
+    e.target.value = "";
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await handleParseFile(file);
     }
   };
 
@@ -191,12 +186,22 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
       {/* Drop Zone */}
       <div
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         className={`rounded-xl border-2 border-dashed p-6 transition-colors ${
           isDragging
             ? "border-teal-500 bg-teal-50/70"
             : "border-slate-300 bg-white"
         }`}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".pdf,.csv,application/pdf,text/csv"
+          onChange={handleFileInputChange}
+          className="hidden"
+        />
         <div className="flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700">
@@ -204,7 +209,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             </div>
             <div>
               <h3 className="font-semibold text-slate-800">
-                Drop ddoWiseAllotment.pdf anywhere on this window
+                Drop ddoWiseAllotment.pdf here or click Browse
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Native Rust <span className="font-mono">pdf-extract</span> repairs wrapped HOAs & dates automatically. Supports CSV imports too.

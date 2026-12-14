@@ -44,7 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <h1 className="font-bold text-sm tracking-wide text-white leading-tight">
             WBIFMS Desktop
           </h1>
-          <p className="text-[11px] text-teal-300/80">Rust + SQLite Edition</p>
+          <p className="text-[11px] text-teal-300/80">Offline Browser + Tray</p>
         </div>
       </div>
 
@@ -98,7 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="px-4 py-3 border-t border-white/10 text-[11px] text-slate-400">
         <div className="flex items-center justify-between">
           <span>Engine</span>
-          <span className="text-teal-300 font-mono">Tauri v2 · SQLite WAL</span>
+          <span className="text-teal-300 font-mono">Axum · SQLite WAL</span>
         </div>
       </div>
     </aside>

@@ -1,36 +1,53 @@
-# WBIFMS Bill & Allotment Manager (Tauri v2 + Rust + SQLite + React)
+# WBIFMS Bill & Allotment Manager (Offline Local Server + Browser + System Tray)
 
-Lightweight, zero-dependency Windows desktop application for managing West Bengal IFMS (`ddoWiseAllotment.pdf`) allotments, Head of Account closing balances, Standard & EMD Refund bills, Typst A4 Sanction Order PDFs, and styled Excel reports.
+Cross-platform (**Windows & Linux**), zero-runtime-dependency offline application for managing West Bengal IFMS (`ddoWiseAllotment.pdf`) allotments, Head of Account closing balances, Standard & EMD Refund bills, Typst A4 Sanction Order PDFs, and styled Excel reports.
+
+When launched, the executable starts a local HTTP server on `127.0.0.1:18475`, automatically opens your default web browser, and sits in the system tray with:
+- **Status** (`Running` / `Stopped` + URL)
+- **Open in Browser**
+- **Copy Local IP** (`http://127.0.0.1:18475` copied to clipboard)
+- **Stop Server / Start Server**
+- **Restart Server**
+- **Quit**
 
 ## Architecture Overview
-- **Desktop Shell & Backend**: Tauri v2 (Rust) — compiles to a ~10–15 MB native `.exe` using Windows WebView2 (~30–50 MB idle RAM).
+- **Backend & Embedded Web Server**: Pure Rust (`axum` 0.8 + `tokio` + `rust-embed`) compiling the React frontend directly into a single standalone binary (`wbifms-desktop` / `wbifms-desktop.exe`).
+- **Cross-Platform System Tray**:
+  - **Windows**: `tray-icon` + native Win32 message loop (`windows-sys`), zero external DLLs.
+  - **Linux**: `ksni` pure-Rust D-Bus StatusNotifierItem (zero GTK/AppIndicator C library dependencies; gracefully falls back to terminal Ctrl+C on headless sessions).
 - **Database**: Embedded SQLite (`rusqlite` with `bundled` feature, WAL mode, strict `PRAGMA foreign_keys = ON`).
   - Core tables: `hoa_master`, `allotments`, `bills`, `beneficiaries` (`ON DELETE CASCADE`), `bill_allotment_map` (`ON DELETE CASCADE`), `app_settings`.
   - Live SQL views: `v_allotment_balances`, `v_hoa_closing_balance`.
-- **WBIFMS PDF Parser**: Native Rust (`pdf-extract` + `regex`) with line-wrap repair for split HOAs & dates, plus CSV fallback and a standalone CLI tester (`src-tauri/src/bin/test_pdf_parser.rs`).
-- **Sanction Order PDFs**: Typst A4 templates (`templates/sanction_standard.typ`, `templates/sanction_emd.typ`) with Indian `RupeesToWords`, Indian comma formatting, non-splitting DDO signature block, and auto-created bill folders (`D:\WBIFMS_Bills\[FY]\[SafeBillNo]\`). Includes a built-in WebView2 Print-to-PDF preview fallback if `typst.exe` is not installed yet.
-- **Excel Reports**: `rust_xlsxwriter` styled `.xlsx` exports for Closing Balance (with `SUM` formulas and Indian `₹` formatting) and Bill Register.
+- **WBIFMS PDF Parser**: Native Rust (`pdf-extract` + `regex`) with layout-aware column extraction, line-wrap repair for split HOAs & dates, multipart browser upload, CSV fallback, and a standalone CLI tester (`server/src/bin/test_pdf_parser.rs`).
+- **Sanction Order PDFs**: Typst A4 templates (`templates/sanction_standard.typ`, `templates/sanction_emd.typ`) with Indian `RupeesToWords`, Indian comma formatting, non-splitting DDO signature block, and auto-created bill folders (`~/Documents/WBIFMS_Bills/[FY]/[SafeBillNo]/` by default). Includes browser Print-to-PDF preview fallback if `typst` is not installed.
+- **Excel Reports**: `rust_xlsxwriter` styled `.xlsx` downloads for Closing Balance (with `SUM` formulas and Indian `₹` formatting) and Bill Register.
 
 ## Quick Start (Development)
-```powershell
-npm install
-npm run tauri dev
-```
+1. Build or run the frontend:
+   ```bash
+   npm install
+   npm run build
+   ```
+2. Run the Rust server + tray app:
+   ```bash
+   cd server
+   cargo run
+   ```
+   For live frontend hot-reload during development, run `npm run dev` (port `1420`, which proxies `/api` to `127.0.0.1:18475`) alongside `cargo run` in `server/`.
 
 ## Test Your Real WBIFMS PDF First
 Before importing production PDFs, test the Rust extractor directly on one real `ddoWiseAllotment.pdf`:
-```powershell
-cd src-tauri
-cargo run --bin test_pdf_parser -- "C:\Path\To\ddoWiseAllotment.pdf"
+```bash
+cd server
+cargo run --bin test_pdf_parser -- "/path/to/ddoWiseAllotment.pdf"
 ```
-This prints the detected Financial Year, parsed rows, and the first 1,500 characters of raw extracted text so you can verify column order immediately.
 
 ## Migrating Existing MS Access Data
 1. Launch the app once so it creates `wbifms.db` (check exact path in **Settings & Backup**).
-2. Export your Access tables to CSV (`hoa_master.csv`, `allotments.csv`, `bills.csv`, `beneficiaries.csv`, `bill_allotment_map.csv`) or pass `--accdb`.
+2. Export your Access tables to CSV (`hoa_master.csv`, `allotments.csv`, `bills.csv`, `beneficiaries.csv`, `bill_allotment_map.csv`).
 3. Run:
-```powershell
-python scripts/migrate_access_to_sqlite.py --sqlite "C:\Users\<You>\AppData\Roaming\in.gov.wb.wbifms-desktop\wbifms.db" --csv-dir ".\access_exports"
-```
+   ```bash
+   python3 scripts/migrate_access_to_sqlite.py --sqlite "<path-to-wbifms.db>" --csv-dir "./access_exports"
+   ```
 
-See **`BUILD_TO_EXE_GUIDE.md`** for full step-by-step instructions to compile the standalone Windows `.exe` and installer.
+See **`BUILD_TO_EXE_GUIDE.md`** for step-by-step Windows and Linux standalone binary build instructions.

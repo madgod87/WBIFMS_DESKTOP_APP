@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Trash2, Save } from "lucide-react";
-import { api } from "../api/tauri";
+import { api } from "../api/client";
 import type { HoaMaster } from "../types/wbifms";
 import { sanitizeHoaClient } from "../utils/format";
 

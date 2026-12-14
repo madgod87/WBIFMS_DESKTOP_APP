@@ -178,7 +178,7 @@ pub fn detect_financial_year(text: &str) -> String {
 }
 
 fn parse_amount_str(s: &str) -> Option<f64> {
-    let cleaned = s.replace(',', "").replace('₹', "").trim().to_string();
+    let cleaned = s.replace([',', '₹'], "").trim().to_string();
     cleaned.parse::<f64>().ok()
 }
 

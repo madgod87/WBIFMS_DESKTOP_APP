@@ -47,7 +47,7 @@ struct TemplateAllotment<'a> {
     amount_charged_inr: String,
 }
 
-/// Converts a Bill No like `BILL/2025-26/001` into a Windows-safe folder name `BILL_2025-26_001`.
+/// Converts a Bill No like `BILL/2025-26/001` into a filesystem-safe folder name `BILL_2025-26_001`.
 pub fn sanitize_windows_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.trim().chars() {
@@ -65,7 +65,7 @@ pub fn sanitize_windows_name(raw: &str) -> String {
     }
 }
 
-/// Returns `D:\WBIFMS_Bills\[FY]\[SafeBillNo]` and ensures the folder exists on disk.
+/// Returns `[output_base_dir]/[FY]/[SafeBillNo]` and ensures the folder exists on disk.
 pub fn ensure_bill_folder(
     base_dir: &str,
     financial_year: &str,
@@ -79,6 +79,19 @@ pub fn ensure_bill_folder(
     Ok(folder)
 }
 
+pub fn expected_sanction_pdf_path(
+    base_dir: &str,
+    financial_year: &str,
+    bill_no: &str,
+) -> PathBuf {
+    let safe_fy = sanitize_windows_name(financial_year);
+    let safe_bill = sanitize_windows_name(bill_no);
+    PathBuf::from(base_dir)
+        .join(safe_fy)
+        .join(&safe_bill)
+        .join(format!("Sanction_Order_{}.pdf", safe_bill))
+}
+
 fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
     let trimmed = configured_path.trim();
     if !trimmed.is_empty() {
@@ -88,13 +101,14 @@ fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
         }
     }
 
-    // Check sidecar `typst.exe` (or `typst`) placed beside the app executable
+    // Check sidecar `typst.exe` or `typst` placed beside the server executable
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(dir) = exe_path.parent() {
             let candidates = [
                 dir.join("typst.exe"),
                 dir.join("typst"),
                 dir.join("binaries").join("typst.exe"),
+                dir.join("binaries").join("typst"),
             ];
             for c in candidates {
                 if c.exists() {
@@ -185,7 +199,7 @@ pub fn generate_sanction_order_pdf(
     std::fs::write(&json_path, json_str)
         .map_err(|e| format!("Failed writing sanction_data.json: {}", e))?;
 
-    // Check if user has a custom override template in `{base_dir}\_templates\`
+    // Check if user has a custom override template in `{base_dir}/_templates/`
     let custom_tpl_path = Path::new(&settings.output_base_dir)
         .join("_templates")
         .join(typ_filename);
@@ -246,7 +260,7 @@ pub fn generate_sanction_order_pdf(
         pdf_path: None,
         json_path: json_path.display().to_string(),
         typst_used: false,
-        message: "Bill folder & Typst JSON created. Typst binary was not found on PATH or in Settings—use the built-in Print Preview (Ctrl+P -> Save as PDF) or place typst.exe beside the app.".to_string(),
+        message: "Bill folder & Typst JSON created. Typst binary was not found on PATH or in Settings—use your browser's Print Preview (Ctrl+P -> Save as PDF) or place typst beside the executable.".to_string(),
     })
 }
 
@@ -255,26 +269,5 @@ pub fn open_folder_native(path: &str) -> Result<(), String> {
     if !p.exists() {
         return Err(format!("Path does not exist: {}", path));
     }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer")
-            .arg(p)
-            .spawn()
-            .map_err(|e| format!("Failed to open Explorer: {}", e))?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(p)
-            .spawn()
-            .map_err(|e| format!("Failed to open Finder: {}", e))?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Command::new("xdg-open")
-            .arg(p)
-            .spawn()
-            .map_err(|e| format!("Failed to open file manager: {}", e))?;
-    }
-    Ok(())
+    open::that_detached(p).map_err(|e| format!("Failed to open folder '{}': {}", path, e))
 }

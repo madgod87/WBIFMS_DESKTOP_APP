@@ -10,7 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
 } from "lucide-react";
-import { api } from "../api/tauri";
+import { api } from "../api/client";
 import type { AllotmentRecord, DashboardStats } from "../types/wbifms";
 import { formatINR } from "../utils/format";
 
@@ -64,11 +64,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const handleExportExcel = async () => {
     try {
-      const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
-      const outPath = await api.pickSaveExcelPath(`Closing_Balance_${safeFy}.xlsx`);
-      if (!outPath) return;
-      const saved = await api.exportClosingBalanceExcel(financialYear, outPath);
-      onNotify(`Closing Balance Excel saved to ${saved}`, "success");
+      const saved = await api.downloadClosingBalanceExcel(financialYear);
+      onNotify(`Downloaded ${saved}`, "success");
     } catch (err) {
       onNotify(`Excel export failed: ${String(err)}`, "error");
     }

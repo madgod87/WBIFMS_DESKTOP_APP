@@ -9,7 +9,7 @@ import {
   Printer,
   Wand2,
 } from "lucide-react";
-import { api } from "../api/tauri";
+import { api } from "../api/client";
 import type {
   AllotmentRecord,
   BeneficiaryInput,

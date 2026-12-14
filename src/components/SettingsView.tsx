@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Save, FolderOpen, DatabaseBackup, FileCode } from "lucide-react";
-import { api } from "../api/tauri";
+import { Save, DatabaseBackup } from "lucide-react";
+import { api } from "../api/client";
 import type { AppSettings } from "../types/wbifms";
 
 interface SettingsViewProps {
@@ -41,11 +41,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleBackupDb = async () => {
     try {
-      const stamp = new Date().toISOString().slice(0, 10);
-      const dest = await api.pickSaveDbPath(`wbifms_backup_${stamp}.db`);
-      if (!dest) return;
-      const saved = await api.backupDatabase(dest);
-      onNotify(`SQLite database backed up to ${saved}`, "success");
+      const saved = await api.downloadDatabaseBackup();
+      onNotify(`SQLite backup downloaded: ${saved}`, "success");
     } catch (err) {
       onNotify(`Backup failed: ${String(err)}`, "error");
     }
@@ -130,51 +127,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="pt-2 border-t border-slate-100 space-y-3">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Bill Output Base Directory (auto-creates [FY]\[SafeBillNo]\)
+              Bill Output Base Directory (auto-creates [FY]/[SafeBillNo]/)
             </label>
-            <div className="flex gap-2">
-              <input
-                value={settings.output_base_dir}
-                onChange={(e) => update("output_base_dir", e.target.value)}
-                className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  const dir = await api.pickFolder("Select Bill Output Base Folder");
-                  if (dir) update("output_base_dir", dir);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50"
-              >
-                <FolderOpen className="w-4 h-4" />
-                Browse
-              </button>
-            </div>
+            <input
+              value={settings.output_base_dir}
+              onChange={(e) => update("output_base_dir", e.target.value)}
+              placeholder="e.g. C:\Users\Office\Documents\WBIFMS_Bills or /home/user/Documents/WBIFMS_Bills"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+            />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Typst Executable Path (optional — leave blank to auto-detect sidecar or PATH)
+              Typst Executable Path (optional — leave blank to auto-detect beside app or in PATH)
             </label>
-            <div className="flex gap-2">
-              <input
-                value={settings.typst_binary_path}
-                onChange={(e) => update("typst_binary_path", e.target.value)}
-                placeholder="Auto-detect typst.exe beside app or in Windows PATH"
-                className="flex-1 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  const exe = await api.pickExecutable("Locate typst.exe");
-                  if (exe) update("typst_binary_path", exe);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50"
-              >
-                <FileCode className="w-4 h-4" />
-                Locate typst.exe
-              </button>
-            </div>
+            <input
+              value={settings.typst_binary_path}
+              onChange={(e) => update("typst_binary_path", e.target.value)}
+              placeholder="Auto-detect typst beside server binary or in system PATH"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+            />
           </div>
         </div>
 

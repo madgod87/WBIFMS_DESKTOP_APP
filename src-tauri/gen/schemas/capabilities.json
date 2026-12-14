@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"Default capabilities for the WBIFMS Desktop main window","local":true,"windows":["main"],"permissions":["core:default","dialog:default","opener:default"]}}
