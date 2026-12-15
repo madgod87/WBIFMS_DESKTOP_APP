@@ -781,6 +781,23 @@ pub fn save_bill_type(conn: &mut Connection, bill_type: &BillTypeConfig) -> Resu
     if bill_type.template_source.len() > 2 * 1024 * 1024 {
         return Err("Typst template must be no larger than 2 MB.".into());
     }
+    let existing_active: Option<i64> = conn
+        .query_row(
+            "SELECT active FROM bill_types WHERE code = ?1",
+            params![code],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if existing_active == Some(0) && bill_type.active {
+        return Err(
+            "Deactivated bill types stay archived. Create a new bill type with a new code instead."
+                .into(),
+        );
+    }
+    if existing_active == Some(1) && !bill_type.active {
+        return Err("Use Deactivate & Reassign to archive this bill type safely.".into());
+    }
 
     conn.execute(
         "INSERT INTO bill_types (code, display_name, entry_mode, active, template_source, updated_at)
@@ -1873,6 +1890,12 @@ pub fn undo_bill_audit_history(
     if undone_at.is_some() {
         return Err("This bill change has already been undone.".into());
     }
+    if action == "bill_type_deactivation_reassigned" {
+        return Err(
+            "A deactivated bill type remains archived. Create a new bill type with a new code instead of reactivating it."
+                .into(),
+        );
+    }
     let before: BillDetail = serde_json::from_str(
         before_json
             .as_deref()
@@ -1930,15 +1953,7 @@ pub fn undo_bill_audit_history(
             allow_overdraft: false,
         },
     };
-    let restored = update_bill_with_policy(conn, &request, true, Some("bill_restored"))?;
-    if action == "bill_type_deactivation_reassigned" {
-        conn.execute(
-            "UPDATE bill_types SET active = 1, updated_at = datetime('now', 'localtime')
-             WHERE code = ?1",
-            params![before.bill_type],
-        )
-        .map_err(|error| format!("Failed reactivating restored bill type: {}", error))?;
-    }
+    let restored = update_bill_with_policy(conn, &request, Some("bill_restored"))?;
     conn.execute(
         "UPDATE bill_audit_history
          SET undone_at = datetime('now', 'localtime')
@@ -2016,13 +2031,12 @@ fn validate_bill_amounts(req: &CreateBillRequest) -> Result<(i64, Vec<usize>, i6
 }
 
 pub fn update_bill(conn: &mut Connection, req: &UpdateBillRequest) -> Result<BillDetail, String> {
-    update_bill_with_policy(conn, req, false, None)
+    update_bill_with_policy(conn, req, None)
 }
 
 fn update_bill_with_policy(
     conn: &mut Connection,
     req: &UpdateBillRequest,
-    allow_inactive_type: bool,
     action_override: Option<&str>,
 ) -> Result<BillDetail, String> {
     let old_bill_id = req.original_bill_id;
@@ -2049,7 +2063,7 @@ fn update_bill_with_policy(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    if active_type == 0 && !allow_inactive_type {
+    if active_type == 0 {
         return Err(format!(
             "Bill type '{}' does not exist or is inactive.",
             bill_type
@@ -3298,12 +3312,40 @@ mod tests {
             .into_iter()
             .find(|event| event.action == "bill_type_deactivation_reassigned")
             .unwrap();
-        let restored_type = undo_bill_audit_history(&mut conn, custom_id, reassignment.id).unwrap();
-        assert_eq!(restored_type.bill_type, "WORKS");
-        assert!(list_bill_types(&conn, true)
-            .unwrap()
+        assert!(undo_bill_audit_history(&mut conn, custom_id, reassignment.id).is_err());
+        assert!(save_bill_type(
+            &mut conn,
+            &BillTypeConfig {
+                code: "WORKS".into(),
+                display_name: "Works Bill".into(),
+                entry_mode: "STANDARD".into(),
+                active: true,
+                template_source: "#let data = json(\"sanction_data.json\")".into(),
+            },
+        )
+        .is_err());
+        save_bill_type(
+            &mut conn,
+            &BillTypeConfig {
+                code: "WORKS_NEW".into(),
+                display_name: "Works Bill (New)".into(),
+                entry_mode: "STANDARD".into(),
+                active: true,
+                template_source: "#let data = json(\"sanction_data.json\")".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            get_bill_detail(&conn, custom_id).unwrap().bill_type,
+            "STANDARD"
+        );
+        let configured_types = list_bill_types(&conn, true).unwrap();
+        assert!(configured_types
             .iter()
-            .any(|bill_type| bill_type.code == "WORKS" && bill_type.active));
+            .any(|bill_type| bill_type.code == "WORKS" && !bill_type.active));
+        assert!(configured_types
+            .iter()
+            .any(|bill_type| bill_type.code == "WORKS_NEW" && bill_type.active));
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

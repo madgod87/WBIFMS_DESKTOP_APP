@@ -90,7 +90,9 @@ export const BillAuditHistoryModal: React.FC<BillAuditHistoryModalProps> = ({
           {!loading && events.length === 0 && (
             <p className="text-sm text-slate-500">No recorded changes for this bill.</p>
           )}
-          {events.map((event) => (
+          {events.map((event) => {
+            const typeArchived = event.action === "bill_type_deactivation_reassigned";
+            return (
             <article key={event.id} className="rounded-lg border border-slate-200 p-4">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div>
@@ -99,14 +101,23 @@ export const BillAuditHistoryModal: React.FC<BillAuditHistoryModalProps> = ({
                     {event.undone_at && <span className="ml-2 text-xs font-normal text-amber-700">Undone</span>}
                   </p>
                   <p className="text-xs text-slate-500">{event.created_at} · {event.actor}</p>
+                  {typeArchived && (
+                    <p className="mt-1 text-xs text-amber-800">
+                      This change archived the bill type. Create a new type with a new code to use it again.
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
-                  disabled={Boolean(event.undone_at) || !event.before || !event.after || busyEvent !== null}
+                  disabled={typeArchived || Boolean(event.undone_at) || !event.before || !event.after || busyEvent !== null}
                   onClick={() => void undo(event)}
                   className="rounded border border-amber-300 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-40"
                 >
-                  {busyEvent === event.id ? "Restoring…" : "Restore previous values"}
+                  {busyEvent === event.id
+                    ? "Restoring…"
+                    : typeArchived
+                    ? "Archived type"
+                    : "Restore previous values"}
                 </button>
               </div>
               <div className="grid gap-3 md:grid-cols-2">
@@ -120,7 +131,8 @@ export const BillAuditHistoryModal: React.FC<BillAuditHistoryModalProps> = ({
                 </section>
               </div>
             </article>
-          ))}
+          );
+          })}
         </div>
       </div>
     </div>

@@ -30,6 +30,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [restoreSummary, setRestoreSummary] = useState<DatabaseRestoreSummary | null>(null);
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
   const [editingBillTypeCode, setEditingBillTypeCode] = useState<string | null>(null);
+  const [copyingBillTypeFrom, setCopyingBillTypeFrom] = useState<string | null>(null);
   const [billTypeForm, setBillTypeForm] = useState<BillTypeConfig>({
     code: "",
     display_name: "",
@@ -82,6 +83,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const startNewBillType = () => {
     setEditingBillTypeCode(null);
+    setCopyingBillTypeFrom(null);
     setBillTypeForm({
       code: "",
       display_name: "",
@@ -93,11 +95,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const editBillType = (type: BillTypeConfig) => {
     setEditingBillTypeCode(type.code);
+    setCopyingBillTypeFrom(null);
     setBillTypeForm({ ...type });
+  };
+
+  const startNewBillTypeFrom = (type: BillTypeConfig) => {
+    let copyIndex = 1;
+    let code = "";
+    do {
+      const suffix = copyIndex === 1 ? "_NEW" : `_NEW${copyIndex}`;
+      code = `${type.code.slice(0, 32 - suffix.length)}${suffix}`;
+      copyIndex += 1;
+    } while (billTypes.some((existing) => existing.code === code));
+    setEditingBillTypeCode(null);
+    setCopyingBillTypeFrom(type.display_name);
+    setBillTypeForm({
+      code,
+      display_name: `${type.display_name} (New)`.slice(0, 100),
+      entry_mode: type.entry_mode,
+      active: true,
+      template_source: type.template_source,
+    });
+    onNotify(
+      `Started a new bill type based on archived ${type.display_name}. It will use a new code; the archived type and its bills will remain unchanged.`,
+      "info"
+    );
   };
 
   const handleBillTypeSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const archivedSource = copyingBillTypeFrom;
     try {
       const result = await api.saveBillType({
         ...billTypeForm,
@@ -105,8 +132,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       setBillTypes(result.bill_types);
       setEditingBillTypeCode(billTypeForm.code.toUpperCase());
+      setCopyingBillTypeFrom(null);
       onNotify(
-        `Bill type saved. ${result.validation_message}`,
+        `${archivedSource ? `Created a new bill type based on archived ${archivedSource}.` : "Bill type saved."} ${result.validation_message}`,
         result.validation_message.startsWith("Custom template compiled") ? "success" : "info"
       );
     } catch (err) {
@@ -528,6 +556,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   Edit
                 </button>
+                {!type.active && (
+                  <button
+                    type="button"
+                    onClick={() => startNewBillTypeFrom(type)}
+                    className="px-3 py-1.5 text-xs font-medium border border-indigo-300 text-indigo-800 rounded-lg hover:bg-indigo-50"
+                  >
+                    Create New From
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={previewingBillType !== null}
@@ -569,8 +606,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <form onSubmit={handleBillTypeSave} className="border-t border-slate-100 pt-4 space-y-3">
           <h4 className="text-sm font-semibold text-slate-800">
-            {editingBillTypeCode ? `Edit ${editingBillTypeCode}` : "Create Bill Type"}
+            {editingBillTypeCode
+              ? `Edit ${editingBillTypeCode}`
+              : copyingBillTypeFrom
+              ? `Create New Type From Archived ${copyingBillTypeFrom}`
+              : "Create Bill Type"}
           </h4>
+          {copyingBillTypeFrom && (
+            <p className="rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-900">
+              This creates a separate active type with a new code. The archived type stays inactive, and its existing bills are not moved back.
+            </p>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="text-xs font-medium text-slate-700">
               Code
