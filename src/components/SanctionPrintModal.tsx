@@ -102,6 +102,9 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   const isBatch = bills.length > 1;
   const firstBill = bills[0];
   const billNos = useMemo(() => bills.map((b) => b.bill_no), [bills]);
+  const hasCustomTypstTemplate = bills.some((bill) =>
+    billTypes.find((type) => type.code === bill.bill_type)?.template_source.trim()
+  );
 
   useEffect(() => {
     api.listBillTypes().then(setBillTypes).catch(() => {});
@@ -303,6 +306,13 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
 
         {viewMode === "html" && (
           <div className="print-modal-scroll flex-1 p-6 overflow-y-auto block space-y-6">
+            {hasCustomTypstTemplate && (
+              <div className="no-print mx-auto max-w-[210mm] rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <strong>Custom Typst template not applied.</strong>{" "}
+                This browser print preview uses the built-in HTML layout. Configure the
+                Typst executable in Settings to render the assigned .typ template.
+              </div>
+            )}
             {billRenderModels.map((model, billIdx) => {
               const {
                 bill,

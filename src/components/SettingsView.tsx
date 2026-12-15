@@ -445,6 +445,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               placeholder="Auto-detect typst beside server binary or in system PATH"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Custom .typ templates require Typst; the browser Print / Save PDF fallback uses the built-in HTML layout.
+            </p>
           </div>
         </div>
 
