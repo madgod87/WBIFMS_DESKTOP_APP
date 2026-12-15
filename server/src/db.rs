@@ -2347,10 +2347,12 @@ pub fn report_bill_deductions(
                     b.cess_deduction - b.cgst_deduction - b.sgst_deduction -
                     b.sd_deduction, 2) AS net_amount
          FROM bills b
-         LEFT JOIN beneficiaries ben ON ben.bill_id = b.bill_id",
+         LEFT JOIN beneficiaries ben ON ben.bill_id = b.bill_id
+         WHERE (b.it_deduction > 0 OR b.cess_deduction > 0 OR
+                b.cgst_deduction > 0 OR b.sgst_deduction > 0 OR b.sd_deduction > 0)",
     );
     if filter_fy.is_some() {
-        sql.push_str(" WHERE b.financial_year = ?1");
+        sql.push_str(" AND b.financial_year = ?1");
     }
     sql.push_str(
         " GROUP BY b.bill_id
@@ -3057,6 +3059,14 @@ mod tests {
 
         let first = create_bill(&mut conn, &make_bill("2025-2026")).unwrap();
         let second = create_bill(&mut conn, &make_bill("2026-2027")).unwrap();
+        let mut no_deduction_bill = make_bill("2027-2028");
+        no_deduction_bill.bill_no = "NO-DEDUCTION".into();
+        no_deduction_bill.it_deduction = 0.0;
+        no_deduction_bill.cess_deduction = 0.0;
+        no_deduction_bill.cgst_deduction = 0.0;
+        no_deduction_bill.sgst_deduction = 0.0;
+        no_deduction_bill.sd_deduction = 0.0;
+        create_bill(&mut conn, &no_deduction_bill).unwrap();
         assert_ne!(first.bill_id, second.bill_id);
         assert_eq!(first.bill_no, second.bill_no);
         assert!(create_bill(&mut conn, &make_bill("2025-2026")).is_err());
@@ -3114,6 +3124,9 @@ mod tests {
         assert_eq!(fy_2026_report.len(), 1);
         assert_eq!(fy_2026_report[0].bill_id, second.bill_id);
         assert_eq!(fy_2026_report[0].bill_type, "WBJIT");
+        assert!(report_bill_deductions(&conn, "2027-2028")
+            .unwrap()
+            .is_empty());
         assert_eq!(report_bill_deductions(&conn, "ALL").unwrap().len(), 2);
         assert!(
             reassign_selected_bill_types(&mut conn, &[second.bill_id], "STANDARD", "VBGRAMG")
