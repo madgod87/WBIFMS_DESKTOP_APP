@@ -57,7 +57,7 @@
 #v(4pt)
 
 #align(center)[
-  #text(size: 10.5pt, weight: "bold")[#underline[Subject: SANCTION ORDER.]]
+  #text(size: 10.5pt, weight: "bold")[#underline[Subject: SANCTION ORDER FOR PBA BENEFICIARY PAYMENT.]]
 ]
 
 #v(6pt)
