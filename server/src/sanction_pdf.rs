@@ -1,5 +1,5 @@
 use crate::models::{AppSettings, BillDetail, SanctionPdfResult};
-use crate::rupees_to_words::format_inr_compact;
+use crate::rupees_to_words::{format_inr_compact, rupees_to_words};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -36,6 +36,7 @@ struct SanctionTemplatePayload<'a> {
     total_amount_inr: String,
     total_amount_plain: String,
     total_amount_words: &'a str,
+    net_amount_words: String,
     deductions_present: bool,
     deductions: Vec<TemplateDeduction>,
     it_deduction_inr: String,
@@ -361,6 +362,7 @@ fn build_payload<'a>(
         total_amount_inr: format_inr_compact(bill.total_amount),
         total_amount_plain: format_inr_compact(bill.total_amount),
         total_amount_words: &bill.total_amount_words,
+        net_amount_words: rupees_to_words(bill.net_amount),
         deductions_present: !deductions.is_empty(),
         deductions,
         it_deduction_inr: format_inr_compact(bill.it_deduction),
@@ -662,6 +664,7 @@ mod tests {
                 created_at: "".into(),
             };
             let payload = build_payload(&bill, &settings, String::new());
+            assert_eq!(payload.total_amount_words, bill.total_amount_words);
             if it_deduction > 0.0 {
                 assert_eq!(payload.deductions.len(), 1);
                 assert_eq!(payload.deductions[0].label, "Income Tax (IT)");
@@ -669,6 +672,7 @@ mod tests {
                     payload.deductions[0].amount_inr,
                     format_inr_compact(it_deduction)
                 );
+                assert_eq!(payload.net_amount_words, rupees_to_words(bill.net_amount));
             } else {
                 assert!(payload.deductions.is_empty());
             }

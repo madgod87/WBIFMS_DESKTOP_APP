@@ -109,7 +109,12 @@
   #v(2pt)
 ]
 #block(breakable: false, width: 100%)[
-  #par(justify: false)[#data.total_amount_words]
+  #if data.deductions_present [
+    #par(justify: false)[Net Amount: #data.net_amount_words]
+    #par(justify: false)[Gross Amount: #data.total_amount_words]
+  ] else [
+    #par(justify: false)[#data.total_amount_words]
+  ]
   #v(28pt)
   #align(right)[
     #box(width: 210pt)[

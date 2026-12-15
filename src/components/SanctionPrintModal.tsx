@@ -2,7 +2,11 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Printer, X, FileText, Download } from "lucide-react";
 import { api } from "../api/client";
 import type { AppSettings, BeneficiaryRow, BillDetail, BillTypeConfig } from "../types/wbifms";
-import { formatDateDDMMYYYY, formatINRCompact } from "../utils/format";
+import {
+  formatDateDDMMYYYY,
+  formatINRCompact,
+  rupeesToWordsClient,
+} from "../utils/format";
 
 interface SanctionPrintModalProps {
   bills: BillDetail[];
@@ -505,7 +509,16 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                           <div className="flex justify-between border-t border-slate-400 pt-1 font-bold"><span>Net Payable</span><span>{formatINRCompact(bill.net_amount)}</span></div>
                         </div>
                       )}
-                      <div className="mb-8">{bill.total_amount_words}</div>
+                      <div className="mb-8">
+                        {hasDeductions ? (
+                          <>
+                            <div>Net Amount: {rupeesToWordsClient(bill.net_amount)}</div>
+                            <div>Gross Amount: {bill.total_amount_words}</div>
+                          </>
+                        ) : (
+                          bill.total_amount_words
+                        )}
+                      </div>
 
                       {/* Signature Block */}
                       <div className="mt-12 flex justify-end">
