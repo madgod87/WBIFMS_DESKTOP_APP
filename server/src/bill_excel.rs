@@ -1,12 +1,14 @@
 use crate::access_import::{infer_fy, parse_access_date, parse_csv_records};
 use crate::db::create_bill;
-use crate::models::{BatchBillImportSummary, BeneficiaryInput, CreateBillRequest};
+use crate::models::{
+    BatchBillImportSummary, BeneficiaryInput, CreateBillRequest, ParsedAllotmentRow, PdfParsePreview,
+};
 use crate::pdf_parser::sanitize_hoa;
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
 use chrono::{Duration, NaiveDate};
 use rusqlite::Connection;
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
 fn norm_col(s: &str) -> String {
@@ -437,10 +439,15 @@ pub fn import_standard_batch_excel(
     let mut created_bill_nos = Vec::new();
     for key in insertion_order {
         let item = grouped.remove(&key).unwrap();
+        let inferred_bill_type = if item.bill_no.trim().starts_with("0100") {
+            "WBJIT".to_string()
+        } else {
+            "STANDARD".to_string()
+        };
         let req = CreateBillRequest {
             bill_no: item.bill_no.clone(),
             bill_date: item.bill_date,
-            bill_type: "STANDARD".to_string(),
+            bill_type: inferred_bill_type,
             sanction_order_no: item.sanction_no,
             sanction_date: item.sanction_date,
             hoa_accounting: item.hoa,
@@ -537,6 +544,152 @@ pub fn parse_pba_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<Benefici
     Ok(rows)
 }
 
+fn parse_wbjit_fy(raw: &str, sanc_date: Option<NaiveDate>) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 4 && trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return format!("20{}-20{}", &trimmed[0..2], &trimmed[2..4]);
+    }
+    if trimmed.len() == 9
+        && trimmed.chars().nth(4) == Some('-')
+        && trimmed[..4].chars().all(|c| c.is_ascii_digit())
+        && trimmed[5..].chars().all(|c| c.is_ascii_digit())
+    {
+        return trimmed.to_string();
+    }
+    infer_fy(sanc_date, None, "")
+}
+
+/// Parses daily WBJIT Allotment Excel downloads (`AllotmentList*.xlsx`) with columns:
+/// `AgencyCode`, `AgencyName`, `HOA`, `SanctionNo`, `SanctionDate`, `BudgetAllotmentAmount`, `Withdrawals`, `FinancialYearId`.
+pub fn parse_wbjit_allotment_excel(
+    bytes: &[u8],
+    filename: &str,
+    override_fy: Option<&str>,
+) -> Result<PdfParsePreview, String> {
+    let table = SheetTable::from_bytes(bytes, filename)?;
+    let mut records = Vec::new();
+    let mut warnings = Vec::new();
+    let mut seen_keys = HashSet::new();
+    let mut fy_counts: HashMap<String, usize> = HashMap::new();
+    let mut preview_lines = vec![
+        format!("WBJIT Allotment Excel: {} ({} raw rows)", filename, table.rows.len()),
+        "SanctionNo | SanctionDate | HOA | AgencyName | Amount".to_string(),
+    ];
+
+    for (idx, row) in table.rows.iter().enumerate() {
+        let hoa_raw = table.text(row, &["hoa", "headofaccount", "hoaaccounting"]);
+        let hoa_accounting = sanitize_hoa(&hoa_raw);
+        let sanction_no = table.text(
+            row,
+            &["sanctionno", "sanctionorderno", "allotmentid", "wbifmsallotmentid"],
+        );
+        let agency_code = table.text(row, &["agencycode"]);
+        let agency_name = table.text(row, &["agencyname", "agency"]);
+        let (sanc_date_str, sanc_d) =
+            table.date(row, &["sanctiondate", "allotmentdate"]);
+        let allotted_amount = table.amount(
+            row,
+            &["budgetallotmentamount", "allottedamount", "amount", "provisionalreleaseamount"],
+        );
+        let withdrawal = table.amount(row, &["withdrawals", "withdrawal"]);
+        let fy_raw = table.text(row, &["financialyearid", "financialyear", "fy"]);
+
+        if hoa_accounting.is_empty() && sanction_no.is_empty() {
+            continue;
+        }
+        if hoa_accounting.is_empty() || sanction_no.is_empty() {
+            warnings.push(format!(
+                "Row {} skipped: missing HOA ('{}') or SanctionNo ('{}').",
+                idx + 2,
+                hoa_raw,
+                sanction_no
+            ));
+            continue;
+        }
+        if allotted_amount <= 0.0 && withdrawal <= 0.0 {
+            warnings.push(format!(
+                "Row {} ({} / {}) skipped: BudgetAllotmentAmount is 0.",
+                idx + 2,
+                sanction_no,
+                agency_name
+            ));
+            continue;
+        }
+
+        let fy = if let Some(ov) = override_fy.map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "ALL") {
+            ov.to_string()
+        } else {
+            parse_wbjit_fy(&fy_raw, sanc_d)
+        };
+        *fy_counts.entry(fy.clone()).or_insert(0) += 1;
+
+        let agency_suffix = if !agency_code.is_empty() {
+            agency_code.clone()
+        } else {
+            agency_name.clone()
+        };
+        let allotment_key = if !agency_suffix.is_empty() {
+            format!("{}|{}|{}", hoa_accounting, sanction_no, agency_suffix)
+        } else {
+            format!("{}|{}", hoa_accounting, sanction_no)
+        };
+
+        if !seen_keys.insert(allotment_key.clone()) {
+            warnings.push(format!(
+                "Row {} skipped: duplicate key '{}' inside uploaded Excel.",
+                idx + 2,
+                allotment_key
+            ));
+            continue;
+        }
+
+        if preview_lines.len() < 32 {
+            preview_lines.push(format!(
+                "{} | {} | {} | {} | {:.2}",
+                sanction_no, sanc_date_str, hoa_accounting, agency_name, allotted_amount
+            ));
+        }
+
+        records.push(ParsedAllotmentRow {
+            allotment_key,
+            wbifms_allotment_id: sanction_no,
+            hoa_wbifms_raw: hoa_raw,
+            hoa_accounting,
+            financial_year: fy,
+            allotment_date: sanc_date_str,
+            memo_no: String::new(),
+            agency_name,
+            allotted_amount,
+            withdrawal,
+        });
+    }
+
+    if records.is_empty() {
+        return Err(
+            "No valid WBJIT allotment rows found. Expected columns: HOA, SanctionNo, SanctionDate, BudgetAllotmentAmount (plus AgencyName/AgencyCode)."
+                .to_string(),
+        );
+    }
+
+    let detected_fy = override_fy
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "ALL")
+        .or_else(|| {
+            fy_counts
+                .into_iter()
+                .max_by_key(|(_, c)| *c)
+                .map(|(fy, _)| fy)
+        })
+        .unwrap_or_else(|| infer_fy(None, None, ""));
+
+    Ok(PdfParsePreview {
+        detected_fy,
+        records,
+        warnings,
+        raw_text_preview: preview_lines.join("\n"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +717,7 @@ mod tests {
                 financial_year: "2026-2027".into(),
                 allotment_date: "01/04/2026".into(),
                 memo_no: "M-1".into(),
+                agency_name: String::new(),
                 allotted_amount: 50000.0,
                 withdrawal: 0.0,
             },
@@ -580,6 +734,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary.bills_created, 2);
+
+        // Verify 0100* bill in batch Excel was auto-classified as WBJIT
+        let bills = crate::db::list_bills(&conn, Some("2026-2027")).unwrap();
+        assert!(bills
+            .iter()
+            .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "WBJIT"));
 
         // Verify HOA closing balance counts bill expenditure even without allotment charge mapping!
         let stats = get_dashboard_stats(&conn, "2026-2027").unwrap();
@@ -612,6 +772,140 @@ mod tests {
         let pba_rows = parse_pba_excel_rows(&pba_bytes, "Sample_PBA_Beneficiaries.xlsx").unwrap();
         assert_eq!(pba_rows.len(), 2);
         assert_eq!(pba_rows[0].amount, 60000.0);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wbjit_allotment_excel_multi_agency_and_insert_only_daily_upload() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_wbjit_allot_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("wbifms.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        let day1_xlsx = build_sample_xlsx(
+            "AllotmentList",
+            &[
+                ("AgencyCode", 16.0),
+                ("AgencyName", 24.0),
+                ("HOA", 28.0),
+                ("SanctionNo", 28.0),
+                ("SanctionDate", 14.0),
+                ("BudgetAllotmentAmount", 18.0),
+                ("Withdrawals", 12.0),
+                ("FinancialYearId", 12.0),
+            ],
+            &[
+                vec![
+                    "WBNA00007715",
+                    "GPO JOANIA",
+                    "40-2505-02-789-011-31-02-V",
+                    "D-WB2962026120221032029171",
+                    "2026-12-11",
+                    "102000",
+                    "",
+                    "2627",
+                ],
+                vec![
+                    "WBNA00007717",
+                    "GPO RUIPUKUR",
+                    "40-2505-02-789-011-31-02-V",
+                    "D-WB2962026120221032029171",
+                    "2026-12-11",
+                    "145000",
+                    "",
+                    "2627",
+                ],
+            ],
+            &[5],
+        )
+        .unwrap();
+
+        let preview1 = parse_wbjit_allotment_excel(&day1_xlsx, "AllotmentList.xlsx", None).unwrap();
+        assert_eq!(preview1.detected_fy, "2026-2027");
+        assert_eq!(preview1.records.len(), 2);
+        assert_eq!(preview1.records[0].allotment_date, "11/12/2026");
+        assert_eq!(preview1.records[0].agency_name, "GPO JOANIA");
+        assert_ne!(preview1.records[0].allotment_key, preview1.records[1].allotment_key);
+
+        let commit1 = crate::db::insert_new_allotments_only(
+            &mut conn,
+            &preview1.records,
+            preview1.warnings.clone(),
+        )
+        .unwrap();
+        assert_eq!(commit1.inserted_count, 2);
+        assert_eq!(commit1.unchanged_count, 0);
+
+        // Day 2 upload contains same 2 sanctions (even if amount changed in Excel) + 1 brand-new sanction
+        let day2_xlsx = build_sample_xlsx(
+            "AllotmentList",
+            &[
+                ("AgencyCode", 16.0),
+                ("AgencyName", 24.0),
+                ("HOA", 28.0),
+                ("SanctionNo", 28.0),
+                ("SanctionDate", 14.0),
+                ("BudgetAllotmentAmount", 18.0),
+                ("Withdrawals", 12.0),
+                ("FinancialYearId", 12.0),
+            ],
+            &[
+                vec![
+                    "WBNA00007715",
+                    "GPO JOANIA",
+                    "40-2505-02-789-011-31-02-V",
+                    "D-WB2962026120221032029171",
+                    "2026-12-11",
+                    "999999",
+                    "",
+                    "2627",
+                ],
+                vec![
+                    "WBNA00007717",
+                    "GPO RUIPUKUR",
+                    "40-2505-02-789-011-31-02-V",
+                    "D-WB2962026120221032029171",
+                    "2026-12-11",
+                    "145000",
+                    "",
+                    "2627",
+                ],
+                vec![
+                    "WBNA00007706",
+                    "GPO ASANNAGAR",
+                    "40-2505-02-789-011-31-02-V",
+                    "D-WB2962026120221032099999",
+                    "2026-12-15",
+                    "55000",
+                    "",
+                    "2627",
+                ],
+            ],
+            &[5],
+        )
+        .unwrap();
+
+        let preview2 = parse_wbjit_allotment_excel(&day2_xlsx, "AllotmentList_day2.xlsx", None).unwrap();
+        let commit2 = crate::db::insert_new_allotments_only(
+            &mut conn,
+            &preview2.records,
+            preview2.warnings.clone(),
+        )
+        .unwrap();
+        assert_eq!(commit2.inserted_count, 1);
+        assert_eq!(commit2.unchanged_count, 2);
+        assert_eq!(commit2.updated_count, 0);
+
+        // Existing sanction amount must remain 102000 (insert-only never overwrote existing sanction)
+        let saved = crate::db::list_allotments(&conn, Some("2026-2027"), None).unwrap();
+        assert_eq!(saved.len(), 3);
+        let joania = saved.iter().find(|a| a.agency_name == "GPO JOANIA").unwrap();
+        assert_eq!(joania.allotted_amount, 102000.0);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

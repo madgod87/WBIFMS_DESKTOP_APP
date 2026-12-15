@@ -398,20 +398,31 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
           >
             EMD Refund
           </button>
+          <button
+            type="button"
+            onClick={() => setBillType("WBJIT")}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              billType === "WBJIT"
+                ? "bg-amber-700 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            WBJIT Bills
+          </button>
         </div>
       </div>
 
-      {/* Standard Batch Excel Upload Card */}
-      {billType === "STANDARD" && (
+      {/* Standard / WBJIT Batch Excel Upload Card */}
+      {(billType === "STANDARD" || billType === "WBJIT") && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="font-semibold text-slate-800 text-sm flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
-                Batch Standard Bill Entry via Excel (.xlsx / .xls / .csv)
+                Batch Standard / WBJIT Bill Entry via Excel (.xlsx / .xls / .csv)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · DESCRIPTION · HOA · AMOUNT</span> (Dates: <span className="font-mono">DD/MM/YYYY</span>)
+                Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · DESCRIPTION · HOA · AMOUNT</span> (Dates: <span className="font-mono">DD/MM/YYYY</span>; <span className="font-mono">0100*</span> bills auto-tag as WBJIT)
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1008,7 +1019,8 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                         <option value="">-- Optional: Select Allotment ID --</option>
                         {availableAllotments.map((a) => (
                           <option key={a.allotment_key} value={a.allotment_key}>
-                            {a.wbifms_allotment_id} ({a.allotment_date}) — Rem:{" "}
+                            {a.wbifms_allotment_id}
+                            {a.agency_name ? ` — ${a.agency_name}` : ""} ({a.allotment_date}) — Rem:{" "}
                             {formatINR(a.remaining_balance)}
                           </option>
                         ))}

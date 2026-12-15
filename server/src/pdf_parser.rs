@@ -618,6 +618,7 @@ pub fn parse_wbifms_extracted_text(
             financial_year: detected_fy.clone(),
             allotment_date,
             memo_no,
+            agency_name: String::new(),
             allotted_amount,
             withdrawal,
         });
@@ -700,6 +701,7 @@ pub fn parse_allotment_csv(
             financial_year: fy,
             allotment_date: date,
             memo_no: memo,
+            agency_name: String::new(),
             allotted_amount: allotted,
             withdrawal,
         });

@@ -1,4 +1,7 @@
-use crate::models::{AllotmentRecord, BillSummary, HoaClosingBalance};
+use crate::models::{
+    AllotmentRecord, BillSummary, EmdBeneficiaryReportRow, HoaClosingBalance,
+    PbaBeneficiaryReportRow, WbjitMgnregaReport,
+};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Formula, Workbook};
 
 const INR_EXCEL_FMT: &str = r###"[>=10000000]"₹"##\,##\,##\,##0.00;[>=100000]"₹"##\,##\,##0.00;"₹"#,##0.00"###;
@@ -186,7 +189,8 @@ pub fn export_closing_balance_bytes(
         .map_err(|e| e.to_string())?;
 
     let headers2 = [
-        "Allotment ID",
+        "Allotment / Sanction ID",
+        "Agency Name",
         "Head of Account",
         "FY",
         "Allotment Date",
@@ -208,35 +212,38 @@ pub fn export_closing_balance_bytes(
             .write_string_with_format(r2, 0, &a.wbifms_allotment_id, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 1, &a.hoa_accounting, &cell_text)
+            .write_string_with_format(r2, 1, &a.agency_name, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 2, &a.financial_year, &cell_text)
+            .write_string_with_format(r2, 2, &a.hoa_accounting, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 3, &a.allotment_date, &cell_text)
+            .write_string_with_format(r2, 3, &a.financial_year, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 4, &a.memo_no, &cell_text)
+            .write_string_with_format(r2, 4, &a.allotment_date, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 5, a.allotted_amount, &cell_num)
+            .write_string_with_format(r2, 5, &a.memo_no, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 6, a.withdrawal, &cell_num)
+            .write_number_with_format(r2, 6, a.allotted_amount, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 7, a.net_allotted, &cell_num)
+            .write_number_with_format(r2, 7, a.withdrawal, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 8, a.total_billed, &cell_num)
+            .write_number_with_format(r2, 8, a.net_allotted, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 9, a.remaining_balance, &cell_num)
+            .write_number_with_format(r2, 9, a.total_billed, &cell_num)
+            .map_err(|e| e.to_string())?;
+        sheet2
+            .write_number_with_format(r2, 10, a.remaining_balance, &cell_num)
             .map_err(|e| e.to_string())?;
     }
 
-    let widths2 = [18.0, 28.0, 12.0, 14.0, 24.0, 18.0, 16.0, 18.0, 18.0, 20.0];
+    let widths2 = [26.0, 26.0, 28.0, 12.0, 14.0, 22.0, 18.0, 16.0, 18.0, 18.0, 20.0];
     for (col, w) in widths2.iter().enumerate() {
         sheet2
             .set_column_width(col as u16, *w)
@@ -246,6 +253,341 @@ pub fn export_closing_balance_bytes(
     workbook
         .save_to_buffer()
         .map_err(|e| format!("Failed generating Excel workbook: {}", e))
+}
+
+pub fn export_emd_beneficiaries_bytes(
+    office_name: &str,
+    financial_year: &str,
+    rows: &[EmdBeneficiaryReportRow],
+) -> Result<Vec<u8>, String> {
+    let mut workbook = Workbook::new();
+    let (title_fmt, subtitle_fmt, header_fmt, cell_text, cell_num, total_label, total_num) =
+        make_styles();
+
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name("EMD Beneficiaries")
+        .map_err(|e| e.to_string())?;
+    sheet.set_freeze_panes(4, 0).map_err(|e| e.to_string())?;
+
+    sheet
+        .write_string_with_format(
+            0,
+            0,
+            format!("{} — RELEASED EMD BENEFICIARIES REPORT", office_name),
+            &title_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+    sheet
+        .write_string_with_format(
+            1,
+            0,
+            format!(
+                "Financial Year: {} | Records: {} | Generated: {}",
+                financial_year,
+                rows.len(),
+                chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+            ),
+            &subtitle_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let headers = [
+        "Sl.",
+        "Bill No",
+        "Bill Date",
+        "Sanction No",
+        "Sanction Date",
+        "Head of Account",
+        "Agency / Beneficiary Name",
+        "GRN Number",
+        "Challan No",
+        "Challan Date",
+        "Amount (₹)",
+        "FY",
+    ];
+    for (col, h) in headers.iter().enumerate() {
+        sheet
+            .write_string_with_format(3, col as u16, *h, &header_fmt)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut r: u32 = 4;
+    for (i, item) in rows.iter().enumerate() {
+        sheet.write_number_with_format(r, 0, (i + 1) as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 1, &item.bill_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 2, &item.bill_date, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 3, &item.sanction_order_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 4, &item.sanction_date, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 5, &item.hoa_accounting, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 6, &item.beneficiary_name, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 7, &item.grn_number, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 8, &item.challan_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 9, &item.challan_date, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_number_with_format(r, 10, item.amount, &cell_num).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 11, &item.financial_year, &cell_text).map_err(|e| e.to_string())?;
+        r += 1;
+    }
+
+    if !rows.is_empty() {
+        sheet.write_string_with_format(r, 9, "TOTAL", &total_label).map_err(|e| e.to_string())?;
+        sheet
+            .write_formula_with_format(r, 10, Formula::new(format!("=SUM(K5:K{})", r)), &total_num)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let widths = [6.0, 18.0, 12.0, 14.0, 12.0, 28.0, 30.0, 22.0, 16.0, 13.0, 16.0, 12.0];
+    for (col, w) in widths.iter().enumerate() {
+        sheet.set_column_width(col as u16, *w).map_err(|e| e.to_string())?;
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating EMD report workbook: {}", e))
+}
+
+pub fn export_pba_beneficiaries_bytes(
+    office_name: &str,
+    financial_year: &str,
+    rows: &[PbaBeneficiaryReportRow],
+) -> Result<Vec<u8>, String> {
+    let mut workbook = Workbook::new();
+    let (title_fmt, subtitle_fmt, header_fmt, cell_text, cell_num, total_label, total_num) =
+        make_styles();
+
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name("PBA Beneficiaries")
+        .map_err(|e| e.to_string())?;
+    sheet.set_freeze_panes(4, 0).map_err(|e| e.to_string())?;
+
+    sheet
+        .write_string_with_format(
+            0,
+            0,
+            format!("{} — PBA BENEFICIARIES REPORT", office_name),
+            &title_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+    sheet
+        .write_string_with_format(
+            1,
+            0,
+            format!(
+                "Financial Year: {} | Records: {} | Generated: {}",
+                financial_year,
+                rows.len(),
+                chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+            ),
+            &subtitle_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let headers = [
+        "Sl.",
+        "Bill No",
+        "Bill Date",
+        "Sanction No",
+        "Sanction Date",
+        "Head of Account",
+        "PBA Beneficiary Details",
+        "Amount (₹)",
+        "Purpose",
+        "FY",
+    ];
+    for (col, h) in headers.iter().enumerate() {
+        sheet
+            .write_string_with_format(3, col as u16, *h, &header_fmt)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut r: u32 = 4;
+    for (i, item) in rows.iter().enumerate() {
+        sheet.write_number_with_format(r, 0, (i + 1) as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 1, &item.bill_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 2, &item.bill_date, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 3, &item.sanction_order_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 4, &item.sanction_date, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 5, &item.hoa_accounting, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 6, &item.beneficiary_name, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_number_with_format(r, 7, item.amount, &cell_num).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 8, &item.purpose_text, &cell_text).map_err(|e| e.to_string())?;
+        sheet.write_string_with_format(r, 9, &item.financial_year, &cell_text).map_err(|e| e.to_string())?;
+        r += 1;
+    }
+
+    if !rows.is_empty() {
+        sheet.write_string_with_format(r, 6, "TOTAL", &total_label).map_err(|e| e.to_string())?;
+        sheet
+            .write_formula_with_format(r, 7, Formula::new(format!("=SUM(H5:H{})", r)), &total_num)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let widths = [6.0, 20.0, 12.0, 14.0, 12.0, 28.0, 52.0, 16.0, 26.0, 12.0];
+    for (col, w) in widths.iter().enumerate() {
+        sheet.set_column_width(col as u16, *w).map_err(|e| e.to_string())?;
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating PBA report workbook: {}", e))
+}
+
+pub fn export_wbjit_mgnrega_bytes(
+    office_name: &str,
+    report: &WbjitMgnregaReport,
+) -> Result<Vec<u8>, String> {
+    let mut workbook = Workbook::new();
+    let (title_fmt, subtitle_fmt, header_fmt, cell_text, cell_num, total_label, total_num) =
+        make_styles();
+
+    // Sheet 1: GP & Head Wise Balance
+    let sheet1 = workbook.add_worksheet();
+    sheet1.set_name("GP & Head Balance").map_err(|e| e.to_string())?;
+    sheet1.set_freeze_panes(4, 0).map_err(|e| e.to_string())?;
+    sheet1
+        .write_string_with_format(
+            0,
+            0,
+            format!("{} — WBJIT MGNREGS / MGNREGA (HEAD & GP WISE REPORT)", office_name),
+            &title_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+    sheet1
+        .write_string_with_format(
+            1,
+            0,
+            format!(
+                "Financial Year: {} | Generated: {}",
+                report.financial_year,
+                chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+            ),
+            &subtitle_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let h1 = [
+        "Sl.",
+        "Head of Account",
+        "GP Name",
+        "Agency Name",
+        "Allotments",
+        "Net Allotted (₹)",
+        "Bills",
+        "Total Billed (₹)",
+        "Available Balance (₹)",
+    ];
+    for (col, h) in h1.iter().enumerate() {
+        sheet1.write_string_with_format(3, col as u16, *h, &header_fmt).map_err(|e| e.to_string())?;
+    }
+
+    let mut r: u32 = 4;
+    for (i, row) in report.gp_rows.iter().enumerate() {
+        sheet1.write_number_with_format(r, 0, (i + 1) as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet1.write_string_with_format(r, 1, &row.hoa_accounting, &cell_text).map_err(|e| e.to_string())?;
+        sheet1.write_string_with_format(r, 2, &row.gp_name, &cell_text).map_err(|e| e.to_string())?;
+        sheet1.write_string_with_format(r, 3, &row.agency_name, &cell_text).map_err(|e| e.to_string())?;
+        sheet1.write_number_with_format(r, 4, row.allotment_count as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet1.write_number_with_format(r, 5, row.net_allotted, &cell_num).map_err(|e| e.to_string())?;
+        sheet1.write_number_with_format(r, 6, row.bill_count as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet1.write_number_with_format(r, 7, row.total_billed, &cell_num).map_err(|e| e.to_string())?;
+        sheet1.write_number_with_format(r, 8, row.available_balance, &cell_num).map_err(|e| e.to_string())?;
+        r += 1;
+    }
+
+    if !report.gp_rows.is_empty() {
+        sheet1.write_string_with_format(r, 4, "GRAND TOTAL", &total_label).map_err(|e| e.to_string())?;
+        sheet1.write_formula_with_format(r, 5, Formula::new(format!("=SUM(F5:F{})", r)), &total_num).map_err(|e| e.to_string())?;
+        sheet1.write_formula_with_format(r, 6, Formula::new(format!("=SUM(G5:G{})", r)), &total_label).map_err(|e| e.to_string())?;
+        sheet1.write_formula_with_format(r, 7, Formula::new(format!("=SUM(H5:H{})", r)), &total_num).map_err(|e| e.to_string())?;
+        sheet1.write_formula_with_format(r, 8, Formula::new(format!("=SUM(I5:I{})", r)), &total_num).map_err(|e| e.to_string())?;
+    }
+    let w1 = [6.0, 28.0, 22.0, 36.0, 11.0, 18.0, 9.0, 18.0, 20.0];
+    for (col, w) in w1.iter().enumerate() {
+        sheet1.set_column_width(col as u16, *w).map_err(|e| e.to_string())?;
+    }
+
+    // Sheet 2: Head-Wise Summary
+    let sheet2 = workbook.add_worksheet();
+    sheet2.set_name("Head-Wise Summary").map_err(|e| e.to_string())?;
+    sheet2.set_freeze_panes(3, 0).map_err(|e| e.to_string())?;
+    sheet2
+        .write_string_with_format(
+            0,
+            0,
+            format!("WBJIT MGNREGS / MGNREGA — HEAD-WISE SUMMARY ({})", report.financial_year),
+            &title_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+    let h2 = [
+        "Head of Account",
+        "GPs",
+        "Allotments",
+        "Net Allotted (₹)",
+        "Bills",
+        "Total Billed (₹)",
+        "Available Balance (₹)",
+    ];
+    for (col, h) in h2.iter().enumerate() {
+        sheet2.write_string_with_format(2, col as u16, *h, &header_fmt).map_err(|e| e.to_string())?;
+    }
+    let mut r2: u32 = 3;
+    for row in &report.head_rows {
+        sheet2.write_string_with_format(r2, 0, &row.hoa_accounting, &cell_text).map_err(|e| e.to_string())?;
+        sheet2.write_number_with_format(r2, 1, row.gp_count as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet2.write_number_with_format(r2, 2, row.allotment_count as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet2.write_number_with_format(r2, 3, row.net_allotted, &cell_num).map_err(|e| e.to_string())?;
+        sheet2.write_number_with_format(r2, 4, row.bill_count as f64, &cell_text).map_err(|e| e.to_string())?;
+        sheet2.write_number_with_format(r2, 5, row.total_billed, &cell_num).map_err(|e| e.to_string())?;
+        sheet2.write_number_with_format(r2, 6, row.available_balance, &cell_num).map_err(|e| e.to_string())?;
+        r2 += 1;
+    }
+    for (col, w) in [28.0, 9.0, 12.0, 18.0, 9.0, 18.0, 20.0].iter().enumerate() {
+        sheet2.set_column_width(col as u16, *w).map_err(|e| e.to_string())?;
+    }
+
+    // Sheet 3: Matched Bill Ledger
+    let sheet3 = workbook.add_worksheet();
+    sheet3.set_name("Bill Details").map_err(|e| e.to_string())?;
+    sheet3.set_freeze_panes(3, 0).map_err(|e| e.to_string())?;
+    sheet3
+        .write_string_with_format(
+            0,
+            0,
+            format!("WBJIT MGNREGS / MGNREGA — MATCHED BILL DETAILS ({})", report.financial_year),
+            &title_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+    let h3 = [
+        "Bill No",
+        "Bill Date",
+        "Sanction No",
+        "Head of Account",
+        "GP Name",
+        "Description",
+        "Amount (₹)",
+        "Match Method",
+    ];
+    for (col, h) in h3.iter().enumerate() {
+        sheet3.write_string_with_format(2, col as u16, *h, &header_fmt).map_err(|e| e.to_string())?;
+    }
+    for (r3, b) in (3_u32..).zip(report.bill_rows.iter()) {
+        sheet3.write_string_with_format(r3, 0, &b.bill_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet3.write_string_with_format(r3, 1, &b.bill_date, &cell_text).map_err(|e| e.to_string())?;
+        sheet3.write_string_with_format(r3, 2, &b.sanction_order_no, &cell_text).map_err(|e| e.to_string())?;
+        sheet3.write_string_with_format(r3, 3, &b.hoa_accounting, &cell_text).map_err(|e| e.to_string())?;
+        sheet3.write_string_with_format(r3, 4, &b.gp_name, &cell_text).map_err(|e| e.to_string())?;
+        sheet3.write_string_with_format(r3, 5, &b.description, &cell_text).map_err(|e| e.to_string())?;
+        sheet3.write_number_with_format(r3, 6, b.amount, &cell_num).map_err(|e| e.to_string())?;
+        sheet3.write_string_with_format(r3, 7, &b.match_source, &cell_text).map_err(|e| e.to_string())?;
+    }
+    for (col, w) in [18.0, 12.0, 14.0, 28.0, 22.0, 48.0, 16.0, 16.0].iter().enumerate() {
+        sheet3.set_column_width(col as u16, *w).map_err(|e| e.to_string())?;
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating WBJIT MGNREGA workbook: {}", e))
 }
 
 pub fn export_bill_register_bytes(

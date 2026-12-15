@@ -4,17 +4,22 @@ use crate::bill_excel::{
     sample_emd_rows_excel, sample_pba_rows_excel, sample_standard_batch_excel,
 };
 use crate::db;
-use crate::excel_export::{export_bill_register_bytes, export_closing_balance_bytes};
+use crate::excel_export::{
+    export_bill_register_bytes, export_closing_balance_bytes, export_emd_beneficiaries_bytes,
+    export_pba_beneficiaries_bytes, export_wbjit_mgnrega_bytes,
+};
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
     BatchBillImportSummary, BeneficiaryInput, BillDetail, BillSummary, CreateBillRequest,
-    DashboardStats, DatabaseRestoreSummary, DatabaseStatus, HoaMaster, ManualAllotmentInput,
-    ParsedAllotmentRow, PdfParsePreview, SanctionPdfResult,
+    DashboardStats, DatabaseRestoreSummary, DatabaseStatus, EmdBeneficiaryReportRow, HoaMaster,
+    ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview,
+    SanctionPdfResult, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
 use crate::sanction_pdf::{
-    generate_sanction_order_pdf_bytes, resolve_emblem_bytes, sanitize_windows_name,
+    generate_batch_sanction_pdf_bytes, generate_sanction_order_pdf_bytes, resolve_emblem_bytes,
+    sanitize_windows_name,
 };
 use crate::AppState;
 use axum::body::Body;
@@ -75,8 +80,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/bills/sanction-pdf",
             post(generate_sanction_pdf).get(download_sanction_pdf),
         )
+        .route("/api/bills/sanction-pdf/batch", post(download_batch_sanction_pdf))
         .route("/api/export/closing-balance", get(export_closing_balance))
         .route("/api/export/bill-register", get(export_bill_register))
+        .route("/api/reports/emd-beneficiaries", get(get_emd_beneficiaries_report))
+        .route("/api/reports/pba-beneficiaries", get(get_pba_beneficiaries_report))
+        .route("/api/reports/wbjit-mgnrega", get(get_wbjit_mgnrega_report))
+        .route("/api/export/emd-beneficiaries", get(export_emd_beneficiaries_excel))
+        .route("/api/export/pba-beneficiaries", get(export_pba_beneficiaries_excel))
+        .route("/api/export/wbjit-mgnrega", get(export_wbjit_mgnrega_excel))
         .route("/api/settings", get(get_settings).put(save_settings))
         .route("/api/settings/emblem", get(get_emblem).post(upload_emblem))
         .route("/api/database/path", get(get_database_path))
@@ -221,7 +233,9 @@ async fn preview_allotment_upload(mut multipart: Multipart) -> ApiResult<PdfPars
     std::fs::write(&temp_path, &bytes)
         .map_err(|e| internal_err(format!("Failed staging uploaded file: {}", e)))?;
 
-    let parse_res = if ext == "csv" {
+    let parse_res = if ext == "xlsx" || ext == "xls" || ext == "xlsm" || ext == "ods" {
+        crate::bill_excel::parse_wbjit_allotment_excel(&bytes, &file_name, override_fy.as_deref())
+    } else if ext == "csv" {
         parse_allotment_csv(&temp_path, override_fy.as_deref())
     } else {
         parse_wbifms_pdf(&temp_path, override_fy.as_deref())
@@ -235,6 +249,8 @@ async fn preview_allotment_upload(mut multipart: Multipart) -> ApiResult<PdfPars
 struct CommitAllotmentsPayload {
     records: Vec<ParsedAllotmentRow>,
     warnings: Vec<String>,
+    #[serde(default)]
+    insert_only: bool,
 }
 
 async fn commit_parsed_allotments(
@@ -242,9 +258,15 @@ async fn commit_parsed_allotments(
     Json(payload): Json<CommitAllotmentsPayload>,
 ) -> ApiResult<AllotmentImportSummary> {
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::upsert_parsed_allotments(&mut conn, &payload.records, payload.warnings)
-        .map(Json)
-        .map_err(db_err)
+    if payload.insert_only {
+        db::insert_new_allotments_only(&mut conn, &payload.records, payload.warnings)
+            .map(Json)
+            .map_err(db_err)
+    } else {
+        db::upsert_parsed_allotments(&mut conn, &payload.records, payload.warnings)
+            .map(Json)
+            .map_err(db_err)
+    }
 }
 
 async fn add_manual_allotment(
@@ -452,6 +474,49 @@ async fn download_sanction_pdf(
         .map_err(|e| internal_err(e.to_string()))
 }
 
+#[derive(Deserialize)]
+struct BatchSanctionPdfPayload {
+    bill_nos: Vec<String>,
+    #[serde(default)]
+    inline: bool,
+}
+
+async fn download_batch_sanction_pdf(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<BatchSanctionPdfPayload>,
+) -> Result<Response, (StatusCode, String)> {
+    if payload.bill_nos.is_empty() {
+        return Err(db_err("Select at least one bill.".to_string()));
+    }
+    let (bills, settings) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        let mut bills = Vec::with_capacity(payload.bill_nos.len());
+        for bno in &payload.bill_nos {
+            bills.push(db::get_bill_detail(&conn, bno).map_err(db_err)?);
+        }
+        (bills, settings)
+    };
+
+    let (pdf_bytes, res) =
+        generate_batch_sanction_pdf_bytes(&bills, &settings, &state.db_path).map_err(db_err)?;
+    let bytes = pdf_bytes.ok_or((StatusCode::NOT_FOUND, res.message))?;
+    let filename = format!("Sanction_Orders_Batch_{}_Bills.pdf", bills.len());
+    let disposition = if payload.inline {
+        format!("inline; filename=\"{}\"", filename)
+    } else {
+        format!("attachment; filename=\"{}\"", filename)
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|e| internal_err(e.to_string()))
+}
+
 async fn export_closing_balance(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FyQuery>,
@@ -491,6 +556,93 @@ async fn export_bill_register(
         bytes,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         &format!("Bill_Register_{}.xlsx", safe_fy),
+    )
+}
+
+async fn get_emd_beneficiaries_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<EmdBeneficiaryReportRow>> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::report_emd_beneficiaries(&conn, &fy).map(Json).map_err(db_err)
+}
+
+async fn get_pba_beneficiaries_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<PbaBeneficiaryReportRow>> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::report_pba_beneficiaries(&conn, &fy).map(Json).map_err(db_err)
+}
+
+async fn get_wbjit_mgnrega_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<WbjitMgnregaReport> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::report_wbjit_mgnrega(&conn, &fy).map(Json).map_err(db_err)
+}
+
+async fn export_emd_beneficiaries_excel(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let (office_name, rows) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        let rows = db::report_emd_beneficiaries(&conn, &fy).map_err(db_err)?;
+        (settings.office_name, rows)
+    };
+    let bytes = export_emd_beneficiaries_bytes(&office_name, &fy, &rows).map_err(internal_err)?;
+    let safe_fy = sanitize_windows_name(&fy);
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("EMD_Beneficiaries_Report_{}.xlsx", safe_fy),
+    )
+}
+
+async fn export_pba_beneficiaries_excel(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let (office_name, rows) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        let rows = db::report_pba_beneficiaries(&conn, &fy).map_err(db_err)?;
+        (settings.office_name, rows)
+    };
+    let bytes = export_pba_beneficiaries_bytes(&office_name, &fy, &rows).map_err(internal_err)?;
+    let safe_fy = sanitize_windows_name(&fy);
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("PBA_Beneficiaries_Report_{}.xlsx", safe_fy),
+    )
+}
+
+async fn export_wbjit_mgnrega_excel(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let (office_name, report) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        let report = db::report_wbjit_mgnrega(&conn, &fy).map_err(db_err)?;
+        (settings.office_name, report)
+    };
+    let bytes = export_wbjit_mgnrega_bytes(&office_name, &report).map_err(internal_err)?;
+    let safe_fy = sanitize_windows_name(&fy);
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("WBJIT_MGNREGA_Report_{}.xlsx", safe_fy),
     )
 }
 

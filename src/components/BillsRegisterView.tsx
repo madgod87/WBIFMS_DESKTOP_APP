@@ -15,6 +15,7 @@ interface BillsRegisterViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
   onDataChanged: () => void;
   onOpenPrintPreview: (bill: BillDetail) => void;
+  onOpenBatchPrintPreview: (bills: BillDetail[]) => void;
 }
 
 export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
@@ -22,11 +23,14 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   onNotify,
   onDataChanged,
   onOpenPrintPreview,
+  onOpenBatchPrintPreview,
 }) => {
   const [bills, setBills] = useState<BillSummary[]>([]);
   const [search, setSearch] = useState("");
   const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [selectedBillNos, setSelectedBillNos] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const loadBills = async () => {
     try {
@@ -105,13 +109,71 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     );
   });
 
+  const selectedOrdered = filtered
+    .filter((b) => selectedBillNos.has(b.bill_no))
+    .map((b) => b.bill_no);
+  const allFilteredSelected =
+    filtered.length > 0 && selectedOrdered.length === filtered.length;
+
+  const toggleSelectOne = (billNo: string) => {
+    setSelectedBillNos((prev) => {
+      const next = new Set(prev);
+      if (next.has(billNo)) next.delete(billNo);
+      else next.add(billNo);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedBillNos((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filtered.forEach((b) => next.delete(b.bill_no));
+      } else {
+        filtered.forEach((b) => next.add(b.bill_no));
+      }
+      return next;
+    });
+  };
+
+  const handleBatchPrintPreview = async () => {
+    if (selectedOrdered.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const details = await Promise.all(
+        selectedOrdered.map((bno) => api.getBillDetail(bno))
+      );
+      onOpenBatchPrintPreview(details);
+    } catch (err) {
+      onNotify(`Batch print load failed: ${String(err)}`, "error");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDownloadPdf = async () => {
+    if (selectedOrdered.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const saved = await api.downloadBatchSanctionPdf(selectedOrdered);
+      onNotify(
+        `Downloaded combined Sanction Order PDF (${selectedOrdered.length} bills): ${saved}`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(`Batch PDF error: ${String(err)}`, "error");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-navy-900">Bills Register</h2>
           <p className="text-sm text-slate-500">
-            Deleting a bill uses SQLite <span className="font-mono">ON DELETE CASCADE</span> to atomically release allotment balances.
+            Select one or multiple bills to print or download a combined Sanction Order PDF. Deleting a bill releases allotment balances.
           </p>
         </div>
         <button
@@ -125,9 +187,43 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-sm font-semibold text-slate-700">
-            {filtered.length} Bill(s)
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-slate-700">
+              {filtered.length} Bill(s)
+            </span>
+            {selectedOrdered.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 ml-2 pl-3 border-l border-slate-300">
+                <span className="text-xs font-semibold text-teal-800 bg-teal-50 px-2 py-1 rounded">
+                  {selectedOrdered.length} selected
+                </span>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={handleBatchPrintPreview}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800 disabled:opacity-50"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print Selected ({selectedOrdered.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={handleBatchDownloadPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-lg hover:bg-teal-800 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Combined PDF ({selectedOrdered.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBillNos(new Set())}
+                  className="text-xs text-slate-500 hover:text-slate-700 underline ml-1"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={billTypeFilter}
@@ -139,6 +235,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               <option value="STANDARD">STANDARD</option>
               <option value="BENEFICIARY">BENEFICIARY (PBA)</option>
               <option value="EMD">EMD</option>
+              <option value="WBJIT">WBJIT BILLS</option>
             </select>
             <div className="relative w-80">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -156,6 +253,15 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b">
               <tr>
+                <th className="py-2.5 pl-3 pr-2 w-9 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    aria-label="Select all filtered bills"
+                    className="rounded border-slate-300 accent-teal-600 cursor-pointer"
+                  />
+                </th>
                 <th className="py-2.5 px-3 text-left">Bill No & Date</th>
                 <th className="py-2.5 px-3 text-left">Type</th>
                 <th className="py-2.5 px-3 text-left">Sanction Order</th>
@@ -167,13 +273,27 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-400">
+                  <td colSpan={7} className="py-10 text-center text-slate-400">
                     No bills recorded for this Financial Year.
                   </td>
                 </tr>
               ) : (
                 filtered.map((b) => (
-                  <tr key={b.bill_no} className="hover:bg-slate-50">
+                  <tr
+                    key={b.bill_no}
+                    className={`hover:bg-slate-50 ${
+                      selectedBillNos.has(b.bill_no) ? "bg-teal-50/40" : ""
+                    }`}
+                  >
+                    <td className="py-2.5 pl-3 pr-2 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedBillNos.has(b.bill_no)}
+                        onChange={() => toggleSelectOne(b.bill_no)}
+                        aria-label={`Select bill ${b.bill_no}`}
+                        className="rounded border-slate-300 accent-teal-600 cursor-pointer"
+                      />
+                    </td>
                     <td className="py-2.5 px-3">
                       <div className="font-mono font-semibold text-navy-900">
                         {b.bill_no}
@@ -187,10 +307,12 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                             ? "bg-teal-100 text-teal-800"
                             : b.bill_type === "BENEFICIARY"
                             ? "bg-indigo-100 text-indigo-800"
+                            : b.bill_type === "WBJIT"
+                            ? "bg-amber-100 text-amber-800"
                             : "bg-slate-100 text-slate-700"
                         }`}
                       >
-                        {b.bill_type}
+                        {b.bill_type === "WBJIT" ? "WBJIT BILLS" : b.bill_type}
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-xs">

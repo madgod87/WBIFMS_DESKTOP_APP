@@ -11,11 +11,14 @@ import type {
   DashboardStats,
   DatabaseRestoreSummary,
   DatabaseStatus,
+  EmdBeneficiaryReportRow,
   HoaMaster,
   ManualAllotmentInput,
   ParsedAllotmentRow,
+  PbaBeneficiaryReportRow,
   PdfParsePreview,
   SanctionPdfResult,
+  WbjitMgnregaReport,
 } from "../types/wbifms";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -98,11 +101,15 @@ export const api = {
     });
   },
 
-  commitParsedAllotments: (records: ParsedAllotmentRow[], warnings: string[]) =>
+  commitParsedAllotments: (
+    records: ParsedAllotmentRow[],
+    warnings: string[],
+    insertOnly = false
+  ) =>
     requestJson<AllotmentImportSummary>("/api/allotments/commit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ records, warnings }),
+      body: JSON.stringify({ records, warnings, insert_only: insertOnly }),
     }),
 
   addManualAllotment: (input: ManualAllotmentInput) =>
@@ -154,6 +161,42 @@ export const api = {
       `Sanction_Order.pdf`
     ),
 
+  downloadBatchSanctionPdf: async (billNos: string[]) => {
+    const res = await fetch("/api/bills/sanction-pdf/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bill_nos: billNos, inline: false }),
+    });
+    if (!res.ok) {
+      const msg = (await res.text()) || `Download failed (${res.status})`;
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const filename = `Sanction_Orders_Batch_${billNos.length}_Bills.pdf`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return filename;
+  },
+
+  fetchBatchSanctionPdfBlob: async (billNos: string[]) => {
+    const res = await fetch("/api/bills/sanction-pdf/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bill_nos: billNos, inline: true }),
+    });
+    if (!res.ok) {
+      const msg = (await res.text()) || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return res.blob();
+  },
+
   downloadClosingBalanceExcel: (financialYear: string) => {
     const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
     return downloadFile(
@@ -167,6 +210,45 @@ export const api = {
     return downloadFile(
       `/api/export/bill-register?fy=${encodeURIComponent(financialYear)}`,
       `Bill_Register_${safeFy}.xlsx`
+    );
+  },
+
+  getEmdBeneficiariesReport: (financialYear?: string) =>
+    requestJson<EmdBeneficiaryReportRow[]>(
+      `/api/reports/emd-beneficiaries?fy=${encodeURIComponent(financialYear || "ALL")}`
+    ),
+
+  getPbaBeneficiariesReport: (financialYear?: string) =>
+    requestJson<PbaBeneficiaryReportRow[]>(
+      `/api/reports/pba-beneficiaries?fy=${encodeURIComponent(financialYear || "ALL")}`
+    ),
+
+  getWbjitMgnregaReport: (financialYear?: string) =>
+    requestJson<WbjitMgnregaReport>(
+      `/api/reports/wbjit-mgnrega?fy=${encodeURIComponent(financialYear || "ALL")}`
+    ),
+
+  downloadEmdBeneficiariesExcel: (financialYear: string) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadFile(
+      `/api/export/emd-beneficiaries?fy=${encodeURIComponent(financialYear)}`,
+      `EMD_Beneficiaries_Report_${safeFy}.xlsx`
+    );
+  },
+
+  downloadPbaBeneficiariesExcel: (financialYear: string) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadFile(
+      `/api/export/pba-beneficiaries?fy=${encodeURIComponent(financialYear)}`,
+      `PBA_Beneficiaries_Report_${safeFy}.xlsx`
+    );
+  },
+
+  downloadWbjitMgnregaExcel: (financialYear: string) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadFile(
+      `/api/export/wbjit-mgnrega?fy=${encodeURIComponent(financialYear)}`,
+      `WBJIT_MGNREGA_Report_${safeFy}.xlsx`
     );
   },
 

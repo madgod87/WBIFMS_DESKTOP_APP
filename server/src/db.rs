@@ -1,7 +1,8 @@
 use crate::models::{
     AllotmentImportSummary, AllotmentRecord, AppSettings, BeneficiaryRow, BillAllotmentChargeRow,
-    BillDetail, BillSummary, CreateBillRequest, DashboardStats, HoaClosingBalance, HoaMaster,
-    ManualAllotmentInput, ParsedAllotmentRow,
+    BillDetail, BillSummary, CreateBillRequest, DashboardStats, EmdBeneficiaryReportRow,
+    HoaClosingBalance, HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
+    WbjitMgnregaBillRow, WbjitMgnregaGpRow, WbjitMgnregaHeadRow, WbjitMgnregaReport,
 };
 use crate::pdf_parser::sanitize_hoa;
 use crate::rupees_to_words::rupees_to_words;
@@ -35,6 +36,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             financial_year TEXT NOT NULL,
             allotment_date TEXT NOT NULL,
             memo_no TEXT NOT NULL DEFAULT '',
+            agency_name TEXT NOT NULL DEFAULT '',
             allotted_amount REAL NOT NULL DEFAULT 0.0,
             withdrawal REAL NOT NULL DEFAULT 0.0,
             imported_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -47,7 +49,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
         CREATE TABLE IF NOT EXISTS bills (
             bill_no TEXT PRIMARY KEY,
             bill_date TEXT NOT NULL,
-            bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'BENEFICIARY', 'EMD')),
+            bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'BENEFICIARY', 'EMD', 'WBJIT')),
             sanction_order_no TEXT NOT NULL DEFAULT '',
             sanction_date TEXT NOT NULL DEFAULT '',
             hoa_accounting TEXT NOT NULL,
@@ -96,11 +98,18 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("Failed to initialize database schema: {}", e))?;
 
+    migrate_allotments_table_if_needed(&conn)?;
     migrate_bills_table_if_needed(&conn)?;
+    conn.execute(
+        "UPDATE bills SET bill_type = 'WBJIT' WHERE TRIM(bill_no) LIKE '0100%' AND bill_type != 'WBJIT'",
+        [],
+    )
+    .map_err(|e| format!("Failed migrating 0100* bills to WBJIT: {}", e))?;
 
     conn.execute_batch(
         "
-        CREATE VIEW IF NOT EXISTS v_allotment_balances AS
+        DROP VIEW IF EXISTS v_allotment_balances;
+        CREATE VIEW v_allotment_balances AS
         SELECT
             a.allotment_key,
             a.wbifms_allotment_id,
@@ -109,6 +118,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             a.financial_year,
             a.allotment_date,
             a.memo_no,
+            a.agency_name,
             ROUND(a.allotted_amount, 2) AS allotted_amount,
             ROUND(a.withdrawal, 2) AS withdrawal,
             ROUND(a.allotted_amount - a.withdrawal, 2) AS net_allotted,
@@ -308,6 +318,24 @@ fn normalize_existing_dates(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn migrate_allotments_table_if_needed(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(allotments)")
+        .map_err(|e| e.to_string())?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    if !cols.iter().any(|c| c.eq_ignore_ascii_case("agency_name")) {
+        conn.execute_batch(
+            "ALTER TABLE allotments ADD COLUMN agency_name TEXT NOT NULL DEFAULT '';",
+        )
+        .map_err(|e| format!("Failed adding agency_name column to allotments: {}", e))?;
+    }
+    Ok(())
+}
+
 fn migrate_bills_table_if_needed(conn: &Connection) -> Result<(), String> {
     let table_sql: Option<String> = conn
         .query_row(
@@ -319,7 +347,7 @@ fn migrate_bills_table_if_needed(conn: &Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     if let Some(sql) = table_sql {
-        if !sql.contains("'BENEFICIARY'") {
+        if !sql.contains("'BENEFICIARY'") || !sql.contains("'WBJIT'") {
             conn.execute_batch(
                 "
                 PRAGMA foreign_keys = OFF;
@@ -329,7 +357,7 @@ fn migrate_bills_table_if_needed(conn: &Connection) -> Result<(), String> {
                 CREATE TABLE bills_new (
                     bill_no TEXT PRIMARY KEY,
                     bill_date TEXT NOT NULL,
-                    bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'BENEFICIARY', 'EMD')),
+                    bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'BENEFICIARY', 'EMD', 'WBJIT')),
                     sanction_order_no TEXT NOT NULL DEFAULT '',
                     sanction_date TEXT NOT NULL DEFAULT '',
                     hoa_accounting TEXT NOT NULL,
@@ -695,9 +723,9 @@ pub fn upsert_parsed_allotments(
                 tx.execute(
                     "INSERT INTO allotments (
                         allotment_key, wbifms_allotment_id, hoa_accounting,
-                        financial_year, allotment_date, memo_no,
+                        financial_year, allotment_date, memo_no, agency_name,
                         allotted_amount, withdrawal
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         rec.allotment_key,
                         rec.wbifms_allotment_id,
@@ -705,6 +733,7 @@ pub fn upsert_parsed_allotments(
                         rec.financial_year,
                         rec.allotment_date,
                         rec.memo_no,
+                        rec.agency_name,
                         rec.allotted_amount,
                         rec.withdrawal
                     ],
@@ -726,14 +755,16 @@ pub fn upsert_parsed_allotments(
                              memo_no = ?3,
                              allotment_date = ?4,
                              financial_year = ?5,
+                             agency_name = CASE WHEN ?6 != '' THEN ?6 ELSE agency_name END,
                              imported_at = datetime('now', 'localtime')
-                         WHERE allotment_key = ?6",
+                         WHERE allotment_key = ?7",
                         params![
                             rec.allotted_amount,
                             rec.withdrawal,
                             rec.memo_no,
                             rec.allotment_date,
                             rec.financial_year,
+                            rec.agency_name,
                             rec.allotment_key
                         ],
                     )
@@ -749,6 +780,82 @@ pub fn upsert_parsed_allotments(
     Ok(AllotmentImportSummary {
         inserted_count,
         updated_count,
+        unchanged_count,
+        total_parsed: records.len(),
+        new_allotments,
+        warnings,
+    })
+}
+
+/// Inserts only NEW sanctions/allotments (used by daily WBJIT Excel uploads so existing sanctions are never overwritten or duplicated).
+pub fn insert_new_allotments_only(
+    conn: &mut Connection,
+    records: &[ParsedAllotmentRow],
+    warnings: Vec<String>,
+) -> Result<AllotmentImportSummary, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    let mut inserted_count = 0usize;
+    let mut unchanged_count = 0usize;
+    let mut new_allotments = Vec::new();
+
+    for rec in records {
+        let accounting = sanitize_hoa(&rec.hoa_accounting);
+        let raw_hoa = if rec.hoa_wbifms_raw.trim().is_empty() {
+            accounting.clone()
+        } else {
+            rec.hoa_wbifms_raw.trim().to_string()
+        };
+
+        tx.execute(
+            "INSERT OR IGNORE INTO hoa_master (hoa_accounting, hoa_wbifms_raw, description)
+             VALUES (?1, ?2, '')",
+            params![accounting, raw_hoa],
+        )
+        .map_err(|e| format!("HOA master insert failed for {}: {}", accounting, e))?;
+
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT allotment_key FROM allotments WHERE allotment_key = ?1",
+                params![rec.allotment_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if exists.is_some() {
+            unchanged_count += 1;
+            continue;
+        }
+
+        tx.execute(
+            "INSERT INTO allotments (
+                allotment_key, wbifms_allotment_id, hoa_accounting,
+                financial_year, allotment_date, memo_no, agency_name,
+                allotted_amount, withdrawal
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                rec.allotment_key,
+                rec.wbifms_allotment_id,
+                accounting,
+                rec.financial_year,
+                rec.allotment_date,
+                rec.memo_no,
+                rec.agency_name,
+                rec.allotted_amount,
+                rec.withdrawal
+            ],
+        )
+        .map_err(|e| format!("Failed inserting WBJIT allotment {}: {}", rec.allotment_key, e))?;
+        inserted_count += 1;
+        new_allotments.push(rec.clone());
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+
+    Ok(AllotmentImportSummary {
+        inserted_count,
+        updated_count: 0,
         unchanged_count,
         total_parsed: records.len(),
         new_allotments,
@@ -787,13 +894,14 @@ pub fn add_manual_allotment(
     tx.execute(
         "INSERT INTO allotments (
             allotment_key, wbifms_allotment_id, hoa_accounting,
-            financial_year, allotment_date, memo_no,
+            financial_year, allotment_date, memo_no, agency_name,
             allotted_amount, withdrawal
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(allotment_key) DO UPDATE SET
             financial_year = excluded.financial_year,
             allotment_date = excluded.allotment_date,
             memo_no = excluded.memo_no,
+            agency_name = CASE WHEN excluded.agency_name != '' THEN excluded.agency_name ELSE allotments.agency_name END,
             allotted_amount = excluded.allotted_amount,
             withdrawal = excluded.withdrawal,
             imported_at = datetime('now', 'localtime')",
@@ -804,6 +912,7 @@ pub fn add_manual_allotment(
             input.financial_year.trim(),
             input.allotment_date.trim(),
             input.memo_no.trim(),
+            input.agency_name.trim(),
             input.allotted_amount,
             input.withdrawal
         ],
@@ -814,7 +923,7 @@ pub fn add_manual_allotment(
     let rec = conn
         .query_row(
             "SELECT allotment_key, wbifms_allotment_id, hoa_accounting, hoa_description,
-                    financial_year, allotment_date, memo_no, allotted_amount, withdrawal,
+                    financial_year, allotment_date, memo_no, agency_name, allotted_amount, withdrawal,
                     net_allotted, total_billed, remaining_balance, imported_at
              FROM v_allotment_balances WHERE allotment_key = ?1",
             params![key],
@@ -827,12 +936,13 @@ pub fn add_manual_allotment(
                     financial_year: row.get(4)?,
                     allotment_date: row.get(5)?,
                     memo_no: row.get(6)?,
-                    allotted_amount: row.get(7)?,
-                    withdrawal: row.get(8)?,
-                    net_allotted: row.get(9)?,
-                    total_billed: row.get(10)?,
-                    remaining_balance: row.get(11)?,
-                    imported_at: row.get(12)?,
+                    agency_name: row.get(7)?,
+                    allotted_amount: row.get(8)?,
+                    withdrawal: row.get(9)?,
+                    net_allotted: row.get(10)?,
+                    total_billed: row.get(11)?,
+                    remaining_balance: row.get(12)?,
+                    imported_at: row.get(13)?,
                 })
             },
         )
@@ -848,7 +958,7 @@ pub fn list_allotments(
 ) -> Result<Vec<AllotmentRecord>, String> {
     let mut sql = String::from(
         "SELECT allotment_key, wbifms_allotment_id, hoa_accounting, hoa_description,
-                financial_year, allotment_date, memo_no, allotted_amount, withdrawal,
+                financial_year, allotment_date, memo_no, agency_name, allotted_amount, withdrawal,
                 net_allotted, total_billed, remaining_balance, imported_at
          FROM v_allotment_balances WHERE 1=1",
     );
@@ -881,12 +991,13 @@ pub fn list_allotments(
                 financial_year: row.get(4)?,
                 allotment_date: row.get(5)?,
                 memo_no: row.get(6)?,
-                allotted_amount: row.get(7)?,
-                withdrawal: row.get(8)?,
-                net_allotted: row.get(9)?,
-                total_billed: row.get(10)?,
-                remaining_balance: row.get(11)?,
-                imported_at: row.get(12)?,
+                agency_name: row.get(7)?,
+                allotted_amount: row.get(8)?,
+                withdrawal: row.get(9)?,
+                net_allotted: row.get(10)?,
+                total_billed: row.get(11)?,
+                remaining_balance: row.get(12)?,
+                imported_at: row.get(13)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -985,8 +1096,8 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         return Err("Bill Number is required.".to_string());
     }
     let bill_type = req.bill_type.trim().to_uppercase();
-    if bill_type != "STANDARD" && bill_type != "BENEFICIARY" && bill_type != "EMD" {
-        return Err("Bill Type must be STANDARD, BENEFICIARY, or EMD.".to_string());
+    if bill_type != "STANDARD" && bill_type != "BENEFICIARY" && bill_type != "EMD" && bill_type != "WBJIT" {
+        return Err("Bill Type must be STANDARD, BENEFICIARY, EMD, or WBJIT.".to_string());
     }
     let hoa = sanitize_hoa(&req.hoa_accounting);
     if hoa.is_empty() {
@@ -1136,6 +1247,512 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
 
     tx.commit().map_err(|e| e.to_string())?;
     get_bill_detail(conn, bill_no)
+}
+
+pub fn report_emd_beneficiaries(
+    conn: &Connection,
+    financial_year: &str,
+) -> Result<Vec<EmdBeneficiaryReportRow>, String> {
+    let filter_fy = {
+        let trimmed = financial_year.trim();
+        if trimmed.is_empty() || trimmed == "ALL" {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    let mut sql = String::from(
+        "SELECT b.bill_no, b.bill_date, b.sanction_order_no, b.sanction_date,
+                b.hoa_accounting, b.financial_year,
+                ben.beneficiary_name, ben.grn_number, ben.challan_no, ben.challan_date,
+                ROUND(ben.amount, 2)
+         FROM beneficiaries ben
+         JOIN bills b ON b.bill_no = ben.bill_no
+         WHERE b.bill_type = 'EMD'",
+    );
+    if filter_fy.is_some() {
+        sql.push_str(" AND b.financial_year = ?1");
+    }
+    sql.push_str(" ORDER BY b.created_at DESC, b.bill_no ASC, ben.id ASC");
+
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<EmdBeneficiaryReportRow> {
+        Ok(EmdBeneficiaryReportRow {
+            bill_no: row.get(0)?,
+            bill_date: row.get(1)?,
+            sanction_order_no: row.get(2)?,
+            sanction_date: row.get(3)?,
+            hoa_accounting: row.get(4)?,
+            financial_year: row.get(5)?,
+            beneficiary_name: row.get(6)?,
+            grn_number: row.get(7)?,
+            challan_no: row.get(8)?,
+            challan_date: row.get(9)?,
+            amount: row.get(10)?,
+        })
+    };
+
+    if let Some(fy) = filter_fy {
+        stmt.query_map(params![fy], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    } else {
+        stmt.query_map([], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+}
+
+pub fn report_pba_beneficiaries(
+    conn: &Connection,
+    financial_year: &str,
+) -> Result<Vec<PbaBeneficiaryReportRow>, String> {
+    let filter_fy = {
+        let trimmed = financial_year.trim();
+        if trimmed.is_empty() || trimmed == "ALL" {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    let mut sql = String::from(
+        "SELECT b.bill_no, b.bill_date, b.sanction_order_no, b.sanction_date,
+                b.hoa_accounting, b.financial_year, b.purpose_text,
+                ben.beneficiary_name, ROUND(ben.amount, 2)
+         FROM beneficiaries ben
+         JOIN bills b ON b.bill_no = ben.bill_no
+         WHERE b.bill_type = 'BENEFICIARY'",
+    );
+    if filter_fy.is_some() {
+        sql.push_str(" AND b.financial_year = ?1");
+    }
+    sql.push_str(" ORDER BY b.created_at DESC, b.bill_no ASC, ben.id ASC");
+
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<PbaBeneficiaryReportRow> {
+        Ok(PbaBeneficiaryReportRow {
+            bill_no: row.get(0)?,
+            bill_date: row.get(1)?,
+            sanction_order_no: row.get(2)?,
+            sanction_date: row.get(3)?,
+            hoa_accounting: row.get(4)?,
+            financial_year: row.get(5)?,
+            purpose_text: row.get(6)?,
+            beneficiary_name: row.get(7)?,
+            amount: row.get(8)?,
+        })
+    };
+
+    if let Some(fy) = filter_fy {
+        stmt.query_map(params![fy], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    } else {
+        stmt.query_map([], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+}
+
+pub fn extract_mgnrega_gp_name(agency_name: &str) -> Option<String> {
+    let upper = agency_name.trim().to_ascii_uppercase();
+    let stripped = if let Some(s) = upper.strip_suffix("MGNREGS") {
+        s.trim()
+    } else if let Some(s) = upper.strip_suffix("MGNREGA") {
+        s.trim()
+    } else {
+        return None;
+    };
+
+    let mut tokens: Vec<&str> = stripped
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    while let Some(first) = tokens.first() {
+        if *first == "GPO" || *first == "GP" {
+            tokens.remove(0);
+        } else {
+            break;
+        }
+    }
+    while let Some(last) = tokens.last() {
+        if last.chars().all(|c| c.is_ascii_digit()) && tokens.len() > 1 {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+
+    let gp = tokens.join(" ");
+    if gp.is_empty() {
+        Some(stripped.to_string())
+    } else {
+        Some(gp)
+    }
+}
+
+fn norm_gp_match(s: &str) -> String {
+    s.to_ascii_uppercase().replace("CHH", "CH")
+}
+
+fn match_gp_in_text(text: &str, gps_sorted_desc: &[(String, String)]) -> Option<String> {
+    let tokens: Vec<String> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(norm_gp_match)
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let joined_words = format!(" {} ", tokens.join(" "));
+    for (gp_norm, gp_orig) in gps_sorted_desc {
+        let needle = format!(" {} ", gp_norm);
+        if joined_words.contains(&needle) {
+            return Some(gp_orig.clone());
+        }
+    }
+    None
+}
+
+pub fn report_wbjit_mgnrega(
+    conn: &Connection,
+    financial_year: &str,
+) -> Result<WbjitMgnregaReport, String> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+    let fy_label = if financial_year.trim().is_empty() {
+        "ALL".to_string()
+    } else {
+        financial_year.trim().to_string()
+    };
+    let filter_fy = (fy_label != "ALL").then_some(fy_label.clone());
+
+    let mut allot_sql = String::from(
+        "SELECT a.allotment_key, a.hoa_accounting, COALESCE(h.description, ''),
+                a.agency_name, ROUND(a.allotted_amount, 2), ROUND(a.withdrawal, 2)
+         FROM allotments a
+         LEFT JOIN hoa_master h ON h.hoa_accounting = a.hoa_accounting
+         WHERE (UPPER(TRIM(a.agency_name)) LIKE '%MGNREGS'
+                OR UPPER(TRIM(a.agency_name)) LIKE '%MGNREGA')",
+    );
+    if filter_fy.is_some() {
+        allot_sql.push_str(" AND a.financial_year = ?1");
+    }
+
+    struct RawAllot {
+        key: String,
+        hoa: String,
+        hoa_desc: String,
+        gp_name: String,
+        agency_name: String,
+        allotted: f64,
+        withdrawal: f64,
+    }
+
+    let raw_allots: Vec<RawAllot> = {
+        let mut stmt = conn.prepare(&allot_sql).map_err(|e| e.to_string())?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Option<RawAllot>> {
+            let agency_name: String = r.get(3)?;
+            let Some(gp_name) = extract_mgnrega_gp_name(&agency_name) else {
+                return Ok(None);
+            };
+            Ok(Some(RawAllot {
+                key: r.get(0)?,
+                hoa: r.get(1)?,
+                hoa_desc: r.get(2)?,
+                gp_name,
+                agency_name,
+                allotted: r.get(4)?,
+                withdrawal: r.get(5)?,
+            }))
+        };
+        let iter = if let Some(ref fy) = filter_fy {
+            stmt.query_map(params![fy], map_row)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        } else {
+            stmt.query_map([], map_row)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        iter.into_iter().flatten().collect()
+    };
+
+    #[derive(Default)]
+    struct GpAccum {
+        hoa_desc: String,
+        agencies: BTreeSet<String>,
+        allotment_count: usize,
+        total_allotted: f64,
+        total_withdrawal: f64,
+        bill_nos: HashSet<String>,
+        total_billed: f64,
+    }
+
+    let mut groups: BTreeMap<(String, String), GpAccum> = BTreeMap::new();
+    let mut mgn_hoas: BTreeSet<String> = BTreeSet::new();
+    let mut hoa_descs: HashMap<String, String> = HashMap::new();
+    let mut allot_to_gp: HashMap<String, (String, String)> = HashMap::new();
+    let mut all_gp_names: BTreeSet<String> = BTreeSet::new();
+
+    for a in raw_allots {
+        mgn_hoas.insert(a.hoa.clone());
+        hoa_descs
+            .entry(a.hoa.clone())
+            .or_insert_with(|| a.hoa_desc.clone());
+        all_gp_names.insert(a.gp_name.clone());
+        allot_to_gp.insert(a.key.clone(), (a.hoa.clone(), a.gp_name.clone()));
+
+        let entry = groups.entry((a.hoa.clone(), a.gp_name.clone())).or_default();
+        if entry.hoa_desc.is_empty() && !a.hoa_desc.is_empty() {
+            entry.hoa_desc = a.hoa_desc.clone();
+        }
+        if !a.agency_name.trim().is_empty() {
+            entry.agencies.insert(a.agency_name);
+        }
+        entry.allotment_count += 1;
+        entry.total_allotted += a.allotted;
+        entry.total_withdrawal += a.withdrawal;
+    }
+
+    let mut mapped_bill_totals: HashMap<String, Vec<(String, String, f64)>> = HashMap::new();
+    if !allot_to_gp.is_empty() {
+        let mut stmt = conn
+            .prepare("SELECT bill_no, allotment_key, ROUND(amount_charged, 2) FROM bill_allotment_map")
+            .map_err(|e| e.to_string())?;
+        let map_rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for (bno, akey, amt) in map_rows {
+            if let Some((hoa, gp)) = allot_to_gp.get(&akey) {
+                mapped_bill_totals
+                    .entry(bno)
+                    .or_default()
+                    .push((hoa.clone(), gp.clone(), amt));
+            }
+        }
+    }
+
+    let mut gp_candidates: Vec<(String, String)> = all_gp_names
+        .iter()
+        .map(|g| (norm_gp_match(g), g.clone()))
+        .collect();
+    gp_candidates.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.1.cmp(&b.1)));
+
+    let mut bill_sql = String::from(
+        "SELECT b.bill_no, b.bill_date, b.sanction_order_no, b.hoa_accounting,
+                COALESCE(h.description, ''), b.purpose_text,
+                COALESCE(GROUP_CONCAT(ben.beneficiary_name, ' | '), ''),
+                ROUND(COALESCE(SUM(ben.amount), 0.0), 2)
+         FROM bills b
+         LEFT JOIN hoa_master h ON h.hoa_accounting = b.hoa_accounting
+         LEFT JOIN beneficiaries ben ON ben.bill_no = b.bill_no",
+    );
+    if filter_fy.is_some() {
+        bill_sql.push_str(" WHERE b.financial_year = ?1");
+    }
+    bill_sql.push_str(" GROUP BY b.bill_no ORDER BY b.created_at DESC, b.bill_no ASC");
+
+    struct RawBill {
+        bill_no: String,
+        bill_date: String,
+        sanction_no: String,
+        hoa: String,
+        hoa_desc: String,
+        purpose: String,
+        ben_desc: String,
+        amount: f64,
+    }
+
+    let raw_bills: Vec<RawBill> = {
+        let mut stmt = conn.prepare(&bill_sql).map_err(|e| e.to_string())?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<RawBill> {
+            Ok(RawBill {
+                bill_no: r.get(0)?,
+                bill_date: r.get(1)?,
+                sanction_no: r.get(2)?,
+                hoa: r.get(3)?,
+                hoa_desc: r.get(4)?,
+                purpose: r.get(5)?,
+                ben_desc: r.get(6)?,
+                amount: r.get(7)?,
+            })
+        };
+        if let Some(ref fy) = filter_fy {
+            stmt.query_map(params![fy], map_row)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        } else {
+            stmt.query_map([], map_row)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        }
+    };
+
+    let mut bill_rows: Vec<WbjitMgnregaBillRow> = Vec::new();
+    const UNASSIGNED_GP: &str = "UNASSIGNED (NO GP IN DESC)";
+
+    for b in raw_bills {
+        let desc = if b.ben_desc.trim().is_empty() {
+            b.purpose.trim().to_string()
+        } else {
+            b.ben_desc.trim().to_string()
+        };
+
+        if let Some(allocs) = mapped_bill_totals.get(&b.bill_no) {
+            for (hoa, gp, amt) in allocs {
+                hoa_descs
+                    .entry(hoa.clone())
+                    .or_insert_with(|| b.hoa_desc.clone());
+                let entry = groups.entry((hoa.clone(), gp.clone())).or_default();
+                if entry.hoa_desc.is_empty() && !b.hoa_desc.is_empty() {
+                    entry.hoa_desc = b.hoa_desc.clone();
+                }
+                entry.bill_nos.insert(b.bill_no.clone());
+                entry.total_billed += *amt;
+                bill_rows.push(WbjitMgnregaBillRow {
+                    bill_no: b.bill_no.clone(),
+                    bill_date: b.bill_date.clone(),
+                    sanction_order_no: b.sanction_no.clone(),
+                    hoa_accounting: hoa.clone(),
+                    gp_name: gp.clone(),
+                    description: desc.clone(),
+                    amount: *amt,
+                    match_source: "Allotment Link".to_string(),
+                });
+            }
+            continue;
+        }
+
+        if !mgn_hoas.contains(&b.hoa) {
+            continue;
+        }
+
+        let search_text = format!("{} {}", desc, b.purpose);
+        let (gp_name, match_source) = match match_gp_in_text(&search_text, &gp_candidates) {
+            Some(gp) => (gp, "GP Name Match".to_string()),
+            None => (UNASSIGNED_GP.to_string(), "Unassigned".to_string()),
+        };
+
+        let entry = groups.entry((b.hoa.clone(), gp_name.clone())).or_default();
+        if entry.hoa_desc.is_empty() && !b.hoa_desc.is_empty() {
+            entry.hoa_desc = b.hoa_desc.clone();
+        }
+        entry.bill_nos.insert(b.bill_no.clone());
+        entry.total_billed += b.amount;
+        bill_rows.push(WbjitMgnregaBillRow {
+            bill_no: b.bill_no,
+            bill_date: b.bill_date,
+            sanction_order_no: b.sanction_no,
+            hoa_accounting: b.hoa,
+            gp_name,
+            description: desc,
+            amount: b.amount,
+            match_source,
+        });
+    }
+
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+
+    let mut gp_rows: Vec<WbjitMgnregaGpRow> = Vec::with_capacity(groups.len());
+    #[derive(Default)]
+    struct HeadAccum {
+        hoa_desc: String,
+        gps: BTreeSet<String>,
+        allotment_count: usize,
+        net_allotted: f64,
+        bill_count: usize,
+        total_billed: f64,
+    }
+    let mut heads: BTreeMap<String, HeadAccum> = BTreeMap::new();
+
+    for ((hoa, gp_name), g) in groups {
+        let net_allotted = round2(g.total_allotted - g.total_withdrawal);
+        let total_billed = round2(g.total_billed);
+        let available_balance = round2(net_allotted - total_billed);
+        let agency_name = g.agencies.into_iter().collect::<Vec<_>>().join(", ");
+        let bill_count = g.bill_nos.len();
+        let hoa_desc = if !g.hoa_desc.is_empty() {
+            g.hoa_desc
+        } else {
+            hoa_descs.get(&hoa).cloned().unwrap_or_default()
+        };
+
+        let h = heads.entry(hoa.clone()).or_default();
+        if h.hoa_desc.is_empty() {
+            h.hoa_desc = hoa_desc.clone();
+        }
+        if gp_name != UNASSIGNED_GP {
+            h.gps.insert(gp_name.clone());
+        }
+        h.allotment_count += g.allotment_count;
+        h.net_allotted = round2(h.net_allotted + net_allotted);
+        h.bill_count += bill_count;
+        h.total_billed = round2(h.total_billed + total_billed);
+
+        gp_rows.push(WbjitMgnregaGpRow {
+            hoa_accounting: hoa,
+            hoa_description: hoa_desc,
+            gp_name,
+            agency_name,
+            allotment_count: g.allotment_count,
+            total_allotted: round2(g.total_allotted),
+            total_withdrawal: round2(g.total_withdrawal),
+            net_allotted,
+            bill_count,
+            total_billed,
+            available_balance,
+        });
+    }
+
+    gp_rows.sort_by(|a, b| {
+        a.hoa_accounting
+            .cmp(&b.hoa_accounting)
+            .then_with(|| (a.gp_name == UNASSIGNED_GP).cmp(&(b.gp_name == UNASSIGNED_GP)))
+            .then_with(|| a.gp_name.cmp(&b.gp_name))
+    });
+
+    let mut head_rows = Vec::with_capacity(heads.len());
+    let mut grand_net = 0.0;
+    let mut grand_billed = 0.0;
+    for (hoa, h) in heads {
+        let avail = round2(h.net_allotted - h.total_billed);
+        grand_net = round2(grand_net + h.net_allotted);
+        grand_billed = round2(grand_billed + h.total_billed);
+        head_rows.push(WbjitMgnregaHeadRow {
+            hoa_accounting: hoa,
+            hoa_description: h.hoa_desc,
+            gp_count: h.gps.len(),
+            allotment_count: h.allotment_count,
+            net_allotted: h.net_allotted,
+            bill_count: h.bill_count,
+            total_billed: h.total_billed,
+            available_balance: avail,
+        });
+    }
+
+    Ok(WbjitMgnregaReport {
+        financial_year: fy_label,
+        gp_rows,
+        head_rows,
+        bill_rows,
+        total_net_allotted: grand_net,
+        total_billed: grand_billed,
+        total_available_balance: round2(grand_net - grand_billed),
+    })
 }
 
 pub fn list_bills(conn: &Connection, financial_year: Option<&str>) -> Result<Vec<BillSummary>, String> {
@@ -1373,6 +1990,7 @@ mod tests {
                 financial_year: "2026-2027".into(),
                 allotment_date: "01/04/2026".into(),
                 memo_no: "M-1".into(),
+                agency_name: String::new(),
                 allotted_amount: 500000.0,
                 withdrawal: 0.0,
             },
@@ -1383,6 +2001,7 @@ mod tests {
             ("B-STD-1", "STANDARD"),
             ("B-BEN-1", "BENEFICIARY"),
             ("B-EMD-1", "EMD"),
+            ("0100999/26-27", "WBJIT"),
         ] {
             let detail = create_bill(
                 &mut conn,
@@ -1456,6 +2075,127 @@ mod tests {
         assert_eq!(row.total_net_allotted, 87912.0);
         assert_eq!(row.total_expenditure, 31548.0);
         assert_eq!(row.closing_balance, 56364.0);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_emd_pba_and_wbjit_mgnrega_reports() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_reports_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("reports.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        upsert_parsed_allotments(
+            &mut conn,
+            &[
+                ParsedAllotmentRow {
+                    allotment_key: "40-2505-02-101-011-00-31-02-V|S1|WB1".into(),
+                    wbifms_allotment_id: "S1".into(),
+                    hoa_wbifms_raw: "40-2505-02-101-011-00-31-02-V".into(),
+                    hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                    financial_year: "2026-2027".into(),
+                    allotment_date: "11/12/2026".into(),
+                    memo_no: "".into(),
+                    agency_name: "GPO DIGNAGAR 3201009008 MGNREGS".into(),
+                    allotted_amount: 100000.0,
+                    withdrawal: 0.0,
+                },
+                ParsedAllotmentRow {
+                    allotment_key: "40-2505-02-101-011-00-31-02-V|S1|WB2".into(),
+                    wbifms_allotment_id: "S1".into(),
+                    hoa_wbifms_raw: "40-2505-02-101-011-00-31-02-V".into(),
+                    hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                    financial_year: "2026-2027".into(),
+                    allotment_date: "11/12/2026".into(),
+                    memo_no: "".into(),
+                    agency_name: "GPO CHAKDIGNAGAR 3201009006 MGNREGS".into(),
+                    allotted_amount: 250000.0,
+                    withdrawal: 0.0,
+                },
+                ParsedAllotmentRow {
+                    allotment_key: "40-2505-02-101-011-00-31-02-V|S1|WB3".into(),
+                    wbifms_allotment_id: "S1".into(),
+                    hoa_wbifms_raw: "40-2505-02-101-011-00-31-02-V".into(),
+                    hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                    financial_year: "2026-2027".into(),
+                    allotment_date: "11/12/2026".into(),
+                    memo_no: "".into(),
+                    agency_name: "GPO DOGACHI 3201009009 MGNREGS".into(),
+                    allotted_amount: 150000.0,
+                    withdrawal: 0.0,
+                },
+            ],
+            vec![],
+        )
+        .unwrap();
+
+        create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "010001".into(),
+                bill_date: "12/12/2026".into(),
+                bill_type: "WBJIT".into(),
+                sanction_order_no: "501".into(),
+                sanction_date: "12/12/2026".into(),
+                hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "".into(),
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "VB-G RAM-G WAGE PAYMENT BILL OF CHAKDIGNAGAR GRAM PANCHAYAT".into(),
+                    amount: 50000.0,
+                    grn_number: "".into(),
+                    challan_no: "".into(),
+                    challan_date: "".into(),
+                }],
+                allotment_charges: vec![],
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+
+        create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "010002".into(),
+                bill_date: "12/12/2026".into(),
+                bill_type: "WBJIT".into(),
+                sanction_order_no: "502".into(),
+                sanction_date: "12/12/2026".into(),
+                hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "".into(),
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "VB-G RAM G WAGE PAYMENT BILL OF DOGACHHI GP".into(),
+                    amount: 40000.0,
+                    grn_number: "".into(),
+                    challan_no: "".into(),
+                    challan_date: "".into(),
+                }],
+                allotment_charges: vec![],
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+
+        let rep = report_wbjit_mgnrega(&conn, "2026-2027").unwrap();
+        // CHAKDIGNAGAR must NOT leak into DIGNAGAR
+        let dignagar = rep.gp_rows.iter().find(|r| r.gp_name == "DIGNAGAR").unwrap();
+        assert_eq!(dignagar.total_billed, 0.0);
+        assert_eq!(dignagar.available_balance, 100000.0);
+
+        let chak = rep.gp_rows.iter().find(|r| r.gp_name == "CHAKDIGNAGAR").unwrap();
+        assert_eq!(chak.total_billed, 50000.0);
+        assert_eq!(chak.available_balance, 200000.0);
+
+        // DOGACHHI in bill matches DOGACHI in MGNREGS allotment
+        let dogachi = rep.gp_rows.iter().find(|r| r.gp_name == "DOGACHI").unwrap();
+        assert_eq!(dogachi.total_billed, 40000.0);
+        assert_eq!(dogachi.available_balance, 110000.0);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

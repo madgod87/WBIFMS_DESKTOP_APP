@@ -16,6 +16,8 @@ pub struct AllotmentRecord {
     pub financial_year: String,
     pub allotment_date: String,
     pub memo_no: String,
+    #[serde(default)]
+    pub agency_name: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
     pub net_allotted: f64,
@@ -32,6 +34,8 @@ pub struct ManualAllotmentInput {
     pub financial_year: String,
     pub allotment_date: String,
     pub memo_no: String,
+    #[serde(default)]
+    pub agency_name: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -45,6 +49,8 @@ pub struct ParsedAllotmentRow {
     pub financial_year: String,
     pub allotment_date: String,
     pub memo_no: String,
+    #[serde(default)]
+    pub agency_name: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -240,4 +246,82 @@ pub struct DatabaseRestoreSummary {
     pub allotments_count: i64,
     pub bills_count: i64,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmdBeneficiaryReportRow {
+    pub bill_no: String,
+    pub bill_date: String,
+    pub sanction_order_no: String,
+    pub sanction_date: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub beneficiary_name: String,
+    pub grn_number: String,
+    pub challan_no: String,
+    pub challan_date: String,
+    pub amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PbaBeneficiaryReportRow {
+    pub bill_no: String,
+    pub bill_date: String,
+    pub sanction_order_no: String,
+    pub sanction_date: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub purpose_text: String,
+    pub beneficiary_name: String,
+    pub amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WbjitMgnregaGpRow {
+    pub hoa_accounting: String,
+    pub hoa_description: String,
+    pub gp_name: String,
+    pub agency_name: String,
+    pub allotment_count: usize,
+    pub total_allotted: f64,
+    pub total_withdrawal: f64,
+    pub net_allotted: f64,
+    pub bill_count: usize,
+    pub total_billed: f64,
+    pub available_balance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WbjitMgnregaHeadRow {
+    pub hoa_accounting: String,
+    pub hoa_description: String,
+    pub gp_count: usize,
+    pub allotment_count: usize,
+    pub net_allotted: f64,
+    pub bill_count: usize,
+    pub total_billed: f64,
+    pub available_balance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WbjitMgnregaBillRow {
+    pub bill_no: String,
+    pub bill_date: String,
+    pub sanction_order_no: String,
+    pub hoa_accounting: String,
+    pub gp_name: String,
+    pub description: String,
+    pub amount: f64,
+    pub match_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WbjitMgnregaReport {
+    pub financial_year: String,
+    pub gp_rows: Vec<WbjitMgnregaGpRow>,
+    pub head_rows: Vec<WbjitMgnregaHeadRow>,
+    pub bill_rows: Vec<WbjitMgnregaBillRow>,
+    pub total_net_allotted: f64,
+    pub total_billed: f64,
+    pub total_available_balance: f64,
 }

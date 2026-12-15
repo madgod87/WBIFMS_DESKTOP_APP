@@ -3,6 +3,7 @@ export type NavTab =
   | "allotments"
   | "bill-entry"
   | "bills"
+  | "reports"
   | "hoa-master"
   | "settings";
 
@@ -20,6 +21,7 @@ export interface AllotmentRecord {
   financial_year: string;
   allotment_date: string;
   memo_no: string;
+  agency_name: string;
   allotted_amount: number;
   withdrawal: number;
   net_allotted: number;
@@ -35,6 +37,7 @@ export interface ManualAllotmentInput {
   financial_year: string;
   allotment_date: string;
   memo_no: string;
+  agency_name?: string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -47,6 +50,7 @@ export interface ParsedAllotmentRow {
   financial_year: string;
   allotment_date: string;
   memo_no: string;
+  agency_name: string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -117,7 +121,7 @@ export interface BillAllotmentChargeRow {
   amount_charged: number;
 }
 
-export type BillType = "STANDARD" | "BENEFICIARY" | "EMD";
+export type BillType = "STANDARD" | "BENEFICIARY" | "EMD" | "WBJIT";
 
 export interface CreateBillRequest {
   bill_no: string;
@@ -217,4 +221,76 @@ export interface DatabaseRestoreSummary {
   allotments_count: number;
   bills_count: number;
   message: string;
+}
+
+export interface EmdBeneficiaryReportRow {
+  bill_no: string;
+  bill_date: string;
+  sanction_order_no: string;
+  sanction_date: string;
+  hoa_accounting: string;
+  financial_year: string;
+  beneficiary_name: string;
+  grn_number: string;
+  challan_no: string;
+  challan_date: string;
+  amount: number;
+}
+
+export interface PbaBeneficiaryReportRow {
+  bill_no: string;
+  bill_date: string;
+  sanction_order_no: string;
+  sanction_date: string;
+  hoa_accounting: string;
+  financial_year: string;
+  purpose_text: string;
+  beneficiary_name: string;
+  amount: number;
+}
+
+export interface WbjitMgnregaGpRow {
+  hoa_accounting: string;
+  hoa_description: string;
+  gp_name: string;
+  agency_name: string;
+  allotment_count: number;
+  total_allotted: number;
+  total_withdrawal: number;
+  net_allotted: number;
+  bill_count: number;
+  total_billed: number;
+  available_balance: number;
+}
+
+export interface WbjitMgnregaHeadRow {
+  hoa_accounting: string;
+  hoa_description: string;
+  gp_count: number;
+  allotment_count: number;
+  net_allotted: number;
+  bill_count: number;
+  total_billed: number;
+  available_balance: number;
+}
+
+export interface WbjitMgnregaBillRow {
+  bill_no: string;
+  bill_date: string;
+  sanction_order_no: string;
+  hoa_accounting: string;
+  gp_name: string;
+  description: string;
+  amount: number;
+  match_source: string;
+}
+
+export interface WbjitMgnregaReport {
+  financial_year: string;
+  gp_rows: WbjitMgnregaGpRow[];
+  head_rows: WbjitMgnregaHeadRow[];
+  bill_rows: WbjitMgnregaBillRow[];
+  total_net_allotted: number;
+  total_billed: number;
+  total_available_balance: number;
 }

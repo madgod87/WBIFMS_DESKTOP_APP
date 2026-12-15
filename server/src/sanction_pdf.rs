@@ -206,26 +206,45 @@ pub fn generate_sanction_order_pdf_bytes(
     result
 }
 
-fn compile_in_staging(
-    folder: &Path,
-    bill: &BillDetail,
+/// Compiles multiple Sanction Orders (even of mixed bill types) into a single paginated A4 PDF.
+pub fn generate_batch_sanction_pdf_bytes(
+    bills: &[BillDetail],
     settings: &AppSettings,
     db_path: &Path,
 ) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
-    let json_path = folder.join("sanction_data.json");
-    let (typ_filename, default_tpl) = template_for_bill_type(&bill.bill_type);
-    let typ_path = folder.join(typ_filename);
-    let pdf_path = folder.join("sanction_order.pdf");
+    if bills.is_empty() {
+        return Err("Select at least one bill for batch Sanction Order generation.".to_string());
+    }
 
-    let emblem_file = if let Some((ext, bytes)) = resolve_emblem_bytes(settings, db_path) {
-        let filename = format!("emblem.{}", ext);
-        std::fs::write(folder.join(&filename), bytes)
-            .map_err(|e| format!("Failed staging emblem image: {}", e))?;
-        filename
-    } else {
-        String::new()
+    let Some(typst_bin) = resolve_typst_binary(&settings.typst_binary_path) else {
+        return Ok((
+            None,
+            SanctionPdfResult {
+                bill_folder: String::new(),
+                pdf_path: None,
+                json_path: String::new(),
+                typst_used: false,
+                message: "Typst binary was not found on PATH or in Settings — use Print / Save PDF in preview."
+                    .to_string(),
+            },
+        ));
     };
 
+    let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let staging_dir = std::env::temp_dir().join(format!("wbifms_sanction_batch_{}", stamp));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Failed creating temp staging folder: {}", e))?;
+
+    let res = compile_batch_in_staging(&staging_dir, bills, settings, db_path, &typst_bin);
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    res
+}
+
+fn build_payload<'a>(
+    bill: &'a BillDetail,
+    settings: &'a AppSettings,
+    emblem_file: String,
+) -> SanctionTemplatePayload<'a> {
     let emd_purpose_line = if !bill.purpose_text.trim().is_empty() {
         bill.purpose_text.trim().to_string()
     } else {
@@ -244,7 +263,7 @@ fn compile_in_staging(
         )
     };
 
-    let payload = SanctionTemplatePayload {
+    SanctionTemplatePayload {
         office_name: &settings.office_name,
         office_address: &settings.office_address,
         office_email: &settings.office_email,
@@ -291,14 +310,11 @@ fn compile_in_staging(
                 amount_charged_inr: format_inr_compact(a.amount_charged),
             })
             .collect(),
-    };
+    }
+}
 
-    let json_str = serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("Failed serializing sanction JSON: {}", e))?;
-    std::fs::write(&json_path, json_str)
-        .map_err(|e| format!("Failed writing sanction_data.json: {}", e))?;
-
-    // Check if user has a custom override template in `{output_base_dir}/_templates/`
+fn load_template_source(bill_type: &str, settings: &AppSettings) -> (&'static str, String) {
+    let (typ_filename, default_tpl) = template_for_bill_type(bill_type);
     let custom_tpl_path = if !settings.output_base_dir.trim().is_empty() {
         Some(
             Path::new(&settings.output_base_dir)
@@ -308,51 +324,139 @@ fn compile_in_staging(
     } else {
         None
     };
-
-    let template_source = if let Some(p) = custom_tpl_path.filter(|p| p.is_file()) {
+    let source = if let Some(p) = custom_tpl_path.filter(|p| p.is_file()) {
         std::fs::read_to_string(&p).unwrap_or_else(|_| default_tpl.to_string())
     } else {
         default_tpl.to_string()
     };
+    (typ_filename, source)
+}
+
+fn run_typst_compile(folder: &Path, typ_path: &Path, pdf_path: &Path, typst_bin: &Path) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new(typst_bin);
+    cmd.arg("compile")
+        .arg(typ_path)
+        .arg(pdf_path)
+        .current_dir(folder);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed executing Typst binary: {}", e))?;
+
+    if output.status.success() {
+        std::fs::read(pdf_path).map_err(|e| format!("Failed reading compiled PDF: {}", e))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("Typst compilation failed: {}", stderr))
+    }
+}
+
+fn compile_batch_in_staging(
+    folder: &Path,
+    bills: &[BillDetail],
+    settings: &AppSettings,
+    db_path: &Path,
+    typst_bin: &Path,
+) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
+    let emblem_file = if let Some((ext, bytes)) = resolve_emblem_bytes(settings, db_path) {
+        let filename = format!("emblem.{}", ext);
+        std::fs::write(folder.join(&filename), bytes)
+            .map_err(|e| format!("Failed staging emblem image: {}", e))?;
+        filename
+    } else {
+        String::new()
+    };
+
+    let mut includes = Vec::with_capacity(bills.len());
+    for (idx, bill) in bills.iter().enumerate() {
+        let json_name = format!("bill_{}.json", idx);
+        let typ_name = format!("bill_{}.typ", idx);
+        let payload = build_payload(bill, settings, emblem_file.clone());
+        let json_str = serde_json::to_string_pretty(&payload)
+            .map_err(|e| format!("Failed serializing batch sanction JSON: {}", e))?;
+        std::fs::write(folder.join(&json_name), json_str)
+            .map_err(|e| format!("Failed writing {}: {}", json_name, e))?;
+
+        let (_, template_source) = load_template_source(&bill.bill_type, settings);
+        let patched = template_source.replace(
+            "json(\"sanction_data.json\")",
+            &format!("json(\"{}\")", json_name),
+        );
+        std::fs::write(folder.join(&typ_name), patched)
+            .map_err(|e| format!("Failed writing {}: {}", typ_name, e))?;
+
+        includes.push(format!("#include \"{}\"", typ_name));
+    }
+
+    let batch_typ_path = folder.join("batch_sanctions.typ");
+    let batch_pdf_path = folder.join("batch_sanctions.pdf");
+    std::fs::write(&batch_typ_path, includes.join("\n#pagebreak(weak: true)\n"))
+        .map_err(|e| format!("Failed writing batch_sanctions.typ: {}", e))?;
+
+    let bytes = run_typst_compile(folder, &batch_typ_path, &batch_pdf_path, typst_bin)?;
+    Ok((
+        Some(bytes),
+        SanctionPdfResult {
+            bill_folder: String::new(),
+            pdf_path: None,
+            json_path: String::new(),
+            typst_used: true,
+            message: format!(
+                "Compiled combined A4 Sanction Order PDF for {} bill(s).",
+                bills.len()
+            ),
+        },
+    ))
+}
+
+fn compile_in_staging(
+    folder: &Path,
+    bill: &BillDetail,
+    settings: &AppSettings,
+    db_path: &Path,
+) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
+    let json_path = folder.join("sanction_data.json");
+    let (typ_filename, template_source) = load_template_source(&bill.bill_type, settings);
+    let typ_path = folder.join(typ_filename);
+    let pdf_path = folder.join("sanction_order.pdf");
+
+    let emblem_file = if let Some((ext, bytes)) = resolve_emblem_bytes(settings, db_path) {
+        let filename = format!("emblem.{}", ext);
+        std::fs::write(folder.join(&filename), bytes)
+            .map_err(|e| format!("Failed staging emblem image: {}", e))?;
+        filename
+    } else {
+        String::new()
+    };
+
+    let payload = build_payload(bill, settings, emblem_file);
+    let json_str = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed serializing sanction JSON: {}", e))?;
+    std::fs::write(&json_path, json_str)
+        .map_err(|e| format!("Failed writing sanction_data.json: {}", e))?;
 
     std::fs::write(&typ_path, template_source)
         .map_err(|e| format!("Failed writing Typst template: {}", e))?;
 
     if let Some(typst_bin) = resolve_typst_binary(&settings.typst_binary_path) {
-        let mut cmd = Command::new(&typst_bin);
-        cmd.arg("compile")
-            .arg(&typ_path)
-            .arg(&pdf_path)
-            .current_dir(folder);
-
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed executing Typst binary: {}", e))?;
-
-        if output.status.success() {
-            let bytes = std::fs::read(&pdf_path)
-                .map_err(|e| format!("Failed reading compiled PDF: {}", e))?;
-            return Ok((
-                Some(bytes),
-                SanctionPdfResult {
-                    bill_folder: String::new(),
-                    pdf_path: None,
-                    json_path: String::new(),
-                    typst_used: true,
-                    message: "Sanction Order PDF compiled and ready for download.".to_string(),
-                },
-            ));
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Typst compilation failed: {}", stderr));
-        }
+        let bytes = run_typst_compile(folder, &typ_path, &pdf_path, &typst_bin)?;
+        return Ok((
+            Some(bytes),
+            SanctionPdfResult {
+                bill_folder: String::new(),
+                pdf_path: None,
+                json_path: String::new(),
+                typst_used: true,
+                message: "Sanction Order PDF compiled and ready for download.".to_string(),
+            },
+        ));
     }
 
     Ok((
@@ -398,10 +502,11 @@ mod tests {
             default_fy: "2026-2027".into(),
         };
 
+        let mut batch_bills = Vec::new();
         for (bill_no, btype) in [
             ("158-PBA/KGR-I/26-27", "BENEFICIARY"),
             ("114/26-27", "EMD"),
-            ("01000252438/26-27", "STANDARD"),
+            ("01000252438/26-27", "WBJIT"),
         ] {
             let bill = BillDetail {
                 bill_no: bill_no.into(),
@@ -433,6 +538,14 @@ mod tests {
                 let bytes = pdf_bytes.expect("PDF bytes present when typst_used");
                 assert!(bytes.starts_with(b"%PDF"));
             }
+            batch_bills.push(bill);
+        }
+
+        let (batch_bytes, batch_res) =
+            generate_batch_sanction_pdf_bytes(&batch_bills, &settings, &db_path).unwrap();
+        if batch_res.typst_used {
+            let bytes = batch_bytes.expect("Batch PDF bytes present when typst_used");
+            assert!(bytes.starts_with(b"%PDF"));
         }
 
         let _ = std::fs::remove_dir_all(&dir);

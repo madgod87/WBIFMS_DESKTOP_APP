@@ -365,7 +365,9 @@ fn import_normalized_tables(
             .unwrap_or(false);
 
         let bt_upper = raw_bill_type.to_ascii_uppercase();
-        let bill_type = if bt_upper == "EMD"
+        let bill_type = if bt_upper.contains("WBJIT") || bill_no.trim().starts_with("0100") {
+            "WBJIT"
+        } else if bt_upper == "EMD"
             || bt_upper.contains("EMD")
             || (bt_upper.contains("REFUND") && has_emd_details)
         {
@@ -687,7 +689,7 @@ mod tests {
         assert_eq!(bills.len(), 3);
         assert!(bills.iter().any(|b| b.bill_no == "114/26-27" && b.bill_type == "EMD"));
         assert!(bills.iter().any(|b| b.bill_no == "158-PBA/KGR-I/26-27" && b.bill_type == "BENEFICIARY"));
-        assert!(bills.iter().any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "STANDARD"));
+        assert!(bills.iter().any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "WBJIT"));
 
         let summary2 = import_access_csvs(&mut conn, Some(hoa_csv), bills_csv, ben_csv).unwrap();
         assert_eq!(summary2.bills_updated, 3);

@@ -31,11 +31,10 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   onNotify,
   onDataChanged,
 }) => {
-  const [overrideFy, setOverrideFy] = useState(
-    financialYear === "ALL" ? currentIndianFY() : financialYear
-  );
+  const [overrideFy, setOverrideFy] = useState("");
   const [preview, setPreview] = useState<PdfParsePreview | null>(null);
   const [selectedFile, setSelectedFile] = useState<string>("");
+  const [isWbjitExcel, setIsWbjitExcel] = useState(false);
   const [importSummary, setImportSummary] = useState<AllotmentImportSummary | null>(null);
   const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -67,6 +66,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
   const handleParseFile = async (file: File) => {
     setSelectedFile(file.name);
+    setIsWbjitExcel(/\.(xlsx?|xlsm|ods)$/i.test(file.name));
     setImportSummary(null);
     try {
       const res = await api.previewAllotmentFile(file, overrideFy);
@@ -123,12 +123,15 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     try {
       const summary = await api.commitParsedAllotments(
         preview.records,
-        preview.warnings
+        preview.warnings,
+        isWbjitExcel
       );
       setImportSummary(summary);
       setPreview(null);
       onNotify(
-        `Import complete: ${summary.inserted_count} new, ${summary.updated_count} updated, ${summary.unchanged_count} unchanged.`,
+        isWbjitExcel
+          ? `WBJIT daily sync complete: ${summary.inserted_count} new sanction(s) added, ${summary.unchanged_count} existing skipped.`
+          : `Import complete: ${summary.inserted_count} new, ${summary.updated_count} updated, ${summary.unchanged_count} unchanged.`,
         "success"
       );
       await loadAllotments();
@@ -169,10 +172,11 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-navy-900">
-            WBIFMS Allotment Importer
+            WBIFMS & WBJIT Allotment Importer
           </h2>
           <p className="text-sm text-slate-500">
-            Drop <span className="font-mono">ddoWiseAllotment.pdf</span> (or CSV) to parse, sanitize HOAs, and upsert into SQLite.
+            Drop WBJIT <span className="font-mono">AllotmentList.xlsx</span> (daily new-sanction sync),{" "}
+            <span className="font-mono">ddoWiseAllotment.pdf</span>, or CSV into SQLite.
           </p>
         </div>
         <button
@@ -198,7 +202,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,.csv,application/pdf,text/csv"
+          accept=".pdf,.csv,.xlsx,.xls,application/pdf,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
           onChange={handleFileInputChange}
           className="hidden"
         />
@@ -209,10 +213,10 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             </div>
             <div>
               <h3 className="font-semibold text-slate-800">
-                Drop ddoWiseAllotment.pdf here or click Browse
+                Drop WBJIT AllotmentList.xlsx or WBIFMS PDF here or click Browse
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Native Rust <span className="font-mono">pdf-extract</span> repairs wrapped HOAs & dates automatically. Supports CSV imports too.
+                WBJIT Excel uploads add only new sanctions (existing sanctions skipped automatically). Supports WBIFMS PDF & CSV too.
               </p>
               {selectedFile && (
                 <p className="text-xs font-mono text-teal-700 mt-1 truncate max-w-lg">
@@ -231,7 +235,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 type="text"
                 value={overrideFy}
                 onChange={(e) => setOverrideFy(e.target.value)}
-                placeholder="2025-2026"
+                placeholder="Auto-detect"
                 className="w-28 px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
               />
             </div>
@@ -390,7 +394,9 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Upsert {preview.records.length} Row(s) into SQLite
+                {isWbjitExcel
+                  ? `Add New Sanctions Only (${preview.records.length} Checked)`
+                  : `Upsert ${preview.records.length} Row(s) into SQLite`}
               </button>
             </div>
           </div>
@@ -406,7 +412,8 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 text-slate-600 sticky top-0 border-b">
                   <tr>
-                    <th className="py-2 px-3 text-left">Allotment ID</th>
+                    <th className="py-2 px-3 text-left">Allotment / Sanction No</th>
+                    <th className="py-2 px-3 text-left">Agency Name</th>
                     <th className="py-2 px-3 text-left">Sanitized HOA</th>
                     <th className="py-2 px-3 text-left">Date</th>
                     <th className="py-2 px-3 text-left">Memo</th>
@@ -419,6 +426,9 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                     <tr key={r.allotment_key}>
                       <td className="py-1.5 px-3 font-mono font-semibold">
                         {r.wbifms_allotment_id}
+                      </td>
+                      <td className="py-1.5 px-3 text-slate-700">
+                        {r.agency_name || "—"}
                       </td>
                       <td className="py-1.5 px-3 font-mono">{r.hoa_accounting}</td>
                       <td className="py-1.5 px-3">{r.allotment_date}</td>
@@ -444,8 +454,8 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
           <div className="flex items-center gap-2.5 text-emerald-900 text-sm">
             <CheckCircle2 className="w-5 h-5 text-emerald-600" />
             <span>
-              <strong>Upsert Summary:</strong> {importSummary.inserted_count} New ·{" "}
-              {importSummary.updated_count} Updated · {importSummary.unchanged_count} Unchanged
+              <strong>Import Summary:</strong> {importSummary.inserted_count} New Added ·{" "}
+              {importSummary.updated_count} Updated · {importSummary.unchanged_count} Existing Skipped
             </span>
           </div>
           <button
@@ -468,7 +478,8 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b">
               <tr>
-                <th className="py-2.5 px-3 text-left">Allotment ID</th>
+                <th className="py-2.5 px-3 text-left">Allotment / Sanction ID</th>
+                <th className="py-2.5 px-3 text-left">Agency Name</th>
                 <th className="py-2.5 px-3 text-left">Head of Account</th>
                 <th className="py-2.5 px-3 text-left">Date</th>
                 <th className="py-2.5 px-3 text-left">Memo</th>
@@ -480,7 +491,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {allotments.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     No allotments stored yet.
                   </td>
                 </tr>
@@ -489,6 +500,9 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                   <tr key={a.allotment_key} className="hover:bg-slate-50">
                     <td className="py-2 px-3 font-mono font-semibold text-navy-900">
                       {a.wbifms_allotment_id}
+                    </td>
+                    <td className="py-2 px-3 text-xs text-slate-700">
+                      {a.agency_name || "—"}
                     </td>
                     <td className="py-2 px-3 font-mono text-xs">{a.hoa_accounting}</td>
                     <td className="py-2 px-3 text-xs">{a.allotment_date}</td>

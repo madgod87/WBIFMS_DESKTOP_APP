@@ -272,7 +272,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             <table className="w-full text-xs border border-slate-200 bg-white rounded-md overflow-hidden">
                               <thead className="bg-slate-100 text-slate-600">
                                 <tr>
-                                  <th className="py-1.5 px-2.5 text-left">Allotment ID</th>
+                                  <th className="py-1.5 px-2.5 text-left">Allotment / Sanction ID</th>
+                                  <th className="py-1.5 px-2.5 text-left">Agency Name</th>
                                   <th className="py-1.5 px-2.5 text-left">Date</th>
                                   <th className="py-1.5 px-2.5 text-left">Memo / GO No</th>
                                   <th className="py-1.5 px-2.5 text-right">Net Allotted</th>
@@ -285,6 +286,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                   <tr key={a.allotment_key}>
                                     <td className="py-1.5 px-2.5 font-mono font-medium">
                                       {a.wbifms_allotment_id}
+                                    </td>
+                                    <td className="py-1.5 px-2.5 text-slate-700">
+                                      {a.agency_name || "—"}
                                     </td>
                                     <td className="py-1.5 px-2.5">{a.allotment_date}</td>
                                     <td className="py-1.5 px-2.5">{a.memo_no || "—"}</td>

@@ -4,6 +4,7 @@ import {
   FileUp,
   FilePlus2,
   ReceiptText,
+  BarChart3,
   BookOpen,
   Settings,
   Landmark,
@@ -27,8 +28,9 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode; shortcut: s
   { id: "allotments", label: "Allotment Importer", icon: <FileUp className="w-4 h-4" />, shortcut: "F2" },
   { id: "bill-entry", label: "New Bill Entry", icon: <FilePlus2 className="w-4 h-4" />, shortcut: "F3" },
   { id: "bills", label: "Bills Register", icon: <ReceiptText className="w-4 h-4" />, shortcut: "F4" },
-  { id: "hoa-master", label: "HOA Master", icon: <BookOpen className="w-4 h-4" />, shortcut: "F5" },
-  { id: "settings", label: "Settings & Backup", icon: <Settings className="w-4 h-4" />, shortcut: "F6" },
+  { id: "reports", label: "Reports Center", icon: <BarChart3 className="w-4 h-4" />, shortcut: "F5" },
+  { id: "hoa-master", label: "HOA Master", icon: <BookOpen className="w-4 h-4" />, shortcut: "F6" },
+  { id: "settings", label: "Settings & Backup", icon: <Settings className="w-4 h-4" />, shortcut: "F7" },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({

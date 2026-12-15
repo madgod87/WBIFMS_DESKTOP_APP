@@ -8,6 +8,7 @@ import { DashboardView } from "./components/DashboardView";
 import { AllotmentImportView } from "./components/AllotmentImportView";
 import { BillEntryView } from "./components/BillEntryView";
 import { BillsRegisterView } from "./components/BillsRegisterView";
+import { ReportsView } from "./components/ReportsView";
 import { HoaMasterView } from "./components/HoaMasterView";
 import { SettingsView } from "./components/SettingsView";
 import { SanctionPrintModal } from "./components/SanctionPrintModal";
@@ -24,7 +25,7 @@ export default function App() {
   const [availableFYs, setAvailableFYs] = useState<string[]>([currentIndianFY()]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [quickBillHoa, setQuickBillHoa] = useState<string | undefined>(undefined);
-  const [printBill, setPrintBill] = useState<BillDetail | null>(null);
+  const [printBills, setPrintBills] = useState<BillDetail[] | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [serverOnline, setServerOnline] = useState(true);
@@ -71,8 +72,9 @@ export default function App() {
       F2: "allotments",
       F3: "bill-entry",
       F4: "bills",
-      F5: "hoa-master",
-      F6: "settings",
+      F5: "reports",
+      F6: "hoa-master",
+      F7: "settings",
     };
     const handler = (e: KeyboardEvent) => {
       if (map[e.key]) {
@@ -174,7 +176,7 @@ export default function App() {
               initialHoa={quickBillHoa}
               onNotify={notify}
               onBillCreated={handleDataChanged}
-              onOpenPrintPreview={(bill) => setPrintBill(bill)}
+              onOpenPrintPreview={(bill) => setPrintBills([bill])}
             />
           )}
 
@@ -184,7 +186,16 @@ export default function App() {
               financialYear={financialYear}
               onNotify={notify}
               onDataChanged={handleDataChanged}
-              onOpenPrintPreview={(bill) => setPrintBill(bill)}
+              onOpenPrintPreview={(bill) => setPrintBills([bill])}
+              onOpenBatchPrintPreview={(bills) => setPrintBills(bills)}
+            />
+          )}
+
+          {activeTab === "reports" && (
+            <ReportsView
+              key={`reports-${refreshTick}`}
+              financialYear={financialYear}
+              onNotify={notify}
             />
           )}
 
@@ -229,12 +240,23 @@ export default function App() {
       )}
 
       {/* Printable A4 Sanction Order Modal */}
-      {printBill && settings && (
+      {printBills && printBills.length > 0 && settings && (
         <SanctionPrintModal
-          bill={printBill}
+          bills={printBills}
           settings={settings}
-          onClose={() => setPrintBill(null)}
+          onClose={() => setPrintBills(null)}
           onCompileTypst={handleCompileTypstFromModal}
+          onDownloadBatch={async (billNos) => {
+            try {
+              const saved = await api.downloadBatchSanctionPdf(billNos);
+              notify(
+                `Downloaded combined Sanction Order PDF (${billNos.length} bills): ${saved}`,
+                "success"
+              );
+            } catch (err) {
+              notify(`Batch PDF error: ${String(err)}`, "error");
+            }
+          }}
         />
       )}
     </div>

@@ -5,10 +5,11 @@ import type { AppSettings, BeneficiaryRow, BillDetail } from "../types/wbifms";
 import { formatINRCompact } from "../utils/format";
 
 interface SanctionPrintModalProps {
-  bill: BillDetail;
+  bills: BillDetail[];
   settings: AppSettings;
   onClose: () => void;
   onCompileTypst: (billNo: string) => void;
+  onDownloadBatch?: (billNos: string[]) => void;
 }
 
 interface PageChunk {
@@ -83,71 +84,117 @@ function paginateBeneficiaries(
 }
 
 export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
-  bill,
+  bills,
   settings,
   onClose,
   onCompileTypst,
+  onDownloadBatch,
 }) => {
   const [emblemBroken, setEmblemBroken] = useState(false);
   const [viewMode, setViewMode] = useState<"loading" | "pdf" | "html">("loading");
   const [pdfStamp, setPdfStamp] = useState(Date.now());
-  const isEmd = bill.bill_type === "EMD";
-  const isBeneficiary = bill.bill_type === "BENEFICIARY";
+  const [batchPdfUrl, setBatchPdfUrl] = useState<string | null>(null);
+
+  const isBatch = bills.length > 1;
+  const firstBill = bills[0];
+  const billNos = useMemo(() => bills.map((b) => b.bill_no), [bills]);
 
   useEffect(() => {
     let cancelled = false;
+    let createdUrl: string | null = null;
     setViewMode("loading");
-    api
-      .generateSanctionPdf(bill.bill_no)
-      .then((res) => {
-        if (cancelled) return;
-        if (res.typst_used) {
-          setPdfStamp(Date.now());
+    setBatchPdfUrl(null);
+
+    if (bills.length === 1) {
+      api
+        .generateSanctionPdf(firstBill.bill_no)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.typst_used) {
+            setPdfStamp(Date.now());
+            setViewMode("pdf");
+          } else {
+            setViewMode("html");
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setViewMode("html");
+        });
+    } else if (bills.length > 1) {
+      api
+        .fetchBatchSanctionPdfBlob(billNos)
+        .then((blob) => {
+          if (cancelled) return;
+          createdUrl = URL.createObjectURL(blob);
+          setBatchPdfUrl(createdUrl);
           setViewMode("pdf");
-        } else {
-          setViewMode("html");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setViewMode("html");
-      });
+        })
+        .catch(() => {
+          if (!cancelled) setViewMode("html");
+        });
+    }
+
     return () => {
       cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
     };
-  }, [bill.bill_no]);
+  }, [billNos, bills.length, firstBill?.bill_no]);
 
-  const totalPlain = `₹${bill.total_amount.toFixed(2)}`;
-  const totalCompact = formatINRCompact(bill.total_amount);
-
-  const emdPurposeLine = useMemo(() => {
-    if (bill.purpose_text.trim()) return bill.purpose_text.trim();
-    const challanCount = bill.beneficiaries.length;
-    const agencies = new Set(
-      bill.beneficiaries
-        .map((b) => b.beneficiary_name.trim().toUpperCase())
-        .filter(Boolean)
-    );
-    return `Release of Earnest Money of ${challanCount} challans in favour of ${Math.max(1, agencies.size)} nos agencies`;
-  }, [bill]);
-
-  const hasPurposeLine =
-    isEmd || (!isEmd && !isBeneficiary && bill.purpose_text.trim() !== "");
-
-  const pages = useMemo(
-    () => paginateBeneficiaries(bill.beneficiaries, isEmd, hasPurposeLine),
-    [bill.beneficiaries, isEmd, hasPurposeLine]
+  const billRenderModels = useMemo(
+    () =>
+      bills.map((b) => {
+        const isEmd = b.bill_type === "EMD";
+        const isBeneficiary = b.bill_type === "BENEFICIARY";
+        const totalPlain = `₹${b.total_amount.toFixed(2)}`;
+        const totalCompact = formatINRCompact(b.total_amount);
+        const agencies = new Set(
+          b.beneficiaries
+            .map((row) => row.beneficiary_name.trim().toUpperCase())
+            .filter(Boolean)
+        );
+        const emdPurposeLine = b.purpose_text.trim()
+          ? b.purpose_text.trim()
+          : `Release of Earnest Money of ${b.beneficiaries.length} challans in favour of ${Math.max(
+              1,
+              agencies.size
+            )} nos agencies`;
+        const hasPurposeLine =
+          isEmd || (!isEmd && !isBeneficiary && b.purpose_text.trim() !== "");
+        const pages = paginateBeneficiaries(b.beneficiaries, isEmd, hasPurposeLine);
+        return {
+          bill: b,
+          isEmd,
+          isBeneficiary,
+          totalPlain,
+          totalCompact,
+          emdPurposeLine,
+          pages,
+        };
+      }),
+    [bills]
   );
 
-  const inlinePdfUrl = `/api/bills/sanction-pdf?bill_no=${encodeURIComponent(
-    bill.bill_no
-  )}&inline=1&t=${pdfStamp}`;
+  const totalHtmlPages = useMemo(
+    () => billRenderModels.reduce((acc, m) => acc + m.pages.length, 0),
+    [billRenderModels]
+  );
+
+  const inlinePdfUrl = isBatch
+    ? batchPdfUrl || ""
+    : `/api/bills/sanction-pdf?bill_no=${encodeURIComponent(
+        firstBill.bill_no
+      )}&inline=1&t=${pdfStamp}`;
 
   return (
     <div className="print-modal-root fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
       <div className="print-modal-card bg-slate-200 rounded-xl shadow-2xl max-w-5xl w-full h-[92vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3 bg-navy-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="font-semibold text-sm">
-            Sanction Order A4 Preview — {bill.bill_no} ({bill.bill_type})
+            {isBatch
+              ? `Batch Sanction Orders A4 Preview — ${bills.length} Bill(s)`
+              : `Sanction Order A4 Preview — ${firstBill.bill_no} (${firstBill.bill_type})`}
           </span>
           <div className="flex items-center gap-2">
             {viewMode !== "loading" && (
@@ -172,16 +219,26 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       : "text-slate-300 hover:text-white"
                   }`}
                 >
-                  HTML Pages ({pages.length})
+                  HTML Pages ({totalHtmlPages})
                 </button>
               </div>
             )}
             <button
-              onClick={() => onCompileTypst(bill.bill_no)}
+              onClick={() => {
+                if (isBatch) {
+                  if (onDownloadBatch) {
+                    onDownloadBatch(billNos);
+                  } else {
+                    api.downloadBatchSanctionPdf(billNos);
+                  }
+                } else {
+                  onCompileTypst(firstBill.bill_no);
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-600 hover:bg-teal-700 rounded-md"
             >
               <Download className="w-3.5 h-3.5" />
-              Download PDF
+              {isBatch ? `Download Combined PDF (${bills.length})` : "Download PDF"}
             </button>
             {viewMode === "html" && (
               <button
@@ -204,14 +261,20 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         {viewMode === "loading" && (
           <div className="flex-1 flex items-center justify-center text-sm text-slate-600 bg-slate-100">
             <FileText className="w-4 h-4 mr-2 animate-pulse text-teal-600" />
-            Generating paginated A4 Sanction Order PDF...
+            {isBatch
+              ? `Generating combined A4 PDF for ${bills.length} Sanction Orders...`
+              : "Generating paginated A4 Sanction Order PDF..."}
           </div>
         )}
 
         {viewMode === "pdf" && (
           <div className="flex-1 bg-slate-700 p-2 overflow-hidden">
             <iframe
-              title={`Sanction Order ${bill.bill_no}`}
+              title={
+                isBatch
+                  ? `Batch Sanction Orders (${bills.length})`
+                  : `Sanction Order ${firstBill.bill_no}`
+              }
               src={inlinePdfUrl}
               className="w-full h-full rounded bg-white border-0"
             />
@@ -220,16 +283,30 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
 
         {viewMode === "html" && (
           <div className="print-modal-scroll flex-1 p-6 overflow-y-auto block space-y-6">
-            {pages.map((page, pageIdx) => (
-              <div key={pageIdx} className="block">
-                <div className="no-print text-center text-[11px] font-medium text-slate-600 mb-1.5">
-                  Page {pageIdx + 1} of {pages.length}
-                </div>
-                <div
-                  className={`a4-sheet mx-auto bg-white text-black w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13px] leading-[1.45] ${
-                    !page.isLast ? "a4-sheet-break" : ""
-                  }`}
-                >
+            {billRenderModels.map((model, billIdx) => {
+              const {
+                bill,
+                isEmd,
+                isBeneficiary,
+                totalPlain,
+                totalCompact,
+                emdPurposeLine,
+                pages,
+              } = model;
+              const isLastBill = billIdx === billRenderModels.length - 1;
+              return pages.map((page, pageIdx) => {
+                const isAbsoluteLast = isLastBill && page.isLast;
+                return (
+                  <div key={`${bill.bill_no}-${pageIdx}`} className="block">
+                    <div className="no-print text-center text-[11px] font-medium text-slate-600 mb-1.5">
+                      {isBatch ? `Bill ${bill.bill_no} — ` : ""}Page {pageIdx + 1} of{" "}
+                      {pages.length}
+                    </div>
+                    <div
+                      className={`a4-sheet mx-auto bg-white text-black w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13px] leading-[1.45] ${
+                        !isAbsoluteLast ? "a4-sheet-break" : ""
+                      }`}
+                    >
                   {page.isFirst && (
                     <>
                       {/* Header: Top-left Bill No + Centered Emblem & Office */}
@@ -413,7 +490,9 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                   )}
                 </div>
               </div>
-            ))}
+                );
+              });
+            })}
           </div>
         )}
       </div>
