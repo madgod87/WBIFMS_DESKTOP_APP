@@ -37,7 +37,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     active: true,
     template_source: "",
   });
-  const [replacementBillType, setReplacementBillType] = useState("");
+  const [replacementBillTypes, setReplacementBillTypes] = useState<Record<string, string>>({});
   const [previewingBillType, setPreviewingBillType] = useState<string | null>(null);
 
   // MS Access Importer state
@@ -154,6 +154,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleBillTypeDeactivate = async (code: string) => {
+    const replacementBillType = replacementBillTypes[code] ?? "";
     if (!replacementBillType) {
       onNotify("Select an active replacement type first.", "error");
       return;
@@ -539,8 +540,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {type.active && (
                   <>
                     <select
-                      value={replacementBillType}
-                      onChange={(e) => setReplacementBillType(e.target.value)}
+                      value={replacementBillTypes[type.code] ?? ""}
+                      onChange={(e) => setReplacementBillTypes((current) => ({
+                        ...current,
+                        [type.code]: e.target.value,
+                      }))}
                       aria-label={`Replacement type for ${type.display_name}`}
                       className="max-w-48 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                     >

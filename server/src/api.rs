@@ -73,6 +73,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .delete(delete_bill),
         )
         .route("/api/bills/detail", get(get_bill_detail))
+        .route("/api/bills/reassign-type", post(reassign_bill_types))
         .route("/api/bills/{bill_id}/history", get(list_bill_audit_history))
         .route(
             "/api/bills/{bill_id}/history/{event_id}/undo",
@@ -389,6 +390,36 @@ async fn delete_bill(
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
     db::delete_bill(&mut conn, q.bill_id).map_err(db_err)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ReassignBillTypesPayload {
+    bill_ids: Vec<i64>,
+    expected_source_code: String,
+    target_code: String,
+}
+
+#[derive(Serialize)]
+struct ReassignBillTypesResult {
+    updated_count: usize,
+}
+
+async fn reassign_bill_types(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ReassignBillTypesPayload>,
+) -> ApiResult<ReassignBillTypesResult> {
+    let mut conn = state
+        .db
+        .lock()
+        .map_err(|error| internal_err(error.to_string()))?;
+    db::reassign_selected_bill_types(
+        &mut conn,
+        &payload.bill_ids,
+        &payload.expected_source_code,
+        &payload.target_code,
+    )
+    .map(|updated_count| Json(ReassignBillTypesResult { updated_count }))
+    .map_err(db_err)
 }
 
 async fn list_bill_audit_history(

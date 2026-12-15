@@ -883,6 +883,76 @@ pub fn deactivate_bill_type(
     Ok(moved)
 }
 
+pub fn reassign_selected_bill_types(
+    conn: &mut Connection,
+    bill_ids: &[i64],
+    expected_source_code: &str,
+    target_code: &str,
+) -> Result<usize, String> {
+    let source = expected_source_code.trim().to_ascii_uppercase();
+    let target = target_code.trim().to_ascii_uppercase();
+    if bill_ids.is_empty() {
+        return Err("Select at least one bill to reassign.".into());
+    }
+    if bill_ids.len() > 5000 {
+        return Err("A single bill-type change is limited to 5,000 bills.".into());
+    }
+    if source.is_empty() || target.is_empty() || source == target {
+        return Err("Choose different source and target bill types.".into());
+    }
+    let unique_ids: std::collections::HashSet<i64> = bill_ids.iter().copied().collect();
+    if unique_ids.len() != bill_ids.len() || unique_ids.iter().any(|bill_id| *bill_id <= 0) {
+        return Err("The selected bill IDs are invalid or duplicated.".into());
+    }
+
+    let tx = conn.transaction().map_err(|error| error.to_string())?;
+    let target_active: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM bill_types WHERE code = ?1 AND active = 1",
+            params![target],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if target_active == 0 {
+        return Err(format!("Target bill type '{}' is not active.", target));
+    }
+
+    let mut before_details = Vec::with_capacity(bill_ids.len());
+    for bill_id in bill_ids {
+        let detail = get_bill_detail(&tx, *bill_id)?;
+        if detail.bill_type != source {
+            return Err(format!(
+                "Bill '{}' is currently type '{}', not '{}'; no bills were changed.",
+                detail.bill_no, detail.bill_type, source
+            ));
+        }
+        before_details.push(detail);
+    }
+
+    for before in &before_details {
+        tx.execute(
+            "UPDATE bills SET bill_type = ?1 WHERE bill_id = ?2",
+            params![target, before.bill_id],
+        )
+        .map_err(|error| {
+            format!(
+                "Failed changing bill type for '{}': {}",
+                before.bill_no, error
+            )
+        })?;
+        let after = get_bill_detail(&tx, before.bill_id)?;
+        insert_bill_audit_history(
+            &tx,
+            "bill_type_reassigned",
+            current_audit_actor(),
+            Some(before),
+            Some(&after),
+        )?;
+    }
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(before_details.len())
+}
+
 pub fn today_iso_date() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -2879,7 +2949,7 @@ mod tests {
         let make_bill = |financial_year: &str| CreateBillRequest {
             bill_no: "REUSED-BILL-1".into(),
             bill_date: "11/08/2026".into(),
-            bill_type: "STANDARD".into(),
+            bill_type: "WBJIT".into(),
             sanction_order_no: "SANCTION-1".into(),
             sanction_date: "11/08/2026".into(),
             hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
@@ -2914,6 +2984,37 @@ mod tests {
                 .count(),
             2
         );
+        save_bill_type(
+            &mut conn,
+            &BillTypeConfig {
+                code: "VBGRAMG".into(),
+                display_name: "VB-G RAM-G".into(),
+                entry_mode: "STANDARD".into(),
+                active: true,
+                template_source: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reassign_selected_bill_types(&mut conn, &[first.bill_id], "WBJIT", "VBGRAMG").unwrap(),
+            1
+        );
+        assert_eq!(
+            get_bill_detail(&conn, first.bill_id).unwrap().bill_type,
+            "VBGRAMG"
+        );
+        assert_eq!(
+            get_bill_detail(&conn, second.bill_id).unwrap().bill_type,
+            "WBJIT"
+        );
+        assert!(
+            reassign_selected_bill_types(&mut conn, &[second.bill_id], "STANDARD", "VBGRAMG")
+                .is_err()
+        );
+        assert!(list_bill_audit_history(&conn, first.bill_id)
+            .unwrap()
+            .iter()
+            .any(|event| event.action == "bill_type_reassigned"));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

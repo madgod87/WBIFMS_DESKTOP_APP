@@ -167,6 +167,17 @@ export const api = {
       method: "DELETE",
     }),
 
+  reassignBillTypes: (billIds: number[], expectedSourceCode: string, targetCode: string) =>
+    requestJson<{ updated_count: number }>("/api/bills/reassign-type", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bill_ids: billIds,
+        expected_source_code: expectedSourceCode,
+        target_code: targetCode,
+      }),
+    }),
+
   generateSanctionPdf: (billId: number) =>
     requestJson<SanctionPdfResult>(
       `/api/bills/sanction-pdf?bill_id=${encodeURIComponent(billId)}`,

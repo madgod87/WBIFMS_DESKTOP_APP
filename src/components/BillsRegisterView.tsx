@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   Pencil,
   History,
+  ArrowRightLeft,
 } from "lucide-react";
 import { api } from "../api/client";
 import type { BillDetail, BillSummary, BillType, BillTypeConfig } from "../types/wbifms";
@@ -38,6 +39,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [selectedBillIds, setSelectedBillIds] = useState<Set<number>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+  const [billNumbersToSelect, setBillNumbersToSelect] = useState("");
+  const [bulkTargetType, setBulkTargetType] = useState("");
 
   const loadBills = async () => {
     try {
@@ -49,6 +52,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   };
 
   useEffect(() => {
+    setSelectedBillIds(new Set());
     loadBills();
     api.listBillTypes().then(setBillTypes).catch((err) => onNotify(`Failed loading bill types: ${String(err)}`, "error"));
   }, [financialYear]);
@@ -125,11 +129,95 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     );
   });
 
-  const selectedOrdered = filtered
+  const selectedOrdered = bills
     .filter((b) => selectedBillIds.has(b.bill_id))
     .map((b) => b.bill_id);
   const allFilteredSelected =
-    filtered.length > 0 && selectedOrdered.length === filtered.length;
+    filtered.length > 0 && filtered.every((bill) => selectedBillIds.has(bill.bill_id));
+
+  const handleSelectPastedBillNumbers = () => {
+    const requested = [...new Set(
+      billNumbersToSelect.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean)
+    )];
+    if (requested.length === 0) {
+      onNotify("Paste at least one bill number.", "error");
+      return;
+    }
+
+    const ambiguous: string[] = [];
+    const missing: string[] = [];
+    const matchedIds: number[] = [];
+    for (const billNo of requested) {
+      const matches = bills.filter((bill) => bill.bill_no === billNo);
+      if (matches.length > 1) {
+        ambiguous.push(billNo);
+      } else if (matches.length === 0) {
+        missing.push(billNo);
+      } else {
+        matchedIds.push(matches[0].bill_id);
+      }
+    }
+    if (ambiguous.length > 0 || missing.length > 0) {
+      const reasons = [
+        ambiguous.length > 0 ? `Ambiguous across financial years: ${ambiguous.join(", ")}` : "",
+        missing.length > 0 ? `Not found in FY ${financialYear}: ${missing.join(", ")}` : "",
+      ].filter(Boolean);
+      onNotify(`No bills selected. ${reasons.join(". ")}. Choose a specific financial year and try again.`, "error");
+      return;
+    }
+
+    const nonWbjit = bills.filter(
+      (bill) => matchedIds.includes(bill.bill_id) && bill.bill_type !== "WBJIT"
+    );
+    if (nonWbjit.length > 0) {
+      onNotify(
+        `No bills selected. These numbers are not currently WBJIT: ${nonWbjit.map((bill) => bill.bill_no).join(", ")}`,
+        "error"
+      );
+      return;
+    }
+    setSelectedBillIds(new Set(matchedIds));
+    setBillTypeFilter("ALL");
+    setSearch("");
+    onNotify(`Matched all ${matchedIds.length} WBJIT bill(s) in FY ${financialYear}.`, "success");
+  };
+
+  const handleBulkBillTypeChange = async () => {
+    if (selectedOrdered.length === 0) return;
+    if (!bulkTargetType) {
+      onNotify("Choose the bill type to assign to the selected bills.", "error");
+      return;
+    }
+    const selectedBills = bills.filter((bill) => selectedBillIds.has(bill.bill_id));
+    const sourceCodes = [...new Set(selectedBills.map((bill) => bill.bill_type))];
+    if (sourceCodes.length !== 1) {
+      onNotify("Select bills of one current bill type at a time.", "error");
+      return;
+    }
+    const sourceCode = sourceCodes[0];
+    if (sourceCode === bulkTargetType) {
+      onNotify("The selected bills already have that bill type.", "info");
+      return;
+    }
+    const sourceName = billTypes.find((type) => type.code === sourceCode)?.display_name ?? sourceCode;
+    const targetName = billTypes.find((type) => type.code === bulkTargetType)?.display_name ?? bulkTargetType;
+    if (!window.confirm(`Change only these ${selectedBills.length} ${sourceName} bill(s) to ${targetName}? Other bills and the source bill type will not be changed.`)) {
+      return;
+    }
+
+    setBatchBusy(true);
+    try {
+      const result = await api.reassignBillTypes(selectedOrdered, sourceCode, bulkTargetType);
+      setSelectedBillIds(new Set());
+      await loadBills();
+      onDataChanged();
+      onNotify(`Changed ${result.updated_count} bill(s) from ${sourceName} to ${targetName}.`, "success");
+    } catch (error) {
+      onNotify(`Bill-type change failed: ${String(error)}`, "error");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const toggleSelectOne = (billId: number) => {
     setSelectedBillIds((prev) => {
@@ -245,6 +333,26 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   Download Combined PDF ({selectedOrdered.length})
                 </button>
+                <select
+                  value={bulkTargetType}
+                  onChange={(event) => setBulkTargetType(event.target.value)}
+                  aria-label="New bill type for selected bills"
+                  className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Change type to...</option>
+                  {billTypes.filter((type) => type.active).map((type) => (
+                    <option key={type.code} value={type.code}>{type.display_name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={batchBusy || !bulkTargetType}
+                  onClick={() => void handleBulkBillTypeChange()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-700 text-white rounded-lg hover:bg-amber-800 disabled:opacity-50"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  Change Type ({selectedOrdered.length})
+                </button>
                 <button
                   type="button"
                   onClick={() => setSelectedBillIds(new Set())}
@@ -304,6 +412,34 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             )}
           </div>
         </div>
+
+        <details className="border-b border-slate-200 px-4 py-3">
+          <summary className="cursor-pointer text-xs font-semibold text-slate-700">
+            Select bills by pasted bill numbers
+          </summary>
+          <div className="mt-3 flex flex-wrap items-end gap-3">
+            <label className="min-w-[280px] flex-1 text-xs font-medium text-slate-700">
+              Paste bill numbers (one per line or separated by commas)
+              <textarea
+                rows={3}
+                value={billNumbersToSelect}
+                onChange={(event) => setBillNumbersToSelect(event.target.value)}
+                placeholder={"01000361122\n01000361136\n01000361188"}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleSelectPastedBillNumbers}
+              className="rounded-lg bg-navy-900 px-3 py-2 text-xs font-semibold text-white hover:bg-navy-800"
+            >
+              Match in FY {financialYear}
+            </button>
+            <p className="max-w-md text-[11px] text-slate-500">
+              Requires every number to match exactly in the selected financial year. If you choose “ALL” and a number exists in multiple years, select a specific year first.
+            </p>
+          </div>
+        </details>
 
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
