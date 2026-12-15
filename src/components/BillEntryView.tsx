@@ -385,6 +385,22 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     }
   };
 
+  const handleDownloadLastCreatedBill = async () => {
+    if (!lastCreatedBill) return;
+    try {
+      const pdfResult = await api.generateSanctionPdf(lastCreatedBill.bill_no);
+      if (pdfResult.typst_used) {
+        const filename = await api.downloadSanctionPdf(lastCreatedBill.bill_no);
+        onNotify(`Downloaded ${filename}`, "success");
+      } else {
+        onNotify(pdfResult.message, "info");
+        onOpenPrintPreview(lastCreatedBill);
+      }
+    } catch (err) {
+      onNotify(`PDF generation failed: ${String(err)}`, "error");
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -513,11 +529,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() =>
-                api
-                  .downloadSanctionPdf(lastCreatedBill.bill_no)
-                  .catch((e) => onNotify(String(e), "error"))
-              }
+              onClick={handleDownloadLastCreatedBill}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
             >
               <Download className="w-3.5 h-3.5" />
@@ -678,14 +690,23 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="font-semibold text-slate-800 text-sm">Bill Deductions</h3>
-              <p className="text-xs text-slate-500">Enter amounts in rupees; SD is optional. Net payable is gross less deductions.</p>
+          <div>
+            <h3 className="font-semibold text-slate-800 text-sm">Bill Deductions</h3>
+            <p className="text-xs text-slate-500">Gross is the total of the description/payee amounts. Enter deductions in rupees; SD is optional.</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-xs text-slate-500">Gross Amount</p>
+              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(beneficiaryTotal)}</p>
             </div>
-            <span className="text-xs font-mono text-slate-600">
-              Net: {formatINR(Math.max(0, beneficiaryTotal - deductionTotal))}
-            </span>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-xs text-slate-500">Total Deductions</p>
+              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(deductionTotal)}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-xs text-slate-500">Net Payable</p>
+              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(Math.max(0, beneficiaryTotal - deductionTotal))}</p>
+            </div>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             {([

@@ -250,7 +250,7 @@ pub fn generate_batch_sanction_pdf_bytes_with_templates(
                 pdf_path: None,
                 json_path: String::new(),
                 typst_used: false,
-                message: "Typst binary was not found on PATH or in Settings — use Print / Save PDF in preview."
+                message: "Typst is not installed or configured. The print preview is opening; choose Print / Save PDF to create the PDF. For direct downloads, install Typst or set its executable path in Settings."
                     .to_string(),
             },
         ));
@@ -534,7 +534,7 @@ fn compile_in_staging(
             pdf_path: None,
             json_path: String::new(),
             typst_used: false,
-            message: "Typst binary was not found on PATH or in Settings — use Print / Save PDF in preview.".to_string(),
+            message: "Typst is not installed or configured. The print preview is opening; choose Print / Save PDF to create the PDF. For direct downloads, install Typst or set its executable path in Settings.".to_string(),
         },
     ))
 }

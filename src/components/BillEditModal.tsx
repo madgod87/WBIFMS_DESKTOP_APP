@@ -106,6 +106,8 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
   };
 
   const typeChanged = form.bill_type !== bill.bill_type;
+  const isEmdBill =
+    billTypes.find((type) => type.code === form.bill_type)?.entry_mode === "EMD";
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Edit bill">
@@ -177,33 +179,37 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
                   value={item.beneficiary_name}
                   onChange={(e) => updateBeneficiary(index, "beneficiary_name", e.target.value)}
                   placeholder="Name / description"
-                  className="md:col-span-4 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  className={`${isEmdBill ? "md:col-span-4" : "md:col-span-8"} px-2.5 py-2 text-sm border border-slate-300 rounded-lg`}
                 />
                 <input
                   type="number" min="0" step="0.01" required
                   value={item.amount}
                   onChange={(e) => updateBeneficiary(index, "amount", Number(e.target.value) || 0)}
                   aria-label="Beneficiary amount"
-                  className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  className={`${isEmdBill ? "md:col-span-2" : "md:col-span-3"} px-2.5 py-2 text-sm border border-slate-300 rounded-lg`}
                 />
-                <input
-                  value={item.grn_number}
-                  onChange={(e) => updateBeneficiary(index, "grn_number", e.target.value)}
-                  placeholder="GRN"
-                  className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-                <input
-                  value={item.challan_no}
-                  onChange={(e) => updateBeneficiary(index, "challan_no", e.target.value)}
-                  placeholder="Challan no."
-                  className="md:col-span-1 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-                <input
-                  value={item.challan_date}
-                  onChange={(e) => updateBeneficiary(index, "challan_date", e.target.value)}
-                  placeholder="Challan date"
-                  className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
-                />
+                {isEmdBill && (
+                  <>
+                    <input
+                      value={item.grn_number}
+                      onChange={(e) => updateBeneficiary(index, "grn_number", e.target.value)}
+                      placeholder="GRN"
+                      className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      value={item.challan_no}
+                      onChange={(e) => updateBeneficiary(index, "challan_no", e.target.value)}
+                      placeholder="Challan no."
+                      className="md:col-span-1 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      value={item.challan_date}
+                      onChange={(e) => updateBeneficiary(index, "challan_date", e.target.value)}
+                      placeholder="Challan date"
+                      className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => update("beneficiaries", form.beneficiaries.filter((_, i) => i !== index))}
