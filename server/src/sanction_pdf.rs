@@ -24,10 +24,10 @@ struct SanctionTemplatePayload<'a> {
     treasury_address: &'a str,
     emblem_file: String,
     bill_no: &'a str,
-    bill_date: &'a str,
+    bill_date: String,
     bill_type: &'a str,
     sanction_order_no: &'a str,
-    sanction_date: &'a str,
+    sanction_date: String,
     hoa_accounting: &'a str,
     hoa_description: &'a str,
     financial_year: &'a str,
@@ -37,6 +37,7 @@ struct SanctionTemplatePayload<'a> {
     total_amount_plain: String,
     total_amount_words: &'a str,
     deductions_present: bool,
+    deductions: Vec<TemplateDeduction>,
     it_deduction_inr: String,
     cess_deduction_inr: String,
     cgst_deduction_inr: String,
@@ -55,14 +56,20 @@ struct TemplateBeneficiary<'a> {
     amount_inr: String,
     grn_number: &'a str,
     challan_no: &'a str,
-    challan_date: &'a str,
+    challan_date: String,
+}
+
+#[derive(Serialize)]
+struct TemplateDeduction {
+    label: &'static str,
+    amount_inr: String,
 }
 
 #[derive(Serialize)]
 struct TemplateAllotment<'a> {
     wbifms_allotment_id: &'a str,
     memo_no: &'a str,
-    allotment_date: &'a str,
+    allotment_date: String,
     amount_charged_inr: String,
 }
 
@@ -82,6 +89,26 @@ pub fn sanitize_windows_name(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn format_pdf_date(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let date_part = trimmed
+        .split(|character| character == 'T' || character == ' ')
+        .next()
+        .unwrap_or(trimmed);
+    for format in [
+        "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d",
+    ] {
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(date_part, format) {
+            return date.format("%d/%m/%Y").to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 pub fn resolve_emblem_bytes(settings: &AppSettings, db_path: &Path) -> Option<(String, Vec<u8>)> {
@@ -278,6 +305,21 @@ fn build_payload<'a>(
     settings: &'a AppSettings,
     emblem_file: String,
 ) -> SanctionTemplatePayload<'a> {
+    let deductions = [
+        ("Income Tax (IT)", bill.it_deduction),
+        ("CESS", bill.cess_deduction),
+        ("CGST", bill.cgst_deduction),
+        ("SGST", bill.sgst_deduction),
+        ("Security Deposit (SD)", bill.sd_deduction),
+    ]
+    .into_iter()
+    .filter(|(_, amount)| *amount > 0.0)
+    .map(|(label, amount)| TemplateDeduction {
+        label,
+        amount_inr: format_inr_compact(amount),
+    })
+    .collect::<Vec<_>>();
+
     let emd_purpose_line = if !bill.purpose_text.trim().is_empty() {
         bill.purpose_text.trim().to_string()
     } else {
@@ -307,24 +349,20 @@ fn build_payload<'a>(
         treasury_address: &settings.treasury_address,
         emblem_file,
         bill_no: &bill.bill_no,
-        bill_date: &bill.bill_date,
+        bill_date: format_pdf_date(&bill.bill_date),
         bill_type: &bill.bill_type,
         sanction_order_no: &bill.sanction_order_no,
-        sanction_date: &bill.sanction_date,
+        sanction_date: format_pdf_date(&bill.sanction_date),
         hoa_accounting: &bill.hoa_accounting,
         hoa_description: &bill.hoa_description,
         financial_year: &bill.financial_year,
         purpose_text: &bill.purpose_text,
         emd_purpose_line,
         total_amount_inr: format_inr_compact(bill.total_amount),
-        total_amount_plain: format!("₹{:.2}", bill.total_amount),
+        total_amount_plain: format_inr_compact(bill.total_amount),
         total_amount_words: &bill.total_amount_words,
-        deductions_present: bill.it_deduction
-            + bill.cess_deduction
-            + bill.cgst_deduction
-            + bill.sgst_deduction
-            + bill.sd_deduction
-            > 0.0,
+        deductions_present: !deductions.is_empty(),
+        deductions,
         it_deduction_inr: format_inr_compact(bill.it_deduction),
         cess_deduction_inr: format_inr_compact(bill.cess_deduction),
         cgst_deduction_inr: format_inr_compact(bill.cgst_deduction),
@@ -342,7 +380,7 @@ fn build_payload<'a>(
                 amount_inr: format_inr_compact(b.amount),
                 grn_number: &b.grn_number,
                 challan_no: &b.challan_no,
-                challan_date: &b.challan_date,
+                challan_date: format_pdf_date(&b.challan_date),
             })
             .collect(),
         allotments: bill
@@ -351,7 +389,7 @@ fn build_payload<'a>(
             .map(|a| TemplateAllotment {
                 wbifms_allotment_id: &a.wbifms_allotment_id,
                 memo_no: &a.memo_no,
-                allotment_date: &a.allotment_date,
+                allotment_date: format_pdf_date(&a.allotment_date),
                 amount_charged_inr: format_inr_compact(a.amount_charged),
             })
             .collect(),
@@ -545,6 +583,15 @@ mod tests {
     use crate::models::BeneficiaryRow;
 
     #[test]
+    fn test_format_pdf_dates_as_day_month_year() {
+        assert_eq!(format_pdf_date("2026-08-11"), "11/08/2026");
+        assert_eq!(format_pdf_date("11-08-2026"), "11/08/2026");
+        assert_eq!(format_pdf_date("2026-08-11T00:00:00Z"), "11/08/2026");
+        assert_eq!(format_pdf_date(""), "");
+        assert_eq!(format_pdf_date("not a date"), "not a date");
+    }
+
+    #[test]
     fn test_generate_sanction_order_bytes_for_all_three_types() {
         let dir = std::env::temp_dir().join(format!(
             "wbifms_pdf_test_{}",
@@ -583,6 +630,7 @@ mod tests {
             ("114/26-27", "EMD"),
             ("01000252438/26-27", "WBJIT"),
         ] {
+            let it_deduction = if btype == "BENEFICIARY" { 100.0 } else { 0.0 };
             let bill = BillDetail {
                 bill_no: bill_no.into(),
                 bill_date: "11/08/2026".into(),
@@ -594,12 +642,12 @@ mod tests {
                 financial_year: "2026-2027".into(),
                 purpose_text: "".into(),
                 total_amount: 10826.0,
-                it_deduction: 0.0,
+                it_deduction,
                 cess_deduction: 0.0,
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
-                net_amount: 10826.0,
+                net_amount: 10826.0 - it_deduction,
                 total_amount_words: "Rupees Ten Thousand Eight Hundred Twenty Six Only".into(),
                 beneficiaries: vec![BeneficiaryRow {
                     id: 1,
@@ -613,6 +661,17 @@ mod tests {
                 allotment_charges: vec![],
                 created_at: "".into(),
             };
+            let payload = build_payload(&bill, &settings, String::new());
+            if it_deduction > 0.0 {
+                assert_eq!(payload.deductions.len(), 1);
+                assert_eq!(payload.deductions[0].label, "Income Tax (IT)");
+                assert_eq!(
+                    payload.deductions[0].amount_inr,
+                    format_inr_compact(it_deduction)
+                );
+            } else {
+                assert!(payload.deductions.is_empty());
+            }
             let (pdf_bytes, res) =
                 generate_sanction_order_pdf_bytes(&bill, &settings, &db_path).unwrap();
             if res.typst_used {

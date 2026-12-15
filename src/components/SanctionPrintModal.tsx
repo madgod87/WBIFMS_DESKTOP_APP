@@ -2,14 +2,13 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Printer, X, FileText, Download } from "lucide-react";
 import { api } from "../api/client";
 import type { AppSettings, BeneficiaryRow, BillDetail, BillTypeConfig } from "../types/wbifms";
-import { formatINRCompact } from "../utils/format";
+import { formatDateDDMMYYYY, formatINRCompact } from "../utils/format";
 
 interface SanctionPrintModalProps {
   bills: BillDetail[];
   settings: AppSettings;
   onClose: () => void;
   onCompileTypst: (billNo: string) => void;
-  onDownloadBatch?: (billNos: string[]) => void;
 }
 
 interface PageChunk {
@@ -89,7 +88,6 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   settings,
   onClose,
   onCompileTypst,
-  onDownloadBatch,
 }) => {
   const [emblemBroken, setEmblemBroken] = useState(false);
   const [viewMode, setViewMode] = useState<"loading" | "pdf" | "html">("loading");
@@ -154,9 +152,14 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         const mode = billTypes.find((type) => type.code === b.bill_type)?.entry_mode ?? "STANDARD";
         const isEmd = mode === "EMD";
         const isBeneficiary = mode === "BENEFICIARY";
-        const hasDeductions =
-          b.it_deduction + b.cess_deduction + b.cgst_deduction + b.sgst_deduction + b.sd_deduction > 0;
-        const totalPlain = `₹${b.total_amount.toFixed(2)}`;
+        const deductions = [
+          { label: "Income Tax (IT)", amount: b.it_deduction },
+          { label: "CESS", amount: b.cess_deduction },
+          { label: "CGST", amount: b.cgst_deduction },
+          { label: "SGST", amount: b.sgst_deduction },
+          { label: "Security Deposit (SD)", amount: b.sd_deduction },
+        ].filter((deduction) => deduction.amount > 0);
+        const hasDeductions = deductions.length > 0;
         const totalCompact = formatINRCompact(b.total_amount);
         const agencies = new Set(
           b.beneficiaries
@@ -176,8 +179,8 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
           bill: b,
           isEmd,
           isBeneficiary,
+          deductions,
           hasDeductions,
-          totalPlain,
           totalCompact,
           emdPurposeLine,
           pages,
@@ -235,30 +238,33 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
             )}
             <button
               onClick={() => {
-                if (isBatch) {
-                  if (onDownloadBatch) {
-                    onDownloadBatch(billNos);
-                  } else {
-                    api.downloadBatchSanctionPdf(billNos);
-                  }
-                } else {
+                if (viewMode === "html") {
+                  window.print();
+                } else if (isBatch && batchPdfUrl) {
+                  const link = document.createElement("a");
+                  link.href = batchPdfUrl;
+                  link.download = `Sanction_Orders_Batch_${bills.length}_Bills.pdf`;
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                } else if (!isBatch) {
                   onCompileTypst(firstBill.bill_no);
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-600 hover:bg-teal-700 rounded-md"
+              disabled={viewMode === "loading" || (isBatch && viewMode === "pdf" && !batchPdfUrl)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-600 hover:bg-teal-700 rounded-md disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" />
-              {isBatch ? `Download Combined PDF (${bills.length})` : "Download PDF"}
-            </button>
-            {viewMode === "html" && (
-              <button
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-navy-900 hover:bg-slate-100 rounded-md"
-              >
+              {viewMode === "html" ? (
                 <Printer className="w-3.5 h-3.5" />
-                Print / Save PDF
-              </button>
-            )}
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              {viewMode === "html"
+                ? "Print / Save PDF"
+                : isBatch
+                ? `Download Combined PDF (${bills.length})`
+                : "Download PDF"}
+            </button>
             <button
               onClick={onClose}
               className="p-1.5 rounded-md hover:bg-white/10"
@@ -298,8 +304,8 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                 bill,
                 isEmd,
                 isBeneficiary,
+                deductions,
                 hasDeductions,
-                totalPlain,
                 totalCompact,
                 emdPurposeLine,
                 pages,
@@ -348,7 +354,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       {/* Memo & Date */}
                       <div className="flex justify-between mt-1.5 text-[13px]">
                         <div>Memo No.: {bill.sanction_order_no || "—"}</div>
-                        <div>Date: {bill.sanction_date || bill.bill_date}</div>
+                        <div>Date: {formatDateDDMMYYYY(bill.sanction_date || bill.bill_date)}</div>
                       </div>
 
                       {/* To Block */}
@@ -370,14 +376,14 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       <p className="text-justify indent-8 mb-3">
                         {isBeneficiary ? (
                           <>
-                            Sanction of {totalPlain} ({bill.total_amount_words}) is given for
+                            Sanction of {totalCompact} ({bill.total_amount_words}) is given for
                             the purpose of {bill.purpose_text || "beneficiary disbursement"} in
                             favour of {bill.beneficiaries.length}nos beneficiaries from the Head
                             of Account {bill.hoa_accounting}.
                           </>
                         ) : (
                           <>
-                            Sanction of {totalPlain} ({bill.total_amount_words}) is given for
+                            Sanction of {totalCompact} ({bill.total_amount_words}) is given for
                             the purpose as mentioned below from the Head of Account{" "}
                             {bill.hoa_accounting}.
                           </>
@@ -448,7 +454,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                               <>
                                 <td className="py-1 px-2">{b.challan_no || "—"}</td>
                                 <td className="py-1 px-2 text-center whitespace-nowrap">
-                                  {b.challan_date || "—"}
+                                  {b.challan_date ? formatDateDDMMYYYY(b.challan_date) : "—"}
                                 </td>
                                 <td className="py-1 px-2 break-all">
                                   {b.grn_number || "—"}
@@ -490,11 +496,12 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       )}
                       {hasDeductions && (
                         <div className="ml-auto mb-3 w-72 text-[11px]">
-                          <div className="flex justify-between"><span>Income Tax (IT)</span><span>{formatINRCompact(bill.it_deduction)}</span></div>
-                          <div className="flex justify-between"><span>CESS</span><span>{formatINRCompact(bill.cess_deduction)}</span></div>
-                          <div className="flex justify-between"><span>CGST</span><span>{formatINRCompact(bill.cgst_deduction)}</span></div>
-                          <div className="flex justify-between"><span>SGST</span><span>{formatINRCompact(bill.sgst_deduction)}</span></div>
-                          <div className="flex justify-between"><span>Security Deposit (SD)</span><span>{formatINRCompact(bill.sd_deduction)}</span></div>
+                          {deductions.map((deduction) => (
+                            <div key={deduction.label} className="flex justify-between">
+                              <span>{deduction.label}</span>
+                              <span>{formatINRCompact(deduction.amount)}</span>
+                            </div>
+                          ))}
                           <div className="flex justify-between border-t border-slate-400 pt-1 font-bold"><span>Net Payable</span><span>{formatINRCompact(bill.net_amount)}</span></div>
                         </div>
                       )}

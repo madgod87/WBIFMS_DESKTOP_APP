@@ -246,17 +246,6 @@ export default function App() {
           settings={settings}
           onClose={() => setPrintBills(null)}
           onCompileTypst={handleCompileTypstFromModal}
-          onDownloadBatch={async (billNos) => {
-            try {
-              const saved = await api.downloadBatchSanctionPdf(billNos);
-              notify(
-                `Downloaded combined Sanction Order PDF (${billNos.length} bills): ${saved}`,
-                "success"
-              );
-            } catch (err) {
-              notify(`Batch PDF error: ${String(err)}`, "error");
-            }
-          }}
         />
       )}
     </div>

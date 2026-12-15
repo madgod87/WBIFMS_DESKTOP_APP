@@ -174,7 +174,22 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
         "success"
       );
     } catch (err) {
-      onNotify(`Batch PDF error: ${String(err)}`, "error");
+      if (String(err).includes("Typst is not installed or configured")) {
+        try {
+          const details = await Promise.all(
+            selectedOrdered.map((billNo) => api.getBillDetail(billNo))
+          );
+          onNotify(
+            "Typst is unavailable. The HTML print preview is opening; choose Print / Save PDF to create the combined PDF.",
+            "info"
+          );
+          onOpenBatchPrintPreview(details);
+        } catch (previewErr) {
+          onNotify(`Batch PDF preview failed: ${String(previewErr)}`, "error");
+        }
+      } else {
+        onNotify(`Batch PDF error: ${String(err)}`, "error");
+      }
     } finally {
       setBatchBusy(false);
     }

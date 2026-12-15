@@ -12,6 +12,29 @@ export function formatINRCompact(value: number): string {
   return formatINR(value).replace(/\s+/g, "");
 }
 
+export function formatDateDDMMYYYY(value: string): string {
+  const raw = value.trim();
+  const yearFirst = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[T\s])/);
+  const dayFirst = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:$|[T\s])/);
+  const parts = yearFirst
+    ? [Number(yearFirst[3]), Number(yearFirst[2]), Number(yearFirst[1])]
+    : dayFirst
+    ? [Number(dayFirst[1]), Number(dayFirst[2]), Number(dayFirst[3])]
+    : null;
+  if (!parts) return raw;
+
+  const [day, month, year] = parts;
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return raw;
+  }
+  return `${String(day).padStart(2, "0")}/${String(month).padStart(2, "0")}/${year}`;
+}
+
 export function todayDDMMYYYY(): string {
   const d = new Date();
   const dd = String(d.getDate()).padStart(2, "0");
