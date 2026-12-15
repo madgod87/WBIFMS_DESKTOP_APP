@@ -10,8 +10,8 @@ use crate::excel_export::{
 };
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
-    BatchBillImportSummary, BeneficiaryInput, BillDetail, BillSummary, BillTypeConfig,
-    CreateBillRequest, DashboardStats, DatabaseRestoreSummary, DatabaseStatus,
+    BatchBillImportSummary, BeneficiaryInput, BillAuditEvent, BillDetail, BillSummary,
+    BillTypeConfig, CreateBillRequest, DashboardStats, DatabaseRestoreSummary, DatabaseStatus,
     DeactivateBillTypeRequest, EmdBeneficiaryReportRow, HoaMaster, ManualAllotmentInput,
     ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview, SanctionPdfResult,
     UpdateBillRequest, WbjitMgnregaReport,
@@ -19,8 +19,9 @@ use crate::models::{
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
 use crate::sanction_pdf::{
-    generate_batch_sanction_pdf_bytes_with_templates,
+    generate_batch_sanction_pdf_bytes_with_templates, generate_bill_type_template_preview,
     generate_sanction_order_pdf_bytes_with_templates, resolve_emblem_bytes, sanitize_windows_name,
+    validate_bill_type_template,
 };
 use crate::AppState;
 use axum::body::Body;
@@ -72,6 +73,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .delete(delete_bill),
         )
         .route("/api/bills/detail", get(get_bill_detail))
+        .route("/api/bills/{bill_id}/history", get(list_bill_audit_history))
+        .route(
+            "/api/bills/{bill_id}/history/{event_id}/undo",
+            post(undo_bill_audit_history),
+        )
         .route("/api/bills/batch-excel", post(upload_standard_batch_excel))
         .route("/api/bills/parse-emd-excel", post(upload_emd_excel_rows))
         .route("/api/bills/parse-pba-excel", post(upload_pba_excel_rows))
@@ -117,6 +123,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/export/wbjit-mgnrega", get(export_wbjit_mgnrega_excel))
         .route("/api/settings", get(get_settings).put(save_settings))
         .route("/api/bill-types", get(list_bill_types).post(save_bill_type))
+        .route(
+            "/api/bill-types/{code}/preview",
+            get(preview_bill_type_template),
+        )
         .route(
             "/api/bill-types/{code}/deactivate",
             post(deactivate_bill_type),
@@ -359,7 +369,7 @@ async fn list_bills(
 
 #[derive(Deserialize)]
 struct BillQuery {
-    bill_no: String,
+    bill_id: i64,
 }
 
 async fn get_bill_detail(
@@ -367,7 +377,7 @@ async fn get_bill_detail(
     Query(q): Query<BillQuery>,
 ) -> ApiResult<BillDetail> {
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::get_bill_detail(&conn, &q.bill_no)
+    db::get_bill_detail(&conn, q.bill_id)
         .map(Json)
         .map_err(db_err)
 }
@@ -377,8 +387,28 @@ async fn delete_bill(
     Query(q): Query<BillQuery>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::delete_bill(&mut conn, &q.bill_no).map_err(db_err)?;
+    db::delete_bill(&mut conn, q.bill_id).map_err(db_err)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_bill_audit_history(
+    State(state): State<Arc<AppState>>,
+    Path(bill_id): Path<i64>,
+) -> ApiResult<Vec<BillAuditEvent>> {
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::list_bill_audit_history(&conn, bill_id)
+        .map(Json)
+        .map_err(db_err)
+}
+
+async fn undo_bill_audit_history(
+    State(state): State<Arc<AppState>>,
+    Path((bill_id, event_id)): Path<(i64, i64)>,
+) -> ApiResult<BillDetail> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::undo_bill_audit_history(&mut conn, bill_id, event_id)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn read_uploaded_file_and_fy(
@@ -474,7 +504,7 @@ async fn generate_sanction_pdf(
 ) -> ApiResult<SanctionPdfResult> {
     let (bill, settings, templates) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-        let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
+        let bill = db::get_bill_detail(&conn, q.bill_id).map_err(db_err)?;
         let settings = db::get_settings(&conn).map_err(db_err)?;
         let templates = bill_template_sources(&conn)?;
         (bill, settings, templates)
@@ -491,7 +521,7 @@ async fn generate_sanction_pdf(
 
 #[derive(Deserialize)]
 struct SanctionPdfQuery {
-    bill_no: String,
+    bill_id: i64,
     inline: Option<String>,
 }
 
@@ -501,7 +531,7 @@ async fn download_sanction_pdf(
 ) -> Result<Response, (StatusCode, String)> {
     let (bill, settings, templates) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-        let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
+        let bill = db::get_bill_detail(&conn, q.bill_id).map_err(db_err)?;
         let settings = db::get_settings(&conn).map_err(db_err)?;
         let templates = bill_template_sources(&conn)?;
         (bill, settings, templates)
@@ -535,7 +565,7 @@ async fn download_sanction_pdf(
 
 #[derive(Deserialize)]
 struct BatchSanctionPdfPayload {
-    bill_nos: Vec<String>,
+    bill_ids: Vec<i64>,
     #[serde(default)]
     inline: bool,
 }
@@ -544,16 +574,16 @@ async fn download_batch_sanction_pdf(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<BatchSanctionPdfPayload>,
 ) -> Result<Response, (StatusCode, String)> {
-    if payload.bill_nos.is_empty() {
+    if payload.bill_ids.is_empty() {
         return Err(db_err("Select at least one bill.".to_string()));
     }
     let (bills, settings, templates) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
         let settings = db::get_settings(&conn).map_err(db_err)?;
         let templates = bill_template_sources(&conn)?;
-        let mut bills = Vec::with_capacity(payload.bill_nos.len());
-        for bno in &payload.bill_nos {
-            bills.push(db::get_bill_detail(&conn, bno).map_err(db_err)?);
+        let mut bills = Vec::with_capacity(payload.bill_ids.len());
+        for bill_id in &payload.bill_ids {
+            bills.push(db::get_bill_detail(&conn, *bill_id).map_err(db_err)?);
         }
         (bills, settings, templates)
     };
@@ -753,10 +783,75 @@ async fn list_bill_types(State(state): State<Arc<AppState>>) -> ApiResult<Vec<Bi
 async fn save_bill_type(
     State(state): State<Arc<AppState>>,
     Json(bill_type): Json<BillTypeConfig>,
-) -> ApiResult<Vec<BillTypeConfig>> {
+) -> ApiResult<BillTypeSaveResponse> {
+    let settings = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        db::get_settings(&conn).map_err(db_err)?
+    };
+    let validation_message = if bill_type.template_source.trim().is_empty() {
+        "Using the built-in template; no custom source to validate.".to_string()
+    } else {
+        match validate_bill_type_template(
+            &bill_type.code,
+            &bill_type.entry_mode,
+            &bill_type.template_source,
+            &settings,
+            &state.db_path,
+        ) {
+            Ok(()) => "Custom template compiled successfully.".to_string(),
+            Err(error) if error.starts_with("Typst is not installed or configured") => {
+                format!("Template saved but not validated: {}", error)
+            }
+            Err(error) => return Err(db_err(error)),
+        }
+    };
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
     db::save_bill_type(&mut conn, &bill_type).map_err(db_err)?;
-    db::list_bill_types(&conn, true).map(Json).map_err(db_err)
+    let bill_types = db::list_bill_types(&conn, true).map_err(db_err)?;
+    Ok(Json(BillTypeSaveResponse {
+        bill_types,
+        validation_message,
+    }))
+}
+
+#[derive(Serialize)]
+struct BillTypeSaveResponse {
+    bill_types: Vec<BillTypeConfig>,
+    validation_message: String,
+}
+
+async fn preview_bill_type_template(
+    State(state): State<Arc<AppState>>,
+    Path(code): Path<String>,
+) -> Result<Response, (StatusCode, String)> {
+    let (bill_type, settings) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let bill_type = db::list_bill_types(&conn, true)
+            .map_err(db_err)?
+            .into_iter()
+            .find(|bill_type| bill_type.code.eq_ignore_ascii_case(&code))
+            .ok_or_else(|| db_err(format!("Bill type '{}' not found.", code)))?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        (bill_type, settings)
+    };
+    let bytes = generate_bill_type_template_preview(
+        &bill_type.code,
+        &bill_type.entry_mode,
+        &bill_type.template_source,
+        &settings,
+        &state.db_path,
+    )
+    .map_err(db_err)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "inline; filename=\"Bill_Type_Template_Preview.pdf\"",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|error| internal_err(error.to_string()))
 }
 
 async fn deactivate_bill_type(

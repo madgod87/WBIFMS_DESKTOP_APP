@@ -96,7 +96,7 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
     event.preventDefault();
     setSaving(true);
     try {
-      const saved = await api.updateBill({ original_bill_no: bill.bill_no, bill: form });
+      const saved = await api.updateBill({ original_bill_id: bill.bill_id, bill: form });
       onSaved(saved);
     } catch (err) {
       onNotify(`Bill update failed: ${String(err)}`, "error");

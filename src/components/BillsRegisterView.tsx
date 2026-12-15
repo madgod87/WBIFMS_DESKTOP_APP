@@ -6,11 +6,13 @@ import {
   Printer,
   FileSpreadsheet,
   Pencil,
+  History,
 } from "lucide-react";
 import { api } from "../api/client";
 import type { BillDetail, BillSummary, BillType, BillTypeConfig } from "../types/wbifms";
 import { formatINR } from "../utils/format";
 import { BillEditModal } from "./BillEditModal";
+import { BillAuditHistoryModal } from "./BillAuditHistoryModal";
 
 interface BillsRegisterViewProps {
   financialYear: string;
@@ -32,8 +34,9 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
   const [editingBill, setEditingBill] = useState<BillDetail | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [selectedBillNos, setSelectedBillNos] = useState<Set<string>>(new Set());
+  const [historyBill, setHistoryBill] = useState<BillSummary | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [selectedBillIds, setSelectedBillIds] = useState<Set<number>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
 
   const loadBills = async () => {
@@ -50,17 +53,17 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     api.listBillTypes().then(setBillTypes).catch((err) => onNotify(`Failed loading bill types: ${String(err)}`, "error"));
   }, [financialYear]);
 
-  const handleEdit = async (billNo: string) => {
+  const handleEdit = async (billId: number) => {
     try {
-      setEditingBill(await api.getBillDetail(billNo));
+      setEditingBill(await api.getBillDetail(billId));
     } catch (err) {
       onNotify(`Failed loading bill for edit: ${String(err)}`, "error");
     }
   };
 
-  const handleDelete = async (billNo: string) => {
+  const handleDelete = async (billId: number, billNo: string) => {
     try {
-      await api.deleteBill(billNo);
+      await api.deleteBill(billId);
       setConfirmDelete(null);
       onNotify(
         `Bill '${billNo}' deleted atomically. Allotment balances have been restored.`,
@@ -73,14 +76,14 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
-  const handleRegeneratePdf = async (billNo: string) => {
+  const handleRegeneratePdf = async (billId: number) => {
     try {
-      const res = await api.generateSanctionPdf(billNo);
+      const res = await api.generateSanctionPdf(billId);
       onNotify(res.message, res.typst_used ? "success" : "info");
       if (res.typst_used) {
-        await api.downloadSanctionPdf(billNo);
+        await api.downloadSanctionPdf(billId);
       } else {
-        const detail = await api.getBillDetail(billNo);
+        const detail = await api.getBillDetail(billId);
         onOpenPrintPreview(detail);
       }
     } catch (err) {
@@ -88,9 +91,9 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
-  const handlePreview = async (billNo: string) => {
+  const handlePreview = async (billId: number) => {
     try {
-      const detail = await api.getBillDetail(billNo);
+      const detail = await api.getBillDetail(billId);
       onOpenPrintPreview(detail);
     } catch (err) {
       onNotify(String(err), "error");
@@ -123,27 +126,27 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   });
 
   const selectedOrdered = filtered
-    .filter((b) => selectedBillNos.has(b.bill_no))
-    .map((b) => b.bill_no);
+    .filter((b) => selectedBillIds.has(b.bill_id))
+    .map((b) => b.bill_id);
   const allFilteredSelected =
     filtered.length > 0 && selectedOrdered.length === filtered.length;
 
-  const toggleSelectOne = (billNo: string) => {
-    setSelectedBillNos((prev) => {
+  const toggleSelectOne = (billId: number) => {
+    setSelectedBillIds((prev) => {
       const next = new Set(prev);
-      if (next.has(billNo)) next.delete(billNo);
-      else next.add(billNo);
+      if (next.has(billId)) next.delete(billId);
+      else next.add(billId);
       return next;
     });
   };
 
   const toggleSelectAllFiltered = () => {
-    setSelectedBillNos((prev) => {
+    setSelectedBillIds((prev) => {
       const next = new Set(prev);
       if (allFilteredSelected) {
-        filtered.forEach((b) => next.delete(b.bill_no));
+        filtered.forEach((b) => next.delete(b.bill_id));
       } else {
-        filtered.forEach((b) => next.add(b.bill_no));
+        filtered.forEach((b) => next.add(b.bill_id));
       }
       return next;
     });
@@ -154,7 +157,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     setBatchBusy(true);
     try {
       const details = await Promise.all(
-        selectedOrdered.map((bno) => api.getBillDetail(bno))
+        selectedOrdered.map((billId) => api.getBillDetail(billId))
       );
       onOpenBatchPrintPreview(details);
     } catch (err) {
@@ -177,7 +180,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
       if (String(err).includes("Typst is not installed or configured")) {
         try {
           const details = await Promise.all(
-            selectedOrdered.map((billNo) => api.getBillDetail(billNo))
+            selectedOrdered.map((billId) => api.getBillDetail(billId))
           );
           onNotify(
             "Typst is unavailable. The HTML print preview is opening; choose Print / Save PDF to create the combined PDF.",
@@ -244,7 +247,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedBillNos(new Set())}
+                  onClick={() => setSelectedBillIds(new Set())}
                   className="text-xs text-slate-500 hover:text-slate-700 underline ml-1"
                 >
                   Clear
@@ -287,6 +290,18 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 }}
               />
             )}
+            {historyBill && (
+              <BillAuditHistoryModal
+                billId={historyBill.bill_id}
+                billNo={historyBill.bill_no}
+                onClose={() => setHistoryBill(null)}
+                onNotify={onNotify}
+                onRestored={() => {
+                  void loadBills();
+                  onDataChanged();
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -321,16 +336,16 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               ) : (
                 filtered.map((b) => (
                   <tr
-                    key={b.bill_no}
+                    key={b.bill_id}
                     className={`hover:bg-slate-50 ${
-                      selectedBillNos.has(b.bill_no) ? "bg-teal-50/40" : ""
+                      selectedBillIds.has(b.bill_id) ? "bg-teal-50/40" : ""
                     }`}
                   >
                     <td className="py-2.5 pl-3 pr-2 text-center">
                       <input
                         type="checkbox"
-                        checked={selectedBillNos.has(b.bill_no)}
-                        onChange={() => toggleSelectOne(b.bill_no)}
+                        checked={selectedBillIds.has(b.bill_id)}
+                        onChange={() => toggleSelectOne(b.bill_id)}
                         aria-label={`Select bill ${b.bill_no}`}
                         className="rounded border-slate-300 accent-teal-600 cursor-pointer"
                       />
@@ -339,7 +354,9 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                       <div className="font-mono font-semibold text-navy-900">
                         {b.bill_no}
                       </div>
-                      <div className="text-xs text-slate-500">{b.bill_date}</div>
+                      <div className="text-xs text-slate-500">
+                        {b.bill_date} · FY {b.financial_year}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3">
                       <span
@@ -378,30 +395,37 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           title="Edit bill"
-                          onClick={() => handleEdit(b.bill_no)}
+                          onClick={() => handleEdit(b.bill_id)}
                           className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          title="Bill change history"
+                          onClick={() => setHistoryBill(b)}
+                          className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           title="Print Preview / A4 PDF View"
-                          onClick={() => handlePreview(b.bill_no)}
+                          onClick={() => handlePreview(b.bill_id)}
                           className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
                         >
                           <Printer className="w-3.5 h-3.5" />
                         </button>
                         <button
                           title="Download Sanction Order PDF"
-                          onClick={() => handleRegeneratePdf(b.bill_no)}
+                          onClick={() => handleRegeneratePdf(b.bill_id)}
                           className="p-1.5 rounded-md border border-teal-200 text-teal-700 hover:bg-teal-50"
                         >
                           <Download className="w-3.5 h-3.5" />
                         </button>
 
-                        {confirmDelete === b.bill_no ? (
+                        {confirmDelete === b.bill_id ? (
                           <div className="flex items-center gap-1 ml-1">
                             <button
-                              onClick={() => handleDelete(b.bill_no)}
+                              onClick={() => handleDelete(b.bill_id, b.bill_no)}
                               className="px-2 py-1 text-xs font-semibold bg-red-600 text-white rounded"
                             >
                               Confirm
@@ -416,7 +440,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                         ) : (
                           <button
                             title="Delete Bill (Cascade)"
-                            onClick={() => setConfirmDelete(b.bill_no)}
+                            onClick={() => setConfirmDelete(b.bill_id)}
                             className="p-1.5 rounded-md border border-red-200 text-red-600 hover:bg-red-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />

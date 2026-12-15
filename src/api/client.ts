@@ -6,6 +6,7 @@ import type {
   BatchBillImportSummary,
   BeneficiaryInput,
   BillDetail,
+  BillAuditEvent,
   BillSummary,
   BillTypeConfig,
   CreateBillRequest,
@@ -148,33 +149,41 @@ export const api = {
     return requestJson<BillSummary[]>(`/api/bills${qs}`);
   },
 
-  getBillDetail: (billNo: string) =>
+  getBillDetail: (billId: number) =>
     requestJson<BillDetail>(
-      `/api/bills/detail?bill_no=${encodeURIComponent(billNo)}`
+      `/api/bills/detail?bill_id=${encodeURIComponent(billId)}`
     ),
 
-  deleteBill: (billNo: string) =>
-    requestJson<void>(`/api/bills?bill_no=${encodeURIComponent(billNo)}`, {
+  getBillAuditHistory: (billId: number) =>
+    requestJson<BillAuditEvent[]>(`/api/bills/${billId}/history`),
+
+  undoBillAuditEvent: (billId: number, eventId: number) =>
+    requestJson<BillDetail>(`/api/bills/${billId}/history/${eventId}/undo`, {
+      method: "POST",
+    }),
+
+  deleteBill: (billId: number) =>
+    requestJson<void>(`/api/bills?bill_id=${encodeURIComponent(billId)}`, {
       method: "DELETE",
     }),
 
-  generateSanctionPdf: (billNo: string) =>
+  generateSanctionPdf: (billId: number) =>
     requestJson<SanctionPdfResult>(
-      `/api/bills/sanction-pdf?bill_no=${encodeURIComponent(billNo)}`,
+      `/api/bills/sanction-pdf?bill_id=${encodeURIComponent(billId)}`,
       { method: "POST" }
     ),
 
-  downloadSanctionPdf: (billNo: string) =>
+  downloadSanctionPdf: (billId: number) =>
     downloadFile(
-      `/api/bills/sanction-pdf?bill_no=${encodeURIComponent(billNo)}`,
+      `/api/bills/sanction-pdf?bill_id=${encodeURIComponent(billId)}`,
       `Sanction_Order.pdf`
     ),
 
-  downloadBatchSanctionPdf: async (billNos: string[]) => {
+  downloadBatchSanctionPdf: async (billIds: number[]) => {
     const res = await fetch("/api/bills/sanction-pdf/batch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bill_nos: billNos, inline: false }),
+      body: JSON.stringify({ bill_ids: billIds, inline: false }),
     });
     if (!res.ok) {
       const msg = (await res.text()) || `Download failed (${res.status})`;
@@ -182,7 +191,7 @@ export const api = {
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
-    const filename = `Sanction_Orders_Batch_${billNos.length}_Bills.pdf`;
+    const filename = `Sanction_Orders_Batch_${billIds.length}_Bills.pdf`;
     const link = document.createElement("a");
     link.href = url;
     link.download = filename;
@@ -193,11 +202,11 @@ export const api = {
     return filename;
   },
 
-  fetchBatchSanctionPdfBlob: async (billNos: string[]) => {
+  fetchBatchSanctionPdfBlob: async (billIds: number[]) => {
     const res = await fetch("/api/bills/sanction-pdf/batch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bill_nos: billNos, inline: true }),
+      body: JSON.stringify({ bill_ids: billIds, inline: true }),
     });
     if (!res.ok) {
       const msg = (await res.text()) || `HTTP ${res.status}`;
@@ -273,11 +282,20 @@ export const api = {
   listBillTypes: () => requestJson<BillTypeConfig[]>("/api/bill-types"),
 
   saveBillType: (billType: BillTypeConfig) =>
-    requestJson<BillTypeConfig[]>("/api/bill-types", {
+    requestJson<{ bill_types: BillTypeConfig[]; validation_message: string }>("/api/bill-types", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(billType),
     }),
+
+  previewBillType: async (code: string) => {
+    const res = await fetch(`/api/bill-types/${encodeURIComponent(code)}/preview`);
+    if (!res.ok) {
+      const message = (await res.text()) || `Preview failed (${res.status})`;
+      throw new Error(message);
+    }
+    return res.blob();
+  },
 
   deactivateBillType: (code: string, replacementCode: string) =>
     requestJson<number>(`/api/bill-types/${encodeURIComponent(code)}/deactivate`, {

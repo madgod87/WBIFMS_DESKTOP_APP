@@ -1,3 +1,4 @@
+use crate::db::{current_audit_actor, get_bill_detail, insert_bill_audit_history};
 use crate::models::AccessImportSummary;
 use crate::pdf_parser::sanitize_hoa;
 use chrono::{Datelike, NaiveDate};
@@ -6,7 +7,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::process::Command;
 
 /// Normalizes a column/header name by stripping non-alphanumeric chars and lowercasing.
 fn norm_header(s: &str) -> String {
@@ -97,7 +97,10 @@ impl NormalizedTable {
             let mut map = HashMap::new();
             for (idx, key) in norm_headers.iter().enumerate() {
                 if !key.is_empty() {
-                    let val = row.get(idx).map(|s| s.trim().to_string()).unwrap_or_default();
+                    let val = row
+                        .get(idx)
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
                     map.insert(key.clone(), val);
                 }
             }
@@ -199,7 +202,11 @@ fn fy_from_date(d: NaiveDate) -> String {
     }
 }
 
-pub(crate) fn infer_fy(sanction_date: Option<NaiveDate>, bill_date: Option<NaiveDate>, bill_no: &str) -> String {
+pub(crate) fn infer_fy(
+    sanction_date: Option<NaiveDate>,
+    bill_date: Option<NaiveDate>,
+    bill_no: &str,
+) -> String {
     if let Some(d) = sanction_date.or(bill_date) {
         return fy_from_date(d);
     }
@@ -244,7 +251,7 @@ fn import_normalized_tables(
     let mut bills_updated = 0usize;
     let mut beneficiaries_inserted = 0usize;
 
-    let mut ben_by_bill: BTreeMap<String, Vec<ParsedBen>> = BTreeMap::new();
+    let mut ben_by_bill: BTreeMap<(String, String), Vec<ParsedBen>> = BTreeMap::new();
     for (idx, row) in ben_tbl.rows.iter().enumerate() {
         let bill_no = NormalizedTable::get(row, &["billno", "billnumber"]).to_string();
         let name = NormalizedTable::get(
@@ -264,13 +271,18 @@ fn import_normalized_tables(
         let challan_no = NormalizedTable::get(row, &["challanno", "challan"]).to_string();
         let (challan_date, _) = parse_access_date(NormalizedTable::get(row, &["challandate"]));
 
-        ben_by_bill.entry(bill_no).or_default().push(ParsedBen {
-            name,
-            amount,
-            grn,
-            challan_no,
-            challan_date,
-        });
+        let fy = NormalizedTable::get(row, &["financialyear", "fy"]).to_string();
+        let fy_key = if fy.len() >= 7 { fy } else { String::new() };
+        ben_by_bill
+            .entry((bill_no, fy_key))
+            .or_default()
+            .push(ParsedBen {
+                name,
+                amount,
+                grn,
+                challan_no,
+                challan_date,
+            });
     }
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -295,7 +307,14 @@ fn import_normalized_tables(
         }
     }
 
-    let mut imported_bill_nos = HashSet::new();
+    let mut imported_bill_keys = HashSet::new();
+    let mut bill_no_counts = HashMap::<String, usize>::new();
+    for row in &bills_tbl.rows {
+        let bill_no = NormalizedTable::get(row, &["billno", "billnumber"]);
+        if !bill_no.is_empty() {
+            *bill_no_counts.entry(bill_no.to_string()).or_default() += 1;
+        }
+    }
 
     for (idx, row) in bills_tbl.rows.iter().enumerate() {
         let bill_no = NormalizedTable::get(row, &["billno", "billnumber"]).to_string();
@@ -309,8 +328,6 @@ fn import_normalized_tables(
             ));
             continue;
         }
-
-        imported_bill_nos.insert(bill_no.clone());
 
         hoas_added += tx
             .execute(
@@ -335,11 +352,8 @@ fn import_normalized_tables(
             sanction_date_fmt
         };
 
-        let sanction_order_no = NormalizedTable::get(
-            row,
-            &["sanctionorderno", "memono", "sanctionno"],
-        )
-        .to_string();
+        let sanction_order_no =
+            NormalizedTable::get(row, &["sanctionorderno", "memono", "sanctionno"]).to_string();
         let raw_bill_type = NormalizedTable::get(row, &["billtype"]);
         let raw_purpose = NormalizedTable::get(row, &["purposetext", "purpose"]);
 
@@ -350,7 +364,22 @@ fn import_normalized_tables(
             infer_fy(sanction_date_parsed, bill_date_parsed, &bill_no)
         };
 
-        let bens = ben_by_bill.get(&bill_no);
+        imported_bill_keys.insert((bill_no.clone(), fy.clone()));
+        let bens = ben_by_bill.get(&(bill_no.clone(), fy.clone())).or_else(|| {
+            if bill_no_counts.get(&bill_no).copied().unwrap_or_default() == 1 {
+                ben_by_bill.get(&(bill_no.clone(), String::new()))
+            } else {
+                None
+            }
+        });
+        if bill_no_counts.get(&bill_no).copied().unwrap_or_default() > 1
+            && ben_by_bill.contains_key(&(bill_no.clone(), String::new()))
+        {
+            warnings.push(format!(
+                "Beneficiaries for BillNo '{}' were not assigned because the bill number occurs in multiple financial years and beneficiary rows have no financial year.",
+                bill_no
+            ));
+        }
         let has_emd_details = bens
             .map(|list| {
                 list.iter()
@@ -378,27 +407,29 @@ fn import_normalized_tables(
             "STANDARD"
         };
 
-        let exists: Option<String> = tx
+        let exists: Option<i64> = tx
             .query_row(
-                "SELECT bill_no FROM bills WHERE bill_no = ?1",
-                params![bill_no],
+                "SELECT bill_id FROM bills WHERE bill_no = ?1 AND financial_year = ?2",
+                params![bill_no, fy],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        let before_detail = exists
+            .map(|bill_id| get_bill_detail(&tx, bill_id))
+            .transpose()?;
 
         tx.execute(
             "INSERT INTO bills (
                 bill_no, bill_date, bill_type, sanction_order_no, sanction_date,
                 hoa_accounting, financial_year, purpose_text
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(bill_no) DO UPDATE SET
+             ON CONFLICT(bill_no, financial_year) DO UPDATE SET
                 bill_date = excluded.bill_date,
                 bill_type = excluded.bill_type,
                 sanction_order_no = excluded.sanction_order_no,
                 sanction_date = excluded.sanction_date,
                 hoa_accounting = excluded.hoa_accounting,
-                financial_year = excluded.financial_year,
                 purpose_text = excluded.purpose_text",
             params![
                 bill_no,
@@ -412,6 +443,13 @@ fn import_normalized_tables(
             ],
         )
         .map_err(|e| format!("Failed saving bill '{}': {}", bill_no, e))?;
+        let bill_id: i64 = tx
+            .query_row(
+                "SELECT bill_id FROM bills WHERE bill_no = ?1 AND financial_year = ?2",
+                params![bill_no, fy],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Failed retrieving imported bill '{}': {}", bill_no, e))?;
 
         if exists.is_some() {
             bills_updated += 1;
@@ -421,16 +459,17 @@ fn import_normalized_tables(
 
         if let Some(ben_list) = bens {
             tx.execute(
-                "DELETE FROM beneficiaries WHERE bill_no = ?1",
-                params![bill_no],
+                "DELETE FROM beneficiaries WHERE bill_id = ?1",
+                params![bill_id],
             )
             .map_err(|e| e.to_string())?;
             for b in ben_list {
                 tx.execute(
                     "INSERT INTO beneficiaries (
-                        bill_no, beneficiary_name, amount, grn_number, challan_no, challan_date
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        bill_id, bill_no, beneficiary_name, amount, grn_number, challan_no, challan_date
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
+                        bill_id,
                         bill_no,
                         b.name,
                         b.amount,
@@ -443,13 +482,31 @@ fn import_normalized_tables(
                 beneficiaries_inserted += 1;
             }
         }
+
+        let after_detail = get_bill_detail(&tx, bill_id)?;
+        let action = match before_detail.as_ref() {
+            None => "bill_created",
+            Some(before) if before.bill_type != after_detail.bill_type => "bill_type_reassigned",
+            Some(_) => "bill_import_updated",
+        };
+        insert_bill_audit_history(
+            &tx,
+            action,
+            current_audit_actor(),
+            before_detail.as_ref(),
+            Some(&after_detail),
+        )?;
     }
 
-    for orphan_bill in ben_by_bill.keys() {
-        if !imported_bill_nos.contains(orphan_bill) {
+    for (orphan_bill, orphan_fy) in ben_by_bill.keys() {
+        if !imported_bill_keys.contains(&(orphan_bill.clone(), orphan_fy.clone()))
+            && !imported_bill_keys
+                .iter()
+                .any(|(bill_no, _)| bill_no == orphan_bill)
+        {
             warnings.push(format!(
-                "Beneficiaries for BillNo '{}' were skipped because that BillNo was not found in tblBills.",
-                orphan_bill
+                "Beneficiaries for BillNo '{}' were skipped because that bill number was not found in tblBills.",
+                orphan_bill,
             ));
         }
     }
@@ -675,7 +732,8 @@ mod tests {
 158-PBA/KGR-I/26-27,8/11/2026 0:00:00,OTHER BILL,4693,11-08-2026,40-2216-03-002-001-35-00-V\n\
 114/26-27,05/08/2026,EMD BILL,4558,05/08/2026,00-8443-00-103-00-001-0-23-00\n\
 01000252438/26-27,2026-08-04 00:00:00,SD BILL,4546,2026-08-04 00:00:00,38-4225-04-277-021-53-00-V\n";
-        let ben_csv = b"BeneficiaryID,BillNo,BeneficiaryName,Amount,GRN_Number,ChallanNo,ChallanDate\n\
+        let ben_csv =
+            b"BeneficiaryID,BillNo,BeneficiaryName,Amount,GRN_Number,ChallanNo,ChallanDate\n\
 1,158-PBA/KGR-I/26-27,PBA BENEFICIARY ID- WB120380903 NAME- SURENDRA NATHMANDAL,\"60,000.00\",,,\n\
 2,114/26-27,AMIT NATH,3885.00,192026270160423054,8443114167,29-07-2026\n\
 3,01000252438/26-27,SD AND CESS TRANSFER TO HOLDING A/C,10826.00,,,\n";
@@ -687,15 +745,28 @@ mod tests {
 
         let bills = list_bills(&conn, Some("2026-2027")).unwrap();
         assert_eq!(bills.len(), 3);
-        assert!(bills.iter().any(|b| b.bill_no == "114/26-27" && b.bill_type == "EMD"));
-        assert!(bills.iter().any(|b| b.bill_no == "158-PBA/KGR-I/26-27" && b.bill_type == "BENEFICIARY"));
-        assert!(bills.iter().any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "WBJIT"));
+        assert!(bills
+            .iter()
+            .any(|b| b.bill_no == "114/26-27" && b.bill_type == "EMD"));
+        assert!(bills
+            .iter()
+            .any(|b| b.bill_no == "158-PBA/KGR-I/26-27" && b.bill_type == "BENEFICIARY"));
+        assert!(bills
+            .iter()
+            .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "WBJIT"));
 
         let summary2 = import_access_csvs(&mut conn, Some(hoa_csv), bills_csv, ben_csv).unwrap();
         assert_eq!(summary2.bills_updated, 3);
         assert_eq!(summary2.bills_inserted, 0);
         let bills2 = list_bills(&conn, Some("2026-2027")).unwrap();
-        assert_eq!(bills2.iter().find(|b| b.bill_no == "114/26-27").unwrap().beneficiary_count, 1);
+        assert_eq!(
+            bills2
+                .iter()
+                .find(|b| b.bill_no == "114/26-27")
+                .unwrap()
+                .beneficiary_count,
+            1
+        );
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -735,7 +806,8 @@ mod tests {
         let hoa_tbl = NormalizedTable::from_json_value(payload.get("tblHOA"));
         let bills_tbl = NormalizedTable::from_json_value(payload.get("tblBills"));
         let ben_tbl = NormalizedTable::from_json_value(payload.get("tblBeneficiaries"));
-        let summary = import_normalized_tables(&mut conn, Some(hoa_tbl), bills_tbl, ben_tbl).unwrap();
+        let summary =
+            import_normalized_tables(&mut conn, Some(hoa_tbl), bills_tbl, ben_tbl).unwrap();
         assert_eq!(summary.bills_inserted, 1);
         assert_eq!(summary.beneficiaries_inserted, 1);
 

@@ -12,7 +12,7 @@ interface SanctionPrintModalProps {
   bills: BillDetail[];
   settings: AppSettings;
   onClose: () => void;
-  onCompileTypst: (billNo: string) => void;
+  onCompileTypst: (billId: number) => void;
 }
 
 interface PageChunk {
@@ -101,7 +101,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
 
   const isBatch = bills.length > 1;
   const firstBill = bills[0];
-  const billNos = useMemo(() => bills.map((b) => b.bill_no), [bills]);
+  const billIds = useMemo(() => bills.map((b) => b.bill_id), [bills]);
   const hasCustomTypstTemplate = bills.some((bill) =>
     billTypes.find((type) => type.code === bill.bill_type)?.template_source.trim()
   );
@@ -118,7 +118,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
 
     if (bills.length === 1) {
       api
-        .generateSanctionPdf(firstBill.bill_no)
+        .generateSanctionPdf(firstBill.bill_id)
         .then((res) => {
           if (cancelled) return;
           if (res.typst_used) {
@@ -133,7 +133,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         });
     } else if (bills.length > 1) {
       api
-        .fetchBatchSanctionPdfBlob(billNos)
+        .fetchBatchSanctionPdfBlob(billIds)
         .then((blob) => {
           if (cancelled) return;
           createdUrl = URL.createObjectURL(blob);
@@ -151,7 +151,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [billNos, bills.length, firstBill?.bill_no]);
+  }, [billIds, bills.length, firstBill?.bill_id]);
 
   const billRenderModels = useMemo(
     () =>
@@ -203,8 +203,8 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
 
   const inlinePdfUrl = isBatch
     ? batchPdfUrl || ""
-    : `/api/bills/sanction-pdf?bill_no=${encodeURIComponent(
-        firstBill.bill_no
+    : `/api/bills/sanction-pdf?bill_id=${encodeURIComponent(
+        firstBill.bill_id
       )}&inline=1&t=${pdfStamp}`;
 
   return (
@@ -255,7 +255,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                   link.click();
                   link.remove();
                 } else if (!isBatch) {
-                  onCompileTypst(firstBill.bill_no);
+                  onCompileTypst(firstBill.bill_id);
                 }
               }}
               disabled={viewMode === "loading" || (isBatch && viewMode === "pdf" && !batchPdfUrl)}

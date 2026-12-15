@@ -342,9 +342,9 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
 
       if (generatePdfAfter) {
         try {
-          const pdfRes = await api.generateSanctionPdf(created.bill_no);
+          const pdfRes = await api.generateSanctionPdf(created.bill_id);
           if (pdfRes.typst_used) {
-            const filename = await api.downloadSanctionPdf(created.bill_no);
+            const filename = await api.downloadSanctionPdf(created.bill_id);
             onNotify(`Bill '${created.bill_no}' saved & downloaded ${filename}`, "success");
           } else {
             onNotify(pdfRes.message, "info");
@@ -388,9 +388,9 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const handleDownloadLastCreatedBill = async () => {
     if (!lastCreatedBill) return;
     try {
-      const pdfResult = await api.generateSanctionPdf(lastCreatedBill.bill_no);
+      const pdfResult = await api.generateSanctionPdf(lastCreatedBill.bill_id);
       if (pdfResult.typst_used) {
-        const filename = await api.downloadSanctionPdf(lastCreatedBill.bill_no);
+        const filename = await api.downloadSanctionPdf(lastCreatedBill.bill_id);
         onNotify(`Downloaded ${filename}`, "success");
       } else {
         onNotify(pdfResult.message, "info");

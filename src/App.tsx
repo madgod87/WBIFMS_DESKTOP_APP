@@ -96,12 +96,12 @@ export default function App() {
       .catch(() => {});
   };
 
-  const handleCompileTypstFromModal = async (billNo: string) => {
+  const handleCompileTypstFromModal = async (billId: number) => {
     try {
-      const res = await api.generateSanctionPdf(billNo);
+      const res = await api.generateSanctionPdf(billId);
       notify(res.message, res.typst_used ? "success" : "info");
       if (res.typst_used) {
-        await api.downloadSanctionPdf(billNo);
+        await api.downloadSanctionPdf(billId);
       }
     } catch (err) {
       notify(String(err), "error");

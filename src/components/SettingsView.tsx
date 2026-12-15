@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw } from "lucide-react";
+import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw, Eye } from "lucide-react";
 import { api } from "../api/client";
 import type {
   AccessImportSummary,
@@ -38,6 +38,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     template_source: "",
   });
   const [replacementBillType, setReplacementBillType] = useState("");
+  const [previewingBillType, setPreviewingBillType] = useState<string | null>(null);
 
   // MS Access Importer state
   const [accdbFile, setAccdbFile] = useState<File | null>(null);
@@ -98,15 +99,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleBillTypeSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const saved = await api.saveBillType({
+      const result = await api.saveBillType({
         ...billTypeForm,
         code: editingBillTypeCode ?? billTypeForm.code.toUpperCase().replace(/\s+/g, "_"),
       });
-      setBillTypes(saved);
+      setBillTypes(result.bill_types);
       setEditingBillTypeCode(billTypeForm.code.toUpperCase());
-      onNotify("Bill type and assigned Typst template saved.", "success");
+      onNotify(
+        `Bill type saved. ${result.validation_message}`,
+        result.validation_message.startsWith("Custom template compiled") ? "success" : "info"
+      );
     } catch (err) {
       onNotify(`Bill type save failed: ${String(err)}`, "error");
+    }
+  };
+
+  const handleBillTypePreview = async (type: BillTypeConfig) => {
+    const previewWindow = window.open("about:blank", "_blank");
+    if (!previewWindow) {
+      onNotify("Allow pop-ups to open the bill type PDF preview.", "error");
+      return;
+    }
+    setPreviewingBillType(type.code);
+    try {
+      const blob = await api.previewBillType(type.code);
+      const previewUrl = URL.createObjectURL(blob);
+      previewWindow.location.href = previewUrl;
+      window.setTimeout(() => URL.revokeObjectURL(previewUrl), 60_000);
+    } catch (error) {
+      previewWindow.close();
+      onNotify(`Template preview failed: ${String(error)}`, "error");
+    } finally {
+      setPreviewingBillType(null);
     }
   };
 
@@ -446,7 +470,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Custom .typ templates require Typst; the browser Print / Save PDF fallback uses the built-in HTML layout.
+              Install Typst with <code>winget install --id Typst.Typst</code> on Windows, then enter the executable path or restart the app so it can find Typst in PATH. See{" "}
+              <a className="underline text-teal-700" href="https://github.com/typst/typst#installation" target="_blank" rel="noreferrer">official installation instructions</a>.
+              Custom .typ templates are compiled by Typst; browser Print / Save PDF uses the built-in HTML layout instead.
             </p>
           </div>
         </div>
@@ -500,6 +526,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50"
                 >
                   Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={previewingBillType !== null}
+                  onClick={() => void handleBillTypePreview(type)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-teal-300 text-teal-800 rounded-lg hover:bg-teal-50 disabled:opacity-50"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  {previewingBillType === type.code ? "Compiling..." : "Preview PDF"}
                 </button>
                 {type.active && (
                   <>

@@ -161,7 +161,7 @@ pub struct CreateBillRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateBillRequest {
-    pub original_bill_no: String,
+    pub original_bill_id: i64,
     pub bill: CreateBillRequest,
 }
 
@@ -181,6 +181,7 @@ pub struct DeactivateBillTypeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillSummary {
+    pub bill_id: i64,
     pub bill_no: String,
     pub bill_date: String,
     pub bill_type: String,
@@ -204,6 +205,7 @@ pub struct BillSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillDetail {
+    pub bill_id: i64,
     pub bill_no: String,
     pub bill_date: String,
     pub bill_type: String,
@@ -224,6 +226,20 @@ pub struct BillDetail {
     pub beneficiaries: Vec<BeneficiaryRow>,
     pub allotment_charges: Vec<BillAllotmentChargeRow>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillAuditEvent {
+    pub id: i64,
+    pub bill_id: i64,
+    pub bill_no: String,
+    pub financial_year: String,
+    pub action: String,
+    pub actor: String,
+    pub before: Option<BillDetail>,
+    pub after: Option<BillDetail>,
+    pub created_at: String,
+    pub undone_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

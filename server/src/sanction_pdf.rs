@@ -251,6 +251,106 @@ pub fn generate_sanction_order_pdf_bytes_with_templates(
     result
 }
 
+pub fn validate_bill_type_template(
+    bill_type: &str,
+    entry_mode: &str,
+    source: &str,
+    settings: &AppSettings,
+    db_path: &Path,
+) -> Result<(), String> {
+    if source.trim().is_empty() {
+        return Ok(());
+    }
+    let templates = HashMap::from([(bill_type.to_string(), source.to_string())]);
+    let (_, result) = generate_sanction_order_pdf_bytes_with_templates(
+        &template_preview_bill(bill_type, entry_mode),
+        settings,
+        db_path,
+        &templates,
+    )?;
+    if !result.typst_used {
+        return Err(result.message);
+    }
+    Ok(())
+}
+
+pub fn generate_bill_type_template_preview(
+    bill_type: &str,
+    entry_mode: &str,
+    source: &str,
+    settings: &AppSettings,
+    db_path: &Path,
+) -> Result<Vec<u8>, String> {
+    let preview_source = if !source.trim().is_empty() {
+        source
+    } else {
+        match entry_mode {
+            "EMD" => EMD_TEMPLATE,
+            "BENEFICIARY" => BENEFICIARY_TEMPLATE,
+            _ => STANDARD_TEMPLATE,
+        }
+    };
+    let templates = if preview_source.trim().is_empty() {
+        HashMap::new()
+    } else {
+        HashMap::from([(bill_type.to_string(), preview_source.to_string())])
+    };
+    let (bytes, result) = generate_sanction_order_pdf_bytes_with_templates(
+        &template_preview_bill(bill_type, entry_mode),
+        settings,
+        db_path,
+        &templates,
+    )?;
+    if !result.typst_used {
+        return Err(result.message);
+    }
+    bytes.ok_or_else(|| "Typst completed without returning a preview PDF.".into())
+}
+
+fn template_preview_bill(bill_type: &str, entry_mode: &str) -> BillDetail {
+    let total_amount = 12500.0;
+    let is_emd = entry_mode == "EMD";
+    BillDetail {
+        bill_id: 0,
+        bill_no: "TEMPLATE-PREVIEW/2026-27/001".into(),
+        bill_date: "15/06/2026".into(),
+        bill_type: bill_type.to_string(),
+        sanction_order_no: "PREVIEW-SANCTION-001".into(),
+        sanction_date: "14/06/2026".into(),
+        hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
+        hoa_description: "Template preview head of account".into(),
+        financial_year: "2026-2027".into(),
+        purpose_text: "Sample purpose for bill type template preview".into(),
+        total_amount,
+        it_deduction: 500.0,
+        cess_deduction: 0.0,
+        cgst_deduction: 0.0,
+        sgst_deduction: 0.0,
+        sd_deduction: 0.0,
+        net_amount: 12000.0,
+        total_amount_words: rupees_to_words(total_amount),
+        beneficiaries: vec![crate::models::BeneficiaryRow {
+            id: 1,
+            bill_no: "TEMPLATE-PREVIEW/2026-27/001".into(),
+            beneficiary_name: "Sample Beneficiary / Work Description".into(),
+            amount: total_amount,
+            grn_number: if is_emd { "PREVIEW-GRN-001" } else { "" }.into(),
+            challan_no: if is_emd { "PREVIEW-CH-001" } else { "" }.into(),
+            challan_date: if is_emd { "12/06/2026" } else { "" }.into(),
+        }],
+        allotment_charges: vec![crate::models::BillAllotmentChargeRow {
+            id: 1,
+            bill_no: "TEMPLATE-PREVIEW/2026-27/001".into(),
+            allotment_key: "PREVIEW-ALLOTMENT".into(),
+            wbifms_allotment_id: "PREVIEW-ALLOTMENT-001".into(),
+            memo_no: "PREVIEW-MEMO-001".into(),
+            allotment_date: "10/06/2026".into(),
+            amount_charged: total_amount,
+        }],
+        created_at: String::new(),
+    }
+}
+
 /// Compiles multiple Sanction Orders (even of mixed bill types) into a single paginated A4 PDF.
 pub fn generate_batch_sanction_pdf_bytes(
     bills: &[BillDetail],
@@ -634,6 +734,7 @@ mod tests {
         ] {
             let it_deduction = if btype == "BENEFICIARY" { 100.0 } else { 0.0 };
             let bill = BillDetail {
+                bill_id: batch_bills.len() as i64 + 1,
                 bill_no: bill_no.into(),
                 bill_date: "11/08/2026".into(),
                 bill_type: btype.into(),

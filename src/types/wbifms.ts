@@ -151,11 +151,12 @@ export interface CreateBillRequest {
 }
 
 export interface UpdateBillRequest {
-  original_bill_no: string;
+  original_bill_id: number;
   bill: CreateBillRequest;
 }
 
 export interface BillSummary {
+  bill_id: number;
   bill_no: string;
   bill_date: string;
   bill_type: BillType;
@@ -178,6 +179,7 @@ export interface BillSummary {
 }
 
 export interface BillDetail {
+  bill_id: number;
   bill_no: string;
   bill_date: string;
   bill_type: BillType;
@@ -198,6 +200,19 @@ export interface BillDetail {
   beneficiaries: BeneficiaryRow[];
   allotment_charges: BillAllotmentChargeRow[];
   created_at: string;
+}
+
+export interface BillAuditEvent {
+  id: number;
+  bill_id: number;
+  bill_no: string;
+  financial_year: string;
+  action: string;
+  actor: string;
+  before: BillDetail | null;
+  after: BillDetail | null;
+  created_at: string;
+  undone_at: string | null;
 }
 
 export interface AppSettings {
