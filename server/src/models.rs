@@ -335,6 +335,26 @@ pub struct PbaBeneficiaryReportRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillDeductionsReportRow {
+    pub bill_id: i64,
+    pub bill_no: String,
+    pub bill_date: String,
+    pub bill_type: String,
+    pub sanction_order_no: String,
+    pub sanction_date: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub purpose_text: String,
+    pub gross_amount: f64,
+    pub it_deduction: f64,
+    pub cess_deduction: f64,
+    pub cgst_deduction: f64,
+    pub sgst_deduction: f64,
+    pub sd_deduction: f64,
+    pub net_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WbjitMgnregaGpRow {
     pub hoa_accounting: String,
     pub hoa_description: String,

@@ -1,6 +1,6 @@
 use crate::models::{
-    AllotmentRecord, BillSummary, EmdBeneficiaryReportRow, HoaClosingBalance,
-    PbaBeneficiaryReportRow, WbjitMgnregaReport,
+    AllotmentRecord, BillDeductionsReportRow, BillSummary, EmdBeneficiaryReportRow,
+    HoaClosingBalance, PbaBeneficiaryReportRow, WbjitMgnregaReport,
 };
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Formula, Workbook};
 
@@ -431,6 +431,136 @@ pub fn export_pba_beneficiaries_bytes(
     workbook
         .save_to_buffer()
         .map_err(|e| format!("Failed generating PBA report workbook: {}", e))
+}
+
+pub fn export_bill_deductions_bytes(
+    office_name: &str,
+    financial_year: &str,
+    rows: &[BillDeductionsReportRow],
+) -> Result<Vec<u8>, String> {
+    let mut workbook = Workbook::new();
+    let (title_fmt, subtitle_fmt, header_fmt, cell_text, cell_num, total_label, total_num) =
+        make_styles();
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name("Bill Deductions")
+        .map_err(|e| e.to_string())?;
+    sheet.set_freeze_panes(4, 0).map_err(|e| e.to_string())?;
+    sheet
+        .write_string_with_format(
+            0,
+            0,
+            format!("{} — BILL-WISE DEDUCTIONS REPORT", office_name),
+            &title_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+    sheet
+        .write_string_with_format(
+            1,
+            0,
+            format!(
+                "Financial Year: {} | Bills: {} | Generated: {}",
+                financial_year,
+                rows.len(),
+                chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+            ),
+            &subtitle_fmt,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let headers = [
+        "Sl.",
+        "Bill No",
+        "Bill Date",
+        "Bill Type",
+        "Sanction No",
+        "Sanction Date",
+        "Head of Account",
+        "FY",
+        "Gross Amount (₹)",
+        "IT (₹)",
+        "CESS (₹)",
+        "CGST (₹)",
+        "SGST (₹)",
+        "SD (₹)",
+        "Net Amount (₹)",
+        "Purpose",
+    ];
+    for (col, header) in headers.iter().enumerate() {
+        sheet
+            .write_string_with_format(3, col as u16, *header, &header_fmt)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut row: u32 = 4;
+    for (index, item) in rows.iter().enumerate() {
+        let text_values = [
+            item.bill_no.as_str(),
+            item.bill_date.as_str(),
+            item.bill_type.as_str(),
+            item.sanction_order_no.as_str(),
+            item.sanction_date.as_str(),
+            item.hoa_accounting.as_str(),
+            item.financial_year.as_str(),
+        ];
+        sheet
+            .write_number_with_format(row, 0, (index + 1) as f64, &cell_text)
+            .map_err(|e| e.to_string())?;
+        for (offset, value) in text_values.iter().enumerate() {
+            sheet
+                .write_string_with_format(row, (offset + 1) as u16, *value, &cell_text)
+                .map_err(|e| e.to_string())?;
+        }
+        let amounts = [
+            item.gross_amount,
+            item.it_deduction,
+            item.cess_deduction,
+            item.cgst_deduction,
+            item.sgst_deduction,
+            item.sd_deduction,
+            item.net_amount,
+        ];
+        for (offset, amount) in amounts.iter().enumerate() {
+            sheet
+                .write_number_with_format(row, (offset + 8) as u16, *amount, &cell_num)
+                .map_err(|e| e.to_string())?;
+        }
+        sheet
+            .write_string_with_format(row, 15, &item.purpose_text, &cell_text)
+            .map_err(|e| e.to_string())?;
+        row += 1;
+    }
+
+    if !rows.is_empty() {
+        sheet
+            .write_string_with_format(row, 7, "TOTAL", &total_label)
+            .map_err(|e| e.to_string())?;
+        for col in 8..=14 {
+            let excel_col = (b'A' + col as u8) as char;
+            sheet
+                .write_formula_with_format(
+                    row,
+                    col,
+                    Formula::new(format!("=SUM({}5:{}{})", excel_col, excel_col, row)),
+                    &total_num,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    let widths = [
+        6.0, 18.0, 13.0, 18.0, 18.0, 13.0, 30.0, 12.0, 18.0, 14.0, 14.0, 14.0, 14.0, 14.0,
+        18.0, 36.0,
+    ];
+    for (col, width) in widths.iter().enumerate() {
+        sheet
+            .set_column_width(col as u16, *width)
+            .map_err(|e| e.to_string())?;
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating bill deductions workbook: {}", e))
 }
 
 pub fn export_wbjit_mgnrega_bytes(

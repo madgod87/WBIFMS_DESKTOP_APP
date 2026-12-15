@@ -294,6 +294,25 @@ export interface PbaBeneficiaryReportRow {
   amount: number;
 }
 
+export interface BillDeductionsReportRow {
+  bill_id: number;
+  bill_no: string;
+  bill_date: string;
+  bill_type: string;
+  sanction_order_no: string;
+  sanction_date: string;
+  hoa_accounting: string;
+  financial_year: string;
+  purpose_text: string;
+  gross_amount: number;
+  it_deduction: number;
+  cess_deduction: number;
+  cgst_deduction: number;
+  sgst_deduction: number;
+  sd_deduction: number;
+  net_amount: number;
+}
+
 export interface WbjitMgnregaGpRow {
   hoa_accounting: string;
   hoa_description: string;

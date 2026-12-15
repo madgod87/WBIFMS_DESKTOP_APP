@@ -5,16 +5,16 @@ use crate::bill_excel::{
 };
 use crate::db;
 use crate::excel_export::{
-    export_bill_register_bytes, export_closing_balance_bytes, export_emd_beneficiaries_bytes,
-    export_pba_beneficiaries_bytes, export_wbjit_mgnrega_bytes,
+    export_bill_deductions_bytes, export_bill_register_bytes, export_closing_balance_bytes,
+    export_emd_beneficiaries_bytes, export_pba_beneficiaries_bytes, export_wbjit_mgnrega_bytes,
 };
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
-    BatchBillImportSummary, BeneficiaryInput, BillAuditEvent, BillDetail, BillSummary,
-    BillTypeConfig, CreateBillRequest, DashboardStats, DatabaseRestoreSummary, DatabaseStatus,
-    DeactivateBillTypeRequest, EmdBeneficiaryReportRow, HoaMaster, ManualAllotmentInput,
-    ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview, SanctionPdfResult,
-    UpdateBillRequest, WbjitMgnregaReport,
+    BatchBillImportSummary, BeneficiaryInput, BillAuditEvent, BillDeductionsReportRow, BillDetail,
+    BillSummary, BillTypeConfig, CreateBillRequest, DashboardStats, DatabaseRestoreSummary,
+    DatabaseStatus, DeactivateBillTypeRequest, EmdBeneficiaryReportRow, HoaMaster,
+    ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview,
+    SanctionPdfResult, UpdateBillRequest, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
@@ -112,6 +112,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/reports/pba-beneficiaries",
             get(get_pba_beneficiaries_report),
         )
+        .route(
+            "/api/reports/bill-deductions",
+            get(get_bill_deductions_report),
+        )
         .route("/api/reports/wbjit-mgnrega", get(get_wbjit_mgnrega_report))
         .route(
             "/api/export/emd-beneficiaries",
@@ -120,6 +124,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/export/pba-beneficiaries",
             get(export_pba_beneficiaries_excel),
+        )
+        .route(
+            "/api/export/bill-deductions",
+            get(export_bill_deductions_excel),
         )
         .route("/api/export/wbjit-mgnrega", get(export_wbjit_mgnrega_excel))
         .route("/api/settings", get(get_settings).put(save_settings))
@@ -721,6 +729,17 @@ async fn get_pba_beneficiaries_report(
         .map_err(db_err)
 }
 
+async fn get_bill_deductions_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<BillDeductionsReportRow>> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::report_bill_deductions(&conn, &fy)
+        .map(Json)
+        .map_err(db_err)
+}
+
 async fn get_wbjit_mgnrega_report(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FyQuery>,
@@ -769,6 +788,26 @@ async fn export_pba_beneficiaries_excel(
         bytes,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         &format!("PBA_Beneficiaries_Report_{}.xlsx", safe_fy),
+    )
+}
+
+async fn export_bill_deductions_excel(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    let (office_name, rows) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        let rows = db::report_bill_deductions(&conn, &fy).map_err(db_err)?;
+        (settings.office_name, rows)
+    };
+    let bytes = export_bill_deductions_bytes(&office_name, &fy, &rows).map_err(internal_err)?;
+    let safe_fy = sanitize_windows_name(&fy);
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("Bill_Deductions_Report_{}.xlsx", safe_fy),
     )
 }
 

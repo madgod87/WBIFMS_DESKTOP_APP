@@ -2,18 +2,19 @@ import React, { useEffect, useMemo, useState } from "react";
 import { FileSpreadsheet, Search, Users, Landmark, ShieldCheck } from "lucide-react";
 import { api } from "../api/client";
 import type {
+  BillDeductionsReportRow,
   EmdBeneficiaryReportRow,
   PbaBeneficiaryReportRow,
   WbjitMgnregaReport,
 } from "../types/wbifms";
-import { formatINR } from "../utils/format";
+import { formatDateDDMMYYYY, formatINR } from "../utils/format";
 
 interface ReportsViewProps {
   financialYear: string;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
-type ReportTab = "emd" | "pba" | "mgnrega";
+type ReportTab = "emd" | "pba" | "deductions" | "mgnrega";
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   financialYear,
@@ -25,6 +26,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   const [emdRows, setEmdRows] = useState<EmdBeneficiaryReportRow[]>([]);
   const [pbaRows, setPbaRows] = useState<PbaBeneficiaryReportRow[]>([]);
+  const [deductionRows, setDeductionRows] = useState<BillDeductionsReportRow[]>([]);
   const [mgnReport, setMgnReport] = useState<WbjitMgnregaReport | null>(null);
   const [mgnSubView, setMgnSubView] = useState<"gp" | "head" | "bills">("gp");
   const [mgnHoaFilter, setMgnHoaFilter] = useState<string>("ALL");
@@ -35,12 +37,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     Promise.all([
       api.getEmdBeneficiariesReport(financialYear),
       api.getPbaBeneficiariesReport(financialYear),
+      api.getBillDeductionsReport(financialYear),
       api.getWbjitMgnregaReport(financialYear),
     ])
-      .then(([emd, pba, mgn]) => {
+      .then(([emd, pba, deductions, mgn]) => {
         if (cancelled) return;
         setEmdRows(emd);
         setPbaRows(pba);
+        setDeductionRows(deductions);
         setMgnReport(mgn);
       })
       .catch((err) => {
@@ -90,6 +94,37 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     [filteredPba]
   );
 
+  const filteredDeductions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return deductionRows;
+    return deductionRows.filter((r) =>
+      [
+        r.bill_no,
+        r.bill_type,
+        r.sanction_order_no,
+        r.hoa_accounting,
+        r.purpose_text,
+      ].some((value) => value.toLowerCase().includes(q))
+    );
+  }, [deductionRows, search]);
+
+  const deductionTotals = useMemo(
+    () =>
+      filteredDeductions.reduce(
+        (totals, row) => ({
+          gross: totals.gross + row.gross_amount,
+          it: totals.it + row.it_deduction,
+          cess: totals.cess + row.cess_deduction,
+          cgst: totals.cgst + row.cgst_deduction,
+          sgst: totals.sgst + row.sgst_deduction,
+          sd: totals.sd + row.sd_deduction,
+          net: totals.net + row.net_amount,
+        }),
+        { gross: 0, it: 0, cess: 0, cgst: 0, sgst: 0, sd: 0, net: 0 }
+      ),
+    [filteredDeductions]
+  );
+
   const filteredMgnGp = useMemo(() => {
     if (!mgnReport) return [];
     const q = search.trim().toLowerCase();
@@ -126,6 +161,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         saved = await api.downloadEmdBeneficiariesExcel(financialYear);
       } else if (tab === "pba") {
         saved = await api.downloadPbaBeneficiariesExcel(financialYear);
+      } else if (tab === "deductions") {
+        saved = await api.downloadBillDeductionsExcel(financialYear);
       } else {
         saved = await api.downloadWbjitMgnregaExcel(financialYear);
       }
@@ -141,7 +178,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div>
           <h2 className="text-xl font-bold text-navy-900">Reports Center</h2>
           <p className="text-sm text-slate-500">
-            Detailed registers for Released EMD Challans, PBA Beneficiaries, and WBJIT MGNREGS / MGNREGA Head &amp; GP Wise balances.
+            Bill-wise deduction totals across all bill types, plus detailed EMD, PBA, and WBJIT MGNREGA registers.
           </p>
         </div>
 
@@ -182,6 +219,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </button>
         <button
           type="button"
+          onClick={() => setTab("deductions")}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "deductions"
+              ? "bg-emerald-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          3. Bill-wise Deductions ({deductionRows.length})
+        </button>
+        <button
+          type="button"
           onClick={() => setTab("mgnrega")}
           className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
             tab === "mgnrega"
@@ -190,7 +238,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           }`}
         >
           <Landmark className="w-3.5 h-3.5" />
-          3. WBJIT MGNREGA (Head &amp; GP Wise)
+          4. WBJIT MGNREGA (Head &amp; GP Wise)
         </button>
       </div>
 
@@ -211,6 +259,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <span>{filteredPba.length} Beneficiary Row(s)</span>
                 <span className="text-indigo-800 bg-indigo-50 px-2.5 py-0.5 rounded font-mono text-xs">
                   Total PBA Amount: {formatINR(pbaTotal)}
+                </span>
+              </>
+            )}
+            {tab === "deductions" && (
+              <>
+                <span>{filteredDeductions.length} Bill(s)</span>
+                <span className="text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded font-mono text-xs">
+                  Total Net: {formatINR(deductionTotals.net)}
                 </span>
               </>
             )}
@@ -278,6 +334,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   ? "Search Agency, GRN, Challan, Bill No, HOA..."
                   : tab === "pba"
                   ? "Search Beneficiary ID/Name, Bill No, HOA..."
+                  : tab === "deductions"
+                  ? "Search Bill No, type, sanction, HOA, purpose..."
                   : "Search GP Name, HOA, Agency, Bill No..."
               }
               value={search}
@@ -383,6 +441,81 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 )}
               </tbody>
             </table>
+          </div>
+        ) : tab === "deductions" ? (
+          <div className="space-y-4 p-4">
+            <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2">
+              {[
+                ["Gross", deductionTotals.gross],
+                ["IT", deductionTotals.it],
+                ["CESS", deductionTotals.cess],
+                ["CGST", deductionTotals.cgst],
+                ["SGST", deductionTotals.sgst],
+                ["SD", deductionTotals.sd],
+                ["Net", deductionTotals.net],
+              ].map(([label, amount]) => (
+                <div key={label} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="text-[10px] uppercase text-slate-500">{label}</div>
+                  <div className="mt-0.5 text-xs font-semibold font-mono text-slate-900">
+                    {formatINR(Number(amount))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="overflow-x-auto max-h-[58vh]">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 text-slate-600 uppercase sticky top-0 border-y">
+                  <tr>
+                    <th className="py-2.5 px-3 text-left">Bill No &amp; Date</th>
+                    <th className="py-2.5 px-3 text-left">Bill Type</th>
+                    <th className="py-2.5 px-3 text-left">Sanction / HOA</th>
+                    <th className="py-2.5 px-3 text-right">Gross</th>
+                    <th className="py-2.5 px-3 text-right">IT</th>
+                    <th className="py-2.5 px-3 text-right">CESS</th>
+                    <th className="py-2.5 px-3 text-right">CGST</th>
+                    <th className="py-2.5 px-3 text-right">SGST</th>
+                    <th className="py-2.5 px-3 text-right">SD</th>
+                    <th className="py-2.5 px-3 text-right">Net</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredDeductions.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-10 text-center text-slate-400">
+                        No bills found for FY {financialYear}.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredDeductions.map((row) => (
+                      <tr key={row.bill_id} className="hover:bg-slate-50">
+                        <td className="py-2 px-3">
+                          <div className="font-mono font-semibold text-navy-900">{row.bill_no}</div>
+                          <div className="text-slate-500">{formatDateDDMMYYYY(row.bill_date)}</div>
+                        </td>
+                        <td className="py-2 px-3 font-medium">{row.bill_type}</td>
+                        <td className="py-2 px-3">
+                          <div className="font-mono">{row.sanction_order_no || "—"}</div>
+                          <div className="text-slate-500 font-mono">{row.hoa_accounting}</div>
+                        </td>
+                        {[
+                          row.gross_amount,
+                          row.it_deduction,
+                          row.cess_deduction,
+                          row.cgst_deduction,
+                          row.sgst_deduction,
+                          row.sd_deduction,
+                          row.net_amount,
+                        ].map((amount, index) => (
+                          <td key={index} className="py-2 px-3 text-right font-mono">
+                            {formatINR(amount)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         ) : (
           <div className="space-y-4">

@@ -7,6 +7,7 @@ import type {
   BeneficiaryInput,
   BillDetail,
   BillAuditEvent,
+  BillDeductionsReportRow,
   BillSummary,
   BillTypeConfig,
   CreateBillRequest,
@@ -252,6 +253,11 @@ export const api = {
       `/api/reports/pba-beneficiaries?fy=${encodeURIComponent(financialYear || "ALL")}`
     ),
 
+  getBillDeductionsReport: (financialYear?: string) =>
+    requestJson<BillDeductionsReportRow[]>(
+      `/api/reports/bill-deductions?fy=${encodeURIComponent(financialYear || "ALL")}`
+    ),
+
   getWbjitMgnregaReport: (financialYear?: string) =>
     requestJson<WbjitMgnregaReport>(
       `/api/reports/wbjit-mgnrega?fy=${encodeURIComponent(financialYear || "ALL")}`
@@ -270,6 +276,14 @@ export const api = {
     return downloadFile(
       `/api/export/pba-beneficiaries?fy=${encodeURIComponent(financialYear)}`,
       `PBA_Beneficiaries_Report_${safeFy}.xlsx`
+    );
+  },
+
+  downloadBillDeductionsExcel: (financialYear: string) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadFile(
+      `/api/export/bill-deductions?fy=${encodeURIComponent(financialYear)}`,
+      `Bill_Deductions_Report_${safeFy}.xlsx`
     );
   },
 

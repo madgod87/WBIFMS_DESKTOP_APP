@@ -1,9 +1,10 @@
 use crate::models::{
     AllotmentImportSummary, AllotmentRecord, AppSettings, BeneficiaryRow, BillAllotmentChargeRow,
-    BillAuditEvent, BillDetail, BillSummary, BillTypeConfig, CreateBillRequest, DashboardStats,
-    DeactivateBillTypeRequest, EmdBeneficiaryReportRow, HoaClosingBalance, HoaMaster,
-    ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, UpdateBillRequest,
-    WbjitMgnregaBillRow, WbjitMgnregaGpRow, WbjitMgnregaHeadRow, WbjitMgnregaReport,
+    BillAuditEvent, BillDeductionsReportRow, BillDetail, BillSummary, BillTypeConfig,
+    CreateBillRequest, DashboardStats, DeactivateBillTypeRequest, EmdBeneficiaryReportRow,
+    HoaClosingBalance, HoaMaster, ManualAllotmentInput, ParsedAllotmentRow,
+    PbaBeneficiaryReportRow, UpdateBillRequest, WbjitMgnregaBillRow, WbjitMgnregaGpRow,
+    WbjitMgnregaHeadRow, WbjitMgnregaReport,
 };
 use crate::pdf_parser::sanitize_hoa;
 use crate::rupees_to_words::rupees_to_words;
@@ -2322,6 +2323,75 @@ pub fn report_pba_beneficiaries(
     }
 }
 
+pub fn report_bill_deductions(
+    conn: &Connection,
+    financial_year: &str,
+) -> Result<Vec<BillDeductionsReportRow>, String> {
+    let filter_fy = {
+        let trimmed = financial_year.trim();
+        if trimmed.is_empty() || trimmed == "ALL" {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    let mut sql = String::from(
+        "SELECT b.bill_id, b.bill_no, b.bill_date, b.bill_type,
+                b.sanction_order_no, b.sanction_date, b.hoa_accounting,
+                b.financial_year, b.purpose_text,
+                ROUND(COALESCE(SUM(ben.amount), 0.0), 2) AS gross_amount,
+                ROUND(b.it_deduction, 2), ROUND(b.cess_deduction, 2),
+                ROUND(b.cgst_deduction, 2), ROUND(b.sgst_deduction, 2),
+                ROUND(b.sd_deduction, 2),
+                ROUND(COALESCE(SUM(ben.amount), 0.0) - b.it_deduction -
+                    b.cess_deduction - b.cgst_deduction - b.sgst_deduction -
+                    b.sd_deduction, 2) AS net_amount
+         FROM bills b
+         LEFT JOIN beneficiaries ben ON ben.bill_id = b.bill_id",
+    );
+    if filter_fy.is_some() {
+        sql.push_str(" WHERE b.financial_year = ?1");
+    }
+    sql.push_str(
+        " GROUP BY b.bill_id
+          ORDER BY b.created_at DESC, b.bill_date DESC, b.bill_no ASC",
+    );
+
+    let mut stmt = conn.prepare(&sql).map_err(|error| error.to_string())?;
+    let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<BillDeductionsReportRow> {
+        Ok(BillDeductionsReportRow {
+            bill_id: row.get(0)?,
+            bill_no: row.get(1)?,
+            bill_date: row.get(2)?,
+            bill_type: row.get(3)?,
+            sanction_order_no: row.get(4)?,
+            sanction_date: row.get(5)?,
+            hoa_accounting: row.get(6)?,
+            financial_year: row.get(7)?,
+            purpose_text: row.get(8)?,
+            gross_amount: row.get(9)?,
+            it_deduction: row.get(10)?,
+            cess_deduction: row.get(11)?,
+            cgst_deduction: row.get(12)?,
+            sgst_deduction: row.get(13)?,
+            sd_deduction: row.get(14)?,
+            net_amount: row.get(15)?,
+        })
+    };
+
+    if let Some(fy) = filter_fy {
+        stmt.query_map(params![fy], map_row)
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())
+    } else {
+        stmt.query_map([], map_row)
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())
+    }
+}
+
 pub fn extract_mgnrega_gp_name(agency_name: &str) -> Option<String> {
     let upper = agency_name.trim().to_ascii_uppercase();
     let stripped = if let Some(s) = upper.strip_suffix("MGNREGS") {
@@ -2969,11 +3039,11 @@ mod tests {
             hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
             financial_year: financial_year.into(),
             purpose_text: "Duplicate number regression test".into(),
-            it_deduction: 0.0,
-            cess_deduction: 0.0,
-            cgst_deduction: 0.0,
-            sgst_deduction: 0.0,
-            sd_deduction: 0.0,
+            it_deduction: 5.0,
+            cess_deduction: 2.0,
+            cgst_deduction: 3.0,
+            sgst_deduction: 4.0,
+            sd_deduction: 6.0,
             beneficiaries: vec![BeneficiaryInput {
                 beneficiary_name: "Test Payee".into(),
                 amount: 100.0,
@@ -3021,6 +3091,30 @@ mod tests {
             get_bill_detail(&conn, second.bill_id).unwrap().bill_type,
             "WBJIT"
         );
+        let fy_2025_report = report_bill_deductions(&conn, "2025-2026").unwrap();
+        assert_eq!(fy_2025_report.len(), 1);
+        let first_report_row = &fy_2025_report[0];
+        assert_eq!(first_report_row.bill_id, first.bill_id);
+        assert_eq!(first_report_row.bill_type, "VBGRAMG");
+        assert_eq!(first_report_row.gross_amount, 100.0);
+        assert_eq!(first_report_row.it_deduction, 5.0);
+        assert_eq!(first_report_row.cess_deduction, 2.0);
+        assert_eq!(first_report_row.cgst_deduction, 3.0);
+        assert_eq!(first_report_row.sgst_deduction, 4.0);
+        assert_eq!(first_report_row.sd_deduction, 6.0);
+        assert_eq!(first_report_row.net_amount, 80.0);
+        let report_workbook = crate::excel_export::export_bill_deductions_bytes(
+            "Test Office",
+            "2025-2026",
+            &fy_2025_report,
+        )
+        .unwrap();
+        assert!(report_workbook.starts_with(b"PK"));
+        let fy_2026_report = report_bill_deductions(&conn, "2026-2027").unwrap();
+        assert_eq!(fy_2026_report.len(), 1);
+        assert_eq!(fy_2026_report[0].bill_id, second.bill_id);
+        assert_eq!(fy_2026_report[0].bill_type, "WBJIT");
+        assert_eq!(report_bill_deductions(&conn, "ALL").unwrap().len(), 2);
         assert!(
             reassign_selected_bill_types(&mut conn, &[second.bill_id], "STANDARD", "VBGRAMG")
                 .is_err()
