@@ -1,7 +1,8 @@
 use crate::access_import::{infer_fy, parse_access_date, parse_csv_records};
 use crate::db::create_bill;
 use crate::models::{
-    BatchBillImportSummary, BeneficiaryInput, CreateBillRequest, ParsedAllotmentRow, PdfParsePreview,
+    BatchBillImportSummary, BeneficiaryInput, CreateBillRequest, ParsedAllotmentRow,
+    PdfParsePreview,
 };
 use crate::pdf_parser::sanitize_hoa;
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
@@ -366,7 +367,11 @@ pub fn import_standard_batch_excel(
             continue;
         }
         if hoa.is_empty() {
-            warnings.push(format!("Row {} ({}) skipped: missing HOA.", idx + 2, bill_no));
+            warnings.push(format!(
+                "Row {} ({}) skipped: missing HOA.",
+                idx + 2,
+                bill_no
+            ));
             continue;
         }
         if desc.is_empty() || amount <= 0.0 {
@@ -453,6 +458,11 @@ pub fn import_standard_batch_excel(
             hoa_accounting: item.hoa,
             financial_year: item.fy,
             purpose_text: String::new(),
+            it_deduction: 0.0,
+            cess_deduction: 0.0,
+            cgst_deduction: 0.0,
+            sgst_deduction: 0.0,
+            sd_deduction: 0.0,
             beneficiaries: item.beneficiaries,
             allotment_charges: Vec::new(),
             allow_overdraft: false,
@@ -572,7 +582,11 @@ pub fn parse_wbjit_allotment_excel(
     let mut seen_keys = HashSet::new();
     let mut fy_counts: HashMap<String, usize> = HashMap::new();
     let mut preview_lines = vec![
-        format!("WBJIT Allotment Excel: {} ({} raw rows)", filename, table.rows.len()),
+        format!(
+            "WBJIT Allotment Excel: {} ({} raw rows)",
+            filename,
+            table.rows.len()
+        ),
         "SanctionNo | SanctionDate | HOA | AgencyName | Amount".to_string(),
     ];
 
@@ -581,15 +595,24 @@ pub fn parse_wbjit_allotment_excel(
         let hoa_accounting = sanitize_hoa(&hoa_raw);
         let sanction_no = table.text(
             row,
-            &["sanctionno", "sanctionorderno", "allotmentid", "wbifmsallotmentid"],
+            &[
+                "sanctionno",
+                "sanctionorderno",
+                "allotmentid",
+                "wbifmsallotmentid",
+            ],
         );
         let agency_code = table.text(row, &["agencycode"]);
         let agency_name = table.text(row, &["agencyname", "agency"]);
-        let (sanc_date_str, sanc_d) =
-            table.date(row, &["sanctiondate", "allotmentdate"]);
+        let (sanc_date_str, sanc_d) = table.date(row, &["sanctiondate", "allotmentdate"]);
         let allotted_amount = table.amount(
             row,
-            &["budgetallotmentamount", "allottedamount", "amount", "provisionalreleaseamount"],
+            &[
+                "budgetallotmentamount",
+                "allottedamount",
+                "amount",
+                "provisionalreleaseamount",
+            ],
         );
         let withdrawal = table.amount(row, &["withdrawals", "withdrawal"]);
         let fy_raw = table.text(row, &["financialyearid", "financialyear", "fy"]);
@@ -616,7 +639,10 @@ pub fn parse_wbjit_allotment_excel(
             continue;
         }
 
-        let fy = if let Some(ov) = override_fy.map(|s| s.trim()).filter(|s| !s.is_empty() && *s != "ALL") {
+        let fy = if let Some(ov) = override_fy
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "ALL")
+        {
             ov.to_string()
         } else {
             parse_wbjit_fy(&fy_raw, sanc_d)
@@ -693,9 +719,9 @@ pub fn parse_wbjit_allotment_excel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::add_manual_allotment;
     use crate::db::{get_dashboard_stats, open_and_init_db};
     use crate::models::ManualAllotmentInput;
-    use crate::db::add_manual_allotment;
 
     #[test]
     fn test_sample_excels_roundtrip_and_hoa_expenditure() {
@@ -830,7 +856,10 @@ mod tests {
         assert_eq!(preview1.records.len(), 2);
         assert_eq!(preview1.records[0].allotment_date, "11/12/2026");
         assert_eq!(preview1.records[0].agency_name, "GPO JOANIA");
-        assert_ne!(preview1.records[0].allotment_key, preview1.records[1].allotment_key);
+        assert_ne!(
+            preview1.records[0].allotment_key,
+            preview1.records[1].allotment_key
+        );
 
         let commit1 = crate::db::insert_new_allotments_only(
             &mut conn,
@@ -890,7 +919,8 @@ mod tests {
         )
         .unwrap();
 
-        let preview2 = parse_wbjit_allotment_excel(&day2_xlsx, "AllotmentList_day2.xlsx", None).unwrap();
+        let preview2 =
+            parse_wbjit_allotment_excel(&day2_xlsx, "AllotmentList_day2.xlsx", None).unwrap();
         let commit2 = crate::db::insert_new_allotments_only(
             &mut conn,
             &preview2.records,
@@ -904,7 +934,10 @@ mod tests {
         // Existing sanction amount must remain 102000 (insert-only never overwrote existing sanction)
         let saved = crate::db::list_allotments(&conn, Some("2026-2027"), None).unwrap();
         assert_eq!(saved.len(), 3);
-        let joania = saved.iter().find(|a| a.agency_name == "GPO JOANIA").unwrap();
+        let joania = saved
+            .iter()
+            .find(|a| a.agency_name == "GPO JOANIA")
+            .unwrap();
         assert_eq!(joania.allotted_amount, 102000.0);
 
         drop(conn);

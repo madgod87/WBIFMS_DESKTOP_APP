@@ -6,6 +6,7 @@ import type {
   AppSettings,
   DatabaseRestoreSummary,
   DatabaseStatus,
+  BillTypeConfig,
 } from "../types/wbifms";
 
 interface SettingsViewProps {
@@ -27,6 +28,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [restoringDb, setRestoringDb] = useState(false);
   const [restoreSummary, setRestoreSummary] = useState<DatabaseRestoreSummary | null>(null);
+  const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
+  const [editingBillTypeCode, setEditingBillTypeCode] = useState<string | null>(null);
+  const [billTypeForm, setBillTypeForm] = useState<BillTypeConfig>({
+    code: "",
+    display_name: "",
+    entry_mode: "STANDARD",
+    active: true,
+    template_source: "",
+  });
+  const [replacementBillType, setReplacementBillType] = useState("");
 
   // MS Access Importer state
   const [accdbFile, setAccdbFile] = useState<File | null>(null);
@@ -43,6 +54,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     api.getSettings().then(setSettings).catch((e) => onNotify(String(e), "error"));
+    api.listBillTypes().then(setBillTypes).catch((e) => onNotify(String(e), "error"));
     loadStatus();
   }, []);
 
@@ -64,6 +76,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onNotify("Office settings saved.", "success");
     } catch (err) {
       onNotify(String(err), "error");
+    }
+  };
+
+  const startNewBillType = () => {
+    setEditingBillTypeCode(null);
+    setBillTypeForm({
+      code: "",
+      display_name: "",
+      entry_mode: "STANDARD",
+      active: true,
+      template_source: "",
+    });
+  };
+
+  const editBillType = (type: BillTypeConfig) => {
+    setEditingBillTypeCode(type.code);
+    setBillTypeForm({ ...type });
+  };
+
+  const handleBillTypeSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const saved = await api.saveBillType({
+        ...billTypeForm,
+        code: editingBillTypeCode ?? billTypeForm.code.toUpperCase().replace(/\s+/g, "_"),
+      });
+      setBillTypes(saved);
+      setEditingBillTypeCode(billTypeForm.code.toUpperCase());
+      onNotify("Bill type and assigned Typst template saved.", "success");
+    } catch (err) {
+      onNotify(`Bill type save failed: ${String(err)}`, "error");
+    }
+  };
+
+  const handleBillTypeTemplateUpload = async (file?: File) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".typ")) {
+      onNotify("Please choose a .typ Typst template file.", "error");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      onNotify("Typst template must be no larger than 2 MB.", "error");
+      return;
+    }
+    try {
+      const source = await file.text();
+      setBillTypeForm((current) => ({ ...current, template_source: source }));
+      onNotify(`Loaded ${file.name}; save the bill type to assign this template.`, "success");
+    } catch (err) {
+      onNotify(`Template file could not be read: ${String(err)}`, "error");
+    }
+  };
+
+  const handleBillTypeDeactivate = async (code: string) => {
+    if (!replacementBillType) {
+      onNotify("Select an active replacement type first.", "error");
+      return;
+    }
+    const typeName = billTypes.find((type) => type.code === code)?.display_name ?? code;
+    const replacementName = billTypes.find((type) => type.code === replacementBillType)?.display_name ?? replacementBillType;
+    if (!window.confirm(`Deactivate ${typeName} and move all its existing bills to ${replacementName}? This cannot be undone from this screen.`)) {
+      return;
+    }
+    try {
+      const moved = await api.deactivateBillType(code, replacementBillType);
+      setBillTypes(await api.listBillTypes());
+      onNotify(`${code} deactivated; ${moved} existing bill(s) reassigned to ${replacementBillType}.`, "success");
+    } catch (err) {
+      onNotify(`Bill type deactivation failed: ${String(err)}`, "error");
     }
   };
 
@@ -377,6 +458,157 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </form>
+
+      <section className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-slate-800 text-sm">Bill Types & Sanction Templates</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Create bill types, select their entry form, and assign a Typst template. Deactivation reassigns all bills to the selected active type.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={startNewBillType}
+            className="px-3 py-2 text-xs font-semibold bg-navy-900 text-white rounded-lg hover:bg-navy-800"
+          >
+            New Bill Type
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          {billTypes.map((type) => (
+            <div key={type.code} className="flex flex-wrap items-center justify-between gap-3 border border-slate-200 rounded-lg p-3">
+              <div>
+                <div className="text-sm font-semibold text-slate-800">
+                  {type.display_name}
+                  <span className={`ml-2 text-[10px] uppercase ${type.active ? "text-emerald-700" : "text-slate-400"}`}>
+                    {type.active ? "Active" : "Inactive"}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500 font-mono">
+                  {type.code} · {type.entry_mode} entry · {type.template_source ? "Custom Typst template" : "Built-in template"}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => editBillType(type)}
+                  className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50"
+                >
+                  Edit
+                </button>
+                {type.active && (
+                  <>
+                    <select
+                      value={replacementBillType}
+                      onChange={(e) => setReplacementBillType(e.target.value)}
+                      aria-label={`Replacement type for ${type.display_name}`}
+                      className="max-w-48 px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">Reassign to...</option>
+                      {billTypes.filter((candidate) => candidate.active && candidate.code !== type.code).map((candidate) => (
+                        <option key={candidate.code} value={candidate.code}>{candidate.display_name}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleBillTypeDeactivate(type.code)}
+                      className="px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 rounded-lg hover:bg-red-50"
+                    >
+                      Deactivate & Reassign
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <form onSubmit={handleBillTypeSave} className="border-t border-slate-100 pt-4 space-y-3">
+          <h4 className="text-sm font-semibold text-slate-800">
+            {editingBillTypeCode ? `Edit ${editingBillTypeCode}` : "Create Bill Type"}
+          </h4>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <label className="text-xs font-medium text-slate-700">
+              Code
+              <input
+                required
+                disabled={Boolean(editingBillTypeCode)}
+                maxLength={32}
+                value={billTypeForm.code}
+                onChange={(e) => setBillTypeForm({ ...billTypeForm, code: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "") })}
+                placeholder="e.g. WORKS"
+                className="mt-1 w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-100"
+              />
+            </label>
+            <label className="text-xs font-medium text-slate-700">
+              Display name
+              <input
+                required
+                maxLength={100}
+                value={billTypeForm.display_name}
+                onChange={(e) => setBillTypeForm({ ...billTypeForm, display_name: e.target.value })}
+                placeholder="e.g. Works Bill"
+                className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </label>
+            <label className="text-xs font-medium text-slate-700">
+              Entry form
+              <select
+                value={billTypeForm.entry_mode}
+                onChange={(e) => setBillTypeForm({ ...billTypeForm, entry_mode: e.target.value as BillTypeConfig["entry_mode"] })}
+                className="mt-1 w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="STANDARD">Standard / Transfer</option>
+                <option value="BENEFICIARY">Beneficiary / PBA</option>
+                <option value="EMD">EMD / Challan</option>
+              </select>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="text-xs font-medium text-slate-700">
+              Assign .typ template
+              <input
+                type="file"
+                accept=".typ,text/plain"
+                onChange={(e) => {
+                  void handleBillTypeTemplateUpload(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+                className="mt-1 block max-w-xs text-xs"
+              />
+            </label>
+            {billTypeForm.template_source && (
+              <button
+                type="button"
+                onClick={() => setBillTypeForm({ ...billTypeForm, template_source: "" })}
+                className="mt-4 text-xs text-red-700 underline"
+              >
+                Use built-in template instead
+              </button>
+            )}
+          </div>
+          <label className="block text-xs font-medium text-slate-700">
+            Template source (stored with the database backup)
+            <textarea
+              rows={5}
+              value={billTypeForm.template_source}
+              onChange={(e) => setBillTypeForm({ ...billTypeForm, template_source: e.target.value })}
+              placeholder="Upload a .typ file or paste template source. The template can read sanction_data.json."
+              className="mt-1 w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={startNewBillType} className="px-3 py-2 text-xs border border-slate-300 rounded-lg">
+              New / Clear
+            </button>
+            <button type="submit" className="px-4 py-2 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800">
+              Save Bill Type
+            </button>
+          </div>
+        </form>
+      </section>
 
       {/* Import from MS Access Card */}
       <form

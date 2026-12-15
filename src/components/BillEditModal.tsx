@@ -1,0 +1,295 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { api } from "../api/client";
+import type {
+  AllotmentRecord,
+  BillDetail,
+  BillTypeConfig,
+  CreateBillRequest,
+  HoaMaster,
+} from "../types/wbifms";
+import { formatINR } from "../utils/format";
+
+interface BillEditModalProps {
+  bill: BillDetail;
+  billTypes: BillTypeConfig[];
+  onClose: () => void;
+  onSaved: (bill: BillDetail) => void;
+  onNotify: (message: string, type?: "success" | "error" | "info") => void;
+}
+
+const emptyBeneficiary = () => ({
+  beneficiary_name: "",
+  amount: 0,
+  grn_number: "",
+  challan_no: "",
+  challan_date: "",
+});
+
+export const BillEditModal: React.FC<BillEditModalProps> = ({
+  bill,
+  billTypes,
+  onClose,
+  onSaved,
+  onNotify,
+}) => {
+  const [form, setForm] = useState<CreateBillRequest>({
+    bill_no: bill.bill_no,
+    bill_date: bill.bill_date,
+    bill_type: bill.bill_type,
+    sanction_order_no: bill.sanction_order_no,
+    sanction_date: bill.sanction_date,
+    hoa_accounting: bill.hoa_accounting,
+    financial_year: bill.financial_year,
+    purpose_text: bill.purpose_text,
+    it_deduction: bill.it_deduction,
+    cess_deduction: bill.cess_deduction,
+    cgst_deduction: bill.cgst_deduction,
+    sgst_deduction: bill.sgst_deduction,
+    sd_deduction: bill.sd_deduction,
+    beneficiaries: bill.beneficiaries.map(({ beneficiary_name, amount, grn_number, challan_no, challan_date }) => ({
+      beneficiary_name,
+      amount,
+      grn_number,
+      challan_no,
+      challan_date,
+    })),
+    allotment_charges: bill.allotment_charges.map(({ allotment_key, amount_charged }) => ({
+      allotment_key,
+      amount_charged,
+    })),
+    allow_overdraft: false,
+  });
+  const [hoas, setHoas] = useState<HoaMaster[]>([]);
+  const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
+  const [saving, setSaving] = useState(false);
+  const gross = useMemo(
+    () => form.beneficiaries.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+    [form.beneficiaries]
+  );
+  const deductions =
+    form.it_deduction + form.cess_deduction + form.cgst_deduction + form.sgst_deduction + form.sd_deduction;
+
+  useEffect(() => {
+    api.listHoas().then(setHoas).catch((err) => onNotify(`Failed loading HOAs: ${String(err)}`, "error"));
+  }, []);
+
+  useEffect(() => {
+    api.listAllotments(form.financial_year, form.hoa_accounting)
+      .then(setAllotments)
+      .catch((err) => onNotify(`Failed loading allotments: ${String(err)}`, "error"));
+  }, [form.financial_year, form.hoa_accounting]);
+
+  const update = <K extends keyof CreateBillRequest>(key: K, value: CreateBillRequest[K]) => {
+    setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  const updateBeneficiary = (index: number, key: string, value: string | number) => {
+    setForm((current) => ({
+      ...current,
+      beneficiaries: current.beneficiaries.map((item, i) =>
+        i === index ? { ...item, [key]: value } : item
+      ),
+    }));
+  };
+
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      const saved = await api.updateBill({ original_bill_no: bill.bill_no, bill: form });
+      onSaved(saved);
+    } catch (err) {
+      onNotify(`Bill update failed: ${String(err)}`, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const typeChanged = form.bill_type !== bill.bill_type;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Edit bill">
+      <form onSubmit={handleSave} className="mx-auto my-6 max-w-5xl rounded-xl bg-white shadow-2xl">
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white px-5 py-4 rounded-t-xl">
+          <div>
+            <h2 className="font-bold text-navy-900">Edit Bill</h2>
+            <p className="text-xs text-slate-500">Changes update allotment balances transactionally.</p>
+          </div>
+          <button type="button" onClick={onClose} className="text-sm text-slate-600 hover:text-slate-900">Close</button>
+        </div>
+        <div className="p-5 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            {([
+              ["Bill number", "bill_no"],
+              ["Bill date", "bill_date"],
+              ["Sanction order no.", "sanction_order_no"],
+              ["Sanction date", "sanction_date"],
+              ["Financial year", "financial_year"],
+              ["Purpose", "purpose_text"],
+            ] as const).map(([label, key]) => (
+              <label key={key} className="text-xs font-medium text-slate-700">
+                {label}
+                <input
+                  required={key !== "purpose_text"}
+                  value={form[key] as string}
+                  onChange={(e) => update(key, e.target.value)}
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </label>
+            ))}
+            <label className="text-xs font-medium text-slate-700">
+              Bill type
+              <select
+                value={form.bill_type}
+                onChange={(e) => update("bill_type", e.target.value)}
+                className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {billTypes.filter((type) => type.active).map((type) => (
+                  <option key={type.code} value={type.code}>{type.display_name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs font-medium text-slate-700">
+              Head of Account
+              <select
+                value={form.hoa_accounting}
+                onChange={(e) => update("hoa_accounting", e.target.value)}
+                className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {hoas.map((hoa) => (
+                  <option key={hoa.hoa_accounting} value={hoa.hoa_accounting}>{hoa.hoa_accounting}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {typeChanged && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+              Changing the bill type changes which template will be used for future PDF generation.
+            </p>
+          )}
+
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">Beneficiaries / descriptions</h3>
+            {form.beneficiaries.map((item, index) => (
+              <div key={index} className="grid grid-cols-1 md:grid-cols-12 gap-2">
+                <input
+                  required
+                  value={item.beneficiary_name}
+                  onChange={(e) => updateBeneficiary(index, "beneficiary_name", e.target.value)}
+                  placeholder="Name / description"
+                  className="md:col-span-4 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="number" min="0" step="0.01" required
+                  value={item.amount}
+                  onChange={(e) => updateBeneficiary(index, "amount", Number(e.target.value) || 0)}
+                  aria-label="Beneficiary amount"
+                  className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                <input
+                  value={item.grn_number}
+                  onChange={(e) => updateBeneficiary(index, "grn_number", e.target.value)}
+                  placeholder="GRN"
+                  className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                <input
+                  value={item.challan_no}
+                  onChange={(e) => updateBeneficiary(index, "challan_no", e.target.value)}
+                  placeholder="Challan no."
+                  className="md:col-span-1 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                <input
+                  value={item.challan_date}
+                  onChange={(e) => updateBeneficiary(index, "challan_date", e.target.value)}
+                  placeholder="Challan date"
+                  className="md:col-span-2 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => update("beneficiaries", form.beneficiaries.filter((_, i) => i !== index))}
+                  className="text-xs text-red-700"
+                  aria-label="Remove row"
+                  style={{ gridColumn: "span 1" }}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => update("beneficiaries", [...form.beneficiaries, emptyBeneficiary()])} className="text-xs text-teal-700 underline">
+              Add beneficiary / description
+            </button>
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">Allotment charges</h3>
+            {form.allotment_charges.map((charge, index) => (
+              <div key={index} className="grid grid-cols-1 md:grid-cols-6 gap-2">
+                <select
+                  value={charge.allotment_key}
+                  onChange={(e) => update("allotment_charges", form.allotment_charges.map((item, i) => i === index ? { ...item, allotment_key: e.target.value } : item))}
+                  className="md:col-span-4 px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Select allotment</option>
+                  {allotments.map((allotment) => (
+                    <option key={allotment.allotment_key} value={allotment.allotment_key}>
+                      {allotment.wbifms_allotment_id} · balance {formatINR(allotment.remaining_balance)}
+                    </option>
+                  ))}
+                  {!allotments.some((item) => item.allotment_key === charge.allotment_key) && charge.allotment_key && (
+                    <option value={charge.allotment_key}>{charge.allotment_key} · existing charge</option>
+                  )}
+                </select>
+                <input
+                  type="number" min="0" step="0.01"
+                  value={charge.amount_charged}
+                  onChange={(e) => update("allotment_charges", form.allotment_charges.map((item, i) => i === index ? { ...item, amount_charged: Number(e.target.value) || 0 } : item))}
+                  className="md:col-span-1 px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => update("allotment_charges", form.allotment_charges.filter((_, i) => i !== index))}
+                  className="text-xs text-red-700"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={() => update("allotment_charges", [...form.allotment_charges, { allotment_key: "", amount_charged: 0 }])} className="text-xs text-teal-700 underline">
+                Add allotment charge
+              </button>
+              <label className="text-xs text-amber-800">
+                <input type="checkbox" checked={form.allow_overdraft} onChange={(e) => update("allow_overdraft", e.target.checked)} /> Allow overdraft
+              </label>
+            </div>
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-sm font-semibold">Deductions</h3>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+              {([
+                ["IT", "it_deduction"],
+                ["CESS", "cess_deduction"],
+                ["CGST", "cgst_deduction"],
+                ["SGST", "sgst_deduction"],
+                ["SD (optional)", "sd_deduction"],
+              ] as const).map(([label, key]) => (
+                <label key={key} className="text-xs text-slate-700">
+                  {label}
+                  <input type="number" min="0" step="0.01" value={form[key]} onChange={(e) => update(key, Number(e.target.value) || 0)} className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg" />
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions {formatINR(deductions)} · Net {formatINR(gross - deductions)}</p>
+          </section>
+        </div>
+        <div className="flex justify-end gap-2 border-t px-5 py-4">
+          <button type="button" onClick={onClose} className="px-4 py-2 text-sm border border-slate-300 rounded-lg">Cancel</button>
+          <button disabled={saving} type="submit" className="px-4 py-2 text-sm font-semibold bg-teal-700 text-white rounded-lg disabled:opacity-50">
+            {saving ? "Saving..." : "Save Bill Changes"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};

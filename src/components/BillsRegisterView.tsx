@@ -5,10 +5,12 @@ import {
   Download,
   Printer,
   FileSpreadsheet,
+  Pencil,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { BillDetail, BillSummary, BillType } from "../types/wbifms";
+import type { BillDetail, BillSummary, BillType, BillTypeConfig } from "../types/wbifms";
 import { formatINR } from "../utils/format";
+import { BillEditModal } from "./BillEditModal";
 
 interface BillsRegisterViewProps {
   financialYear: string;
@@ -28,6 +30,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [bills, setBills] = useState<BillSummary[]>([]);
   const [search, setSearch] = useState("");
   const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
+  const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
+  const [editingBill, setEditingBill] = useState<BillDetail | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [selectedBillNos, setSelectedBillNos] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
@@ -43,7 +47,16 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 
   useEffect(() => {
     loadBills();
+    api.listBillTypes().then(setBillTypes).catch((err) => onNotify(`Failed loading bill types: ${String(err)}`, "error"));
   }, [financialYear]);
+
+  const handleEdit = async (billNo: string) => {
+    try {
+      setEditingBill(await api.getBillDetail(billNo));
+    } catch (err) {
+      onNotify(`Failed loading bill for edit: ${String(err)}`, "error");
+    }
+  };
 
   const handleDelete = async (billNo: string) => {
     try {
@@ -232,10 +245,9 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
             >
               <option value="ALL">All Bill Types</option>
-              <option value="STANDARD">STANDARD</option>
-              <option value="BENEFICIARY">BENEFICIARY (PBA)</option>
-              <option value="EMD">EMD</option>
-              <option value="WBJIT">WBJIT BILLS</option>
+              {billTypes.map((type) => (
+                <option key={type.code} value={type.code}>{type.display_name}</option>
+              ))}
             </select>
             <div className="relative w-80">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -246,6 +258,20 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
+            {editingBill && (
+              <BillEditModal
+                bill={editingBill}
+                billTypes={billTypes}
+                onClose={() => setEditingBill(null)}
+                onNotify={onNotify}
+                onSaved={(saved) => {
+                  setEditingBill(null);
+                  onNotify(`Bill '${saved.bill_no}' updated. Allotment balances recalculated.`, "success");
+                  void loadBills();
+                  onDataChanged();
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -312,7 +338,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                             : "bg-slate-100 text-slate-700"
                         }`}
                       >
-                        {b.bill_type === "WBJIT" ? "WBJIT BILLS" : b.bill_type}
+                        {billTypes.find((type) => type.code === b.bill_type)?.display_name ?? b.bill_type}
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-xs">
@@ -327,9 +353,21 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                       {formatINR(b.total_amount)}
+                      {b.net_amount !== b.total_amount && (
+                        <div className="text-[10px] font-normal text-slate-500">
+                          Net {formatINR(b.net_amount)}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          title="Edit bill"
+                          onClick={() => handleEdit(b.bill_no)}
+                          className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           title="Print Preview / A4 PDF View"
                           onClick={() => handlePreview(b.bill_no)}

@@ -144,9 +144,39 @@ pub struct CreateBillRequest {
     pub hoa_accounting: String,
     pub financial_year: String,
     pub purpose_text: String,
+    #[serde(default)]
+    pub it_deduction: f64,
+    #[serde(default)]
+    pub cess_deduction: f64,
+    #[serde(default)]
+    pub cgst_deduction: f64,
+    #[serde(default)]
+    pub sgst_deduction: f64,
+    #[serde(default)]
+    pub sd_deduction: f64,
     pub beneficiaries: Vec<BeneficiaryInput>,
     pub allotment_charges: Vec<BillAllotmentChargeInput>,
     pub allow_overdraft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateBillRequest {
+    pub original_bill_no: String,
+    pub bill: CreateBillRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillTypeConfig {
+    pub code: String,
+    pub display_name: String,
+    pub entry_mode: String,
+    pub active: bool,
+    pub template_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeactivateBillTypeRequest {
+    pub replacement_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +191,12 @@ pub struct BillSummary {
     pub financial_year: String,
     pub purpose_text: String,
     pub total_amount: f64,
+    pub it_deduction: f64,
+    pub cess_deduction: f64,
+    pub cgst_deduction: f64,
+    pub sgst_deduction: f64,
+    pub sd_deduction: f64,
+    pub net_amount: f64,
     pub beneficiary_count: i64,
     pub allotment_keys_csv: String,
     pub created_at: String,
@@ -178,6 +214,12 @@ pub struct BillDetail {
     pub financial_year: String,
     pub purpose_text: String,
     pub total_amount: f64,
+    pub it_deduction: f64,
+    pub cess_deduction: f64,
+    pub cgst_deduction: f64,
+    pub sgst_deduction: f64,
+    pub sd_deduction: f64,
+    pub net_amount: f64,
     pub total_amount_words: String,
     pub beneficiaries: Vec<BeneficiaryRow>,
     pub allotment_charges: Vec<BillAllotmentChargeRow>,

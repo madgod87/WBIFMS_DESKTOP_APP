@@ -7,6 +7,7 @@ import type {
   BeneficiaryInput,
   BillDetail,
   BillSummary,
+  BillTypeConfig,
   CreateBillRequest,
   DashboardStats,
   DatabaseRestoreSummary,
@@ -19,6 +20,7 @@ import type {
   PdfParsePreview,
   SanctionPdfResult,
   WbjitMgnregaReport,
+  UpdateBillRequest,
 } from "../types/wbifms";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -130,6 +132,13 @@ export const api = {
   createBill: (request: CreateBillRequest) =>
     requestJson<BillDetail>("/api/bills", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    }),
+
+  updateBill: (request: UpdateBillRequest) =>
+    requestJson<BillDetail>("/api/bills", {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     }),
@@ -259,6 +268,22 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(settings),
+    }),
+
+  listBillTypes: () => requestJson<BillTypeConfig[]>("/api/bill-types"),
+
+  saveBillType: (billType: BillTypeConfig) =>
+    requestJson<BillTypeConfig[]>("/api/bill-types", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(billType),
+    }),
+
+  deactivateBillType: (code: string, replacementCode: string) =>
+    requestJson<number>(`/api/bill-types/${encodeURIComponent(code)}/deactivate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ replacement_code: replacementCode }),
     }),
 
   uploadEmblem: async (file: File) => {

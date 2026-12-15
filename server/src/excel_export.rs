@@ -636,7 +636,13 @@ pub fn export_bill_register_bytes(
         "Head of Account",
         "Allotment ID(s)",
         "Beneficiaries",
-        "Total Amount (₹)",
+        "Gross Amount (₹)",
+        "IT (₹)",
+        "CESS (₹)",
+        "CGST (₹)",
+        "SGST (₹)",
+        "SD (₹)",
+        "Net Payable (₹)",
     ];
     for (col, h) in headers.iter().enumerate() {
         sheet
@@ -676,6 +682,18 @@ pub fn export_bill_register_bytes(
         sheet
             .write_number_with_format(r, 9, b.total_amount, &cell_num)
             .map_err(|e| e.to_string())?;
+        for (col, value) in [
+            (10, b.it_deduction),
+            (11, b.cess_deduction),
+            (12, b.cgst_deduction),
+            (13, b.sgst_deduction),
+            (14, b.sd_deduction),
+            (15, b.net_amount),
+        ] {
+            sheet
+                .write_number_with_format(r, col, value, &cell_num)
+                .map_err(|e| e.to_string())?;
+        }
         r += 1;
     }
 
@@ -687,9 +705,26 @@ pub fn export_bill_register_bytes(
         sheet
             .write_formula_with_format(r, 9, Formula::new(formula), &total_num)
             .map_err(|e| e.to_string())?;
+        for col in 10_u16..15 {
+            let column_letter = char::from(b'A' + col as u8);
+            let formula = format!(
+                "=SUM({}5:{}{})",
+                column_letter, column_letter, r
+            );
+            sheet
+                .write_formula_with_format(r, col, Formula::new(formula), &total_num)
+                .map_err(|e| e.to_string())?;
+        }
+        let net_formula = format!("=SUM(P5:P{})", r);
+        sheet
+            .write_formula_with_format(r, 15, Formula::new(net_formula), &total_num)
+            .map_err(|e| e.to_string())?;
     }
 
-    let widths = [6.0, 20.0, 12.0, 11.0, 22.0, 13.0, 28.0, 24.0, 13.0, 18.0];
+    let widths = [
+        6.0, 20.0, 12.0, 16.0, 22.0, 13.0, 28.0, 24.0, 13.0, 18.0, 14.0, 14.0, 14.0, 14.0,
+        14.0, 18.0,
+    ];
     for (col, w) in widths.iter().enumerate() {
         sheet
             .set_column_width(col as u16, *w)

@@ -121,7 +121,15 @@ export interface BillAllotmentChargeRow {
   amount_charged: number;
 }
 
-export type BillType = "STANDARD" | "BENEFICIARY" | "EMD" | "WBJIT";
+export type BillType = string;
+
+export interface BillTypeConfig {
+  code: string;
+  display_name: string;
+  entry_mode: "STANDARD" | "BENEFICIARY" | "EMD";
+  active: boolean;
+  template_source: string;
+}
 
 export interface CreateBillRequest {
   bill_no: string;
@@ -132,9 +140,19 @@ export interface CreateBillRequest {
   hoa_accounting: string;
   financial_year: string;
   purpose_text: string;
+  it_deduction: number;
+  cess_deduction: number;
+  cgst_deduction: number;
+  sgst_deduction: number;
+  sd_deduction: number;
   beneficiaries: BeneficiaryInput[];
   allotment_charges: BillAllotmentChargeInput[];
   allow_overdraft: boolean;
+}
+
+export interface UpdateBillRequest {
+  original_bill_no: string;
+  bill: CreateBillRequest;
 }
 
 export interface BillSummary {
@@ -148,6 +166,12 @@ export interface BillSummary {
   financial_year: string;
   purpose_text: string;
   total_amount: number;
+  it_deduction: number;
+  cess_deduction: number;
+  cgst_deduction: number;
+  sgst_deduction: number;
+  sd_deduction: number;
+  net_amount: number;
   beneficiary_count: number;
   allotment_keys_csv: string;
   created_at: string;
@@ -164,6 +188,12 @@ export interface BillDetail {
   financial_year: string;
   purpose_text: string;
   total_amount: number;
+  it_deduction: number;
+  cess_deduction: number;
+  cgst_deduction: number;
+  sgst_deduction: number;
+  sd_deduction: number;
+  net_amount: number;
   total_amount_words: string;
   beneficiaries: BeneficiaryRow[];
   allotment_charges: BillAllotmentChargeRow[];

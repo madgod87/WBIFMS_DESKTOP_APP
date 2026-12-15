@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Printer, X, FileText, Download } from "lucide-react";
 import { api } from "../api/client";
-import type { AppSettings, BeneficiaryRow, BillDetail } from "../types/wbifms";
+import type { AppSettings, BeneficiaryRow, BillDetail, BillTypeConfig } from "../types/wbifms";
 import { formatINRCompact } from "../utils/format";
 
 interface SanctionPrintModalProps {
@@ -31,11 +31,12 @@ function estimateRowLines(b: BeneficiaryRow, isEmd: boolean): number {
 function paginateBeneficiaries(
   rows: BeneficiaryRow[],
   isEmd: boolean,
-  hasPurposeLine: boolean
+  hasPurposeLine: boolean,
+  hasDeductions: boolean
 ): PageChunk[] {
   const firstPageCap = hasPurposeLine ? 20 : 22;
   const nextPageCap = 31;
-  const footerLines = 7; // TOTAL + Words + Signature block
+  const footerLines = hasDeductions ? 14 : 7;
 
   const pages: PageChunk[] = [];
   let current: { item: BeneficiaryRow; slNo: number }[] = [];
@@ -94,10 +95,15 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   const [viewMode, setViewMode] = useState<"loading" | "pdf" | "html">("loading");
   const [pdfStamp, setPdfStamp] = useState(Date.now());
   const [batchPdfUrl, setBatchPdfUrl] = useState<string | null>(null);
+  const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
 
   const isBatch = bills.length > 1;
   const firstBill = bills[0];
   const billNos = useMemo(() => bills.map((b) => b.bill_no), [bills]);
+
+  useEffect(() => {
+    api.listBillTypes().then(setBillTypes).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,8 +151,11 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   const billRenderModels = useMemo(
     () =>
       bills.map((b) => {
-        const isEmd = b.bill_type === "EMD";
-        const isBeneficiary = b.bill_type === "BENEFICIARY";
+        const mode = billTypes.find((type) => type.code === b.bill_type)?.entry_mode ?? "STANDARD";
+        const isEmd = mode === "EMD";
+        const isBeneficiary = mode === "BENEFICIARY";
+        const hasDeductions =
+          b.it_deduction + b.cess_deduction + b.cgst_deduction + b.sgst_deduction + b.sd_deduction > 0;
         const totalPlain = `₹${b.total_amount.toFixed(2)}`;
         const totalCompact = formatINRCompact(b.total_amount);
         const agencies = new Set(
@@ -162,18 +171,19 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
             )} nos agencies`;
         const hasPurposeLine =
           isEmd || (!isEmd && !isBeneficiary && b.purpose_text.trim() !== "");
-        const pages = paginateBeneficiaries(b.beneficiaries, isEmd, hasPurposeLine);
+        const pages = paginateBeneficiaries(b.beneficiaries, isEmd, hasPurposeLine, hasDeductions);
         return {
           bill: b,
           isEmd,
           isBeneficiary,
+          hasDeductions,
           totalPlain,
           totalCompact,
           emdPurposeLine,
           pages,
         };
       }),
-    [bills]
+    [bills, billTypes]
   );
 
   const totalHtmlPages = useMemo(
@@ -288,6 +298,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                 bill,
                 isEmd,
                 isBeneficiary,
+                hasDeductions,
                 totalPlain,
                 totalCompact,
                 emdPurposeLine,
@@ -475,6 +486,16 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                         <div className="flex justify-between font-bold text-[12.5px] py-1.5 px-2 mb-2">
                           <span className="pl-16">TOTAL</span>
                           <span>{totalCompact}</span>
+                        </div>
+                      )}
+                      {hasDeductions && (
+                        <div className="ml-auto mb-3 w-72 text-[11px]">
+                          <div className="flex justify-between"><span>Income Tax (IT)</span><span>{formatINRCompact(bill.it_deduction)}</span></div>
+                          <div className="flex justify-between"><span>CESS</span><span>{formatINRCompact(bill.cess_deduction)}</span></div>
+                          <div className="flex justify-between"><span>CGST</span><span>{formatINRCompact(bill.cgst_deduction)}</span></div>
+                          <div className="flex justify-between"><span>SGST</span><span>{formatINRCompact(bill.sgst_deduction)}</span></div>
+                          <div className="flex justify-between"><span>Security Deposit (SD)</span><span>{formatINRCompact(bill.sd_deduction)}</span></div>
+                          <div className="flex justify-between border-t border-slate-400 pt-1 font-bold"><span>Net Payable</span><span>{formatINRCompact(bill.net_amount)}</span></div>
                         </div>
                       )}
                       <div className="mb-8">{bill.total_amount_words}</div>

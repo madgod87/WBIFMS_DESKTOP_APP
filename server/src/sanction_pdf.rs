@@ -1,6 +1,7 @@
 use crate::models::{AppSettings, BillDetail, SanctionPdfResult};
 use crate::rupees_to_words::format_inr_compact;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,6 +36,13 @@ struct SanctionTemplatePayload<'a> {
     total_amount_inr: String,
     total_amount_plain: String,
     total_amount_words: &'a str,
+    deductions_present: bool,
+    it_deduction_inr: String,
+    cess_deduction_inr: String,
+    cgst_deduction_inr: String,
+    sgst_deduction_inr: String,
+    sd_deduction_inr: String,
+    net_amount_inr: String,
     beneficiary_count: usize,
     beneficiaries: Vec<TemplateBeneficiary<'a>>,
     allotments: Vec<TemplateAllotment<'a>>,
@@ -196,12 +204,21 @@ pub fn generate_sanction_order_pdf_bytes(
     settings: &AppSettings,
     db_path: &Path,
 ) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
+    generate_sanction_order_pdf_bytes_with_templates(bill, settings, db_path, &HashMap::new())
+}
+
+pub fn generate_sanction_order_pdf_bytes_with_templates(
+    bill: &BillDetail,
+    settings: &AppSettings,
+    db_path: &Path,
+    template_sources: &HashMap<String, String>,
+) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
     let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
     let staging_dir = std::env::temp_dir().join(format!("wbifms_sanction_{}", stamp));
     std::fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("Failed creating temp staging folder: {}", e))?;
 
-    let result = compile_in_staging(&staging_dir, bill, settings, db_path);
+    let result = compile_in_staging(&staging_dir, bill, settings, db_path, template_sources);
     let _ = std::fs::remove_dir_all(&staging_dir);
     result
 }
@@ -211,6 +228,15 @@ pub fn generate_batch_sanction_pdf_bytes(
     bills: &[BillDetail],
     settings: &AppSettings,
     db_path: &Path,
+) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
+    generate_batch_sanction_pdf_bytes_with_templates(bills, settings, db_path, &HashMap::new())
+}
+
+pub fn generate_batch_sanction_pdf_bytes_with_templates(
+    bills: &[BillDetail],
+    settings: &AppSettings,
+    db_path: &Path,
+    template_sources: &HashMap<String, String>,
 ) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
     if bills.is_empty() {
         return Err("Select at least one bill for batch Sanction Order generation.".to_string());
@@ -235,7 +261,14 @@ pub fn generate_batch_sanction_pdf_bytes(
     std::fs::create_dir_all(&staging_dir)
         .map_err(|e| format!("Failed creating temp staging folder: {}", e))?;
 
-    let res = compile_batch_in_staging(&staging_dir, bills, settings, db_path, &typst_bin);
+    let res = compile_batch_in_staging(
+        &staging_dir,
+        bills,
+        settings,
+        db_path,
+        &typst_bin,
+        template_sources,
+    );
     let _ = std::fs::remove_dir_all(&staging_dir);
     res
 }
@@ -286,6 +319,18 @@ fn build_payload<'a>(
         total_amount_inr: format_inr_compact(bill.total_amount),
         total_amount_plain: format!("₹{:.2}", bill.total_amount),
         total_amount_words: &bill.total_amount_words,
+        deductions_present: bill.it_deduction
+            + bill.cess_deduction
+            + bill.cgst_deduction
+            + bill.sgst_deduction
+            + bill.sd_deduction
+            > 0.0,
+        it_deduction_inr: format_inr_compact(bill.it_deduction),
+        cess_deduction_inr: format_inr_compact(bill.cess_deduction),
+        cgst_deduction_inr: format_inr_compact(bill.cgst_deduction),
+        sgst_deduction_inr: format_inr_compact(bill.sgst_deduction),
+        sd_deduction_inr: format_inr_compact(bill.sd_deduction),
+        net_amount_inr: format_inr_compact(bill.net_amount),
         beneficiary_count: bill.beneficiaries.len(),
         beneficiaries: bill
             .beneficiaries
@@ -313,7 +358,21 @@ fn build_payload<'a>(
     }
 }
 
-fn load_template_source(bill_type: &str, settings: &AppSettings) -> (&'static str, String) {
+fn load_template_source(
+    bill_type: &str,
+    settings: &AppSettings,
+    template_sources: &HashMap<String, String>,
+) -> (String, String) {
+    if let Some(source) = template_sources
+        .get(bill_type)
+        .filter(|source| !source.trim().is_empty())
+    {
+        let safe_code: String = bill_type
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        return (format!("custom_{}.typ", safe_code), source.clone());
+    }
     let (typ_filename, default_tpl) = template_for_bill_type(bill_type);
     let custom_tpl_path = if !settings.output_base_dir.trim().is_empty() {
         Some(
@@ -329,10 +388,15 @@ fn load_template_source(bill_type: &str, settings: &AppSettings) -> (&'static st
     } else {
         default_tpl.to_string()
     };
-    (typ_filename, source)
+    (typ_filename.to_string(), source)
 }
 
-fn run_typst_compile(folder: &Path, typ_path: &Path, pdf_path: &Path, typst_bin: &Path) -> Result<Vec<u8>, String> {
+fn run_typst_compile(
+    folder: &Path,
+    typ_path: &Path,
+    pdf_path: &Path,
+    typst_bin: &Path,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(typst_bin);
     cmd.arg("compile")
         .arg(typ_path)
@@ -364,6 +428,7 @@ fn compile_batch_in_staging(
     settings: &AppSettings,
     db_path: &Path,
     typst_bin: &Path,
+    template_sources: &HashMap<String, String>,
 ) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
     let emblem_file = if let Some((ext, bytes)) = resolve_emblem_bytes(settings, db_path) {
         let filename = format!("emblem.{}", ext);
@@ -384,7 +449,8 @@ fn compile_batch_in_staging(
         std::fs::write(folder.join(&json_name), json_str)
             .map_err(|e| format!("Failed writing {}: {}", json_name, e))?;
 
-        let (_, template_source) = load_template_source(&bill.bill_type, settings);
+        let (_, template_source) =
+            load_template_source(&bill.bill_type, settings, template_sources);
         let patched = template_source.replace(
             "json(\"sanction_data.json\")",
             &format!("json(\"{}\")", json_name),
@@ -421,9 +487,11 @@ fn compile_in_staging(
     bill: &BillDetail,
     settings: &AppSettings,
     db_path: &Path,
+    template_sources: &HashMap<String, String>,
 ) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
     let json_path = folder.join("sanction_data.json");
-    let (typ_filename, template_source) = load_template_source(&bill.bill_type, settings);
+    let (typ_filename, template_source) =
+        load_template_source(&bill.bill_type, settings, template_sources);
     let typ_path = folder.join(typ_filename);
     let pdf_path = folder.join("sanction_order.pdf");
 
@@ -501,6 +569,13 @@ mod tests {
             typst_binary_path: "".into(),
             default_fy: "2026-2027".into(),
         };
+        let custom_template = "#let data = json(\"sanction_data.json\")".to_string();
+        let assigned_templates =
+            std::collections::HashMap::from([("WORKS".to_string(), custom_template.clone())]);
+        let (template_name, template_source) =
+            load_template_source("WORKS", &settings, &assigned_templates);
+        assert_eq!(template_name, "custom_WORKS.typ");
+        assert_eq!(template_source, custom_template);
 
         let mut batch_bills = Vec::new();
         for (bill_no, btype) in [
@@ -519,6 +594,12 @@ mod tests {
                 financial_year: "2026-2027".into(),
                 purpose_text: "".into(),
                 total_amount: 10826.0,
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                net_amount: 10826.0,
                 total_amount_words: "Rupees Ten Thousand Eight Hundred Twenty Six Only".into(),
                 beneficiaries: vec![BeneficiaryRow {
                     id: 1,

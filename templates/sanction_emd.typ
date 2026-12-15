@@ -98,6 +98,22 @@
 )
 
 #v(2pt)
+#if data.deductions_present [
+  #table(
+    columns: (1fr, 105pt),
+    align: (left, right),
+    stroke: none,
+    inset: (x: 5pt, y: 2pt),
+    [Income Tax (IT)], [#data.it_deduction_inr],
+    [CESS], [#data.cess_deduction_inr],
+    [CGST], [#data.cgst_deduction_inr],
+    [SGST], [#data.sgst_deduction_inr],
+    [Security Deposit (SD)], [#data.sd_deduction_inr],
+    table.hline(stroke: 0.6pt + luma(140)),
+    [*Net Payable*], [*#data.net_amount_inr*],
+  )
+  #v(2pt)
+]
 #block(breakable: false, width: 100%)[
   #par(justify: false)[#data.total_amount_words]
   #v(28pt)

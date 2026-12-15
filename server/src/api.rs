@@ -1,7 +1,7 @@
 use crate::access_import::{import_access_csvs, import_access_file};
 use crate::bill_excel::{
-    import_standard_batch_excel, parse_emd_excel_rows, parse_pba_excel_rows,
-    sample_emd_rows_excel, sample_pba_rows_excel, sample_standard_batch_excel,
+    import_standard_batch_excel, parse_emd_excel_rows, parse_pba_excel_rows, sample_emd_rows_excel,
+    sample_pba_rows_excel, sample_standard_batch_excel,
 };
 use crate::db;
 use crate::excel_export::{
@@ -10,26 +10,28 @@ use crate::excel_export::{
 };
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
-    BatchBillImportSummary, BeneficiaryInput, BillDetail, BillSummary, CreateBillRequest,
-    DashboardStats, DatabaseRestoreSummary, DatabaseStatus, EmdBeneficiaryReportRow, HoaMaster,
-    ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview,
-    SanctionPdfResult, WbjitMgnregaReport,
+    BatchBillImportSummary, BeneficiaryInput, BillDetail, BillSummary, BillTypeConfig,
+    CreateBillRequest, DashboardStats, DatabaseRestoreSummary, DatabaseStatus,
+    DeactivateBillTypeRequest, EmdBeneficiaryReportRow, HoaMaster, ManualAllotmentInput,
+    ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview, SanctionPdfResult,
+    UpdateBillRequest, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
 use crate::sanction_pdf::{
-    generate_batch_sanction_pdf_bytes, generate_sanction_order_pdf_bytes, resolve_emblem_bytes,
-    sanitize_windows_name,
+    generate_batch_sanction_pdf_bytes_with_templates,
+    generate_sanction_order_pdf_bytes_with_templates, resolve_emblem_bytes, sanitize_windows_name,
 };
 use crate::AppState;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -64,7 +66,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/allotments", get(list_allotments))
         .route(
             "/api/bills",
-            get(list_bills).post(create_bill).delete(delete_bill),
+            get(list_bills)
+                .post(create_bill)
+                .put(update_bill)
+                .delete(delete_bill),
         )
         .route("/api/bills/detail", get(get_bill_detail))
         .route("/api/bills/batch-excel", post(upload_standard_batch_excel))
@@ -74,22 +79,48 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/templates/excel/standard-batch",
             get(download_sample_standard_excel),
         )
-        .route("/api/templates/excel/emd-rows", get(download_sample_emd_excel))
-        .route("/api/templates/excel/pba-rows", get(download_sample_pba_excel))
+        .route(
+            "/api/templates/excel/emd-rows",
+            get(download_sample_emd_excel),
+        )
+        .route(
+            "/api/templates/excel/pba-rows",
+            get(download_sample_pba_excel),
+        )
         .route(
             "/api/bills/sanction-pdf",
             post(generate_sanction_pdf).get(download_sanction_pdf),
         )
-        .route("/api/bills/sanction-pdf/batch", post(download_batch_sanction_pdf))
+        .route(
+            "/api/bills/sanction-pdf/batch",
+            post(download_batch_sanction_pdf),
+        )
         .route("/api/export/closing-balance", get(export_closing_balance))
         .route("/api/export/bill-register", get(export_bill_register))
-        .route("/api/reports/emd-beneficiaries", get(get_emd_beneficiaries_report))
-        .route("/api/reports/pba-beneficiaries", get(get_pba_beneficiaries_report))
+        .route(
+            "/api/reports/emd-beneficiaries",
+            get(get_emd_beneficiaries_report),
+        )
+        .route(
+            "/api/reports/pba-beneficiaries",
+            get(get_pba_beneficiaries_report),
+        )
         .route("/api/reports/wbjit-mgnrega", get(get_wbjit_mgnrega_report))
-        .route("/api/export/emd-beneficiaries", get(export_emd_beneficiaries_excel))
-        .route("/api/export/pba-beneficiaries", get(export_pba_beneficiaries_excel))
+        .route(
+            "/api/export/emd-beneficiaries",
+            get(export_emd_beneficiaries_excel),
+        )
+        .route(
+            "/api/export/pba-beneficiaries",
+            get(export_pba_beneficiaries_excel),
+        )
         .route("/api/export/wbjit-mgnrega", get(export_wbjit_mgnrega_excel))
         .route("/api/settings", get(get_settings).put(save_settings))
+        .route("/api/bill-types", get(list_bill_types).post(save_bill_type))
+        .route(
+            "/api/bill-types/{code}/deactivate",
+            post(deactivate_bill_type),
+        )
         .route("/api/settings/emblem", get(get_emblem).post(upload_emblem))
         .route("/api/database/path", get(get_database_path))
         .route("/api/database/status", get(get_database_status))
@@ -97,7 +128,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/database/backup-now", post(run_backup_now))
         .route("/api/database/restore", post(restore_database))
         .route("/api/database/import-access", post(import_access_database))
-        .route("/api/database/import-access-file", post(import_access_file_handler))
+        .route(
+            "/api/database/import-access-file",
+            post(import_access_file_handler),
+        )
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
         .fallback(serve_frontend)
@@ -127,7 +161,9 @@ async fn get_dashboard_stats(
 ) -> ApiResult<DashboardStats> {
     let fy = q.fy.unwrap_or_default();
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::get_dashboard_stats(&conn, &fy).map(Json).map_err(db_err)
+    db::get_dashboard_stats(&conn, &fy)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn list_financial_years(State(state): State<Arc<AppState>>) -> ApiResult<Vec<String>> {
@@ -303,6 +339,14 @@ async fn create_bill(
     db::create_bill(&mut conn, &req).map(Json).map_err(db_err)
 }
 
+async fn update_bill(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateBillRequest>,
+) -> ApiResult<BillDetail> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::update_bill(&mut conn, &req).map(Json).map_err(db_err)
+}
+
 async fn list_bills(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FyQuery>,
@@ -428,14 +472,20 @@ async fn generate_sanction_pdf(
     State(state): State<Arc<AppState>>,
     Query(q): Query<BillQuery>,
 ) -> ApiResult<SanctionPdfResult> {
-    let (bill, settings) = {
+    let (bill, settings, templates) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
         let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
         let settings = db::get_settings(&conn).map_err(db_err)?;
-        (bill, settings)
+        let templates = bill_template_sources(&conn)?;
+        (bill, settings, templates)
     };
-    let (_, res) =
-        generate_sanction_order_pdf_bytes(&bill, &settings, &state.db_path).map_err(db_err)?;
+    let (_, res) = generate_sanction_order_pdf_bytes_with_templates(
+        &bill,
+        &settings,
+        &state.db_path,
+        &templates,
+    )
+    .map_err(db_err)?;
     Ok(Json(res))
 }
 
@@ -449,16 +499,25 @@ async fn download_sanction_pdf(
     State(state): State<Arc<AppState>>,
     Query(q): Query<SanctionPdfQuery>,
 ) -> Result<Response, (StatusCode, String)> {
-    let (bill, settings) = {
+    let (bill, settings, templates) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
         let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
         let settings = db::get_settings(&conn).map_err(db_err)?;
-        (bill, settings)
+        let templates = bill_template_sources(&conn)?;
+        (bill, settings, templates)
     };
-    let (pdf_bytes, res) =
-        generate_sanction_order_pdf_bytes(&bill, &settings, &state.db_path).map_err(db_err)?;
+    let (pdf_bytes, res) = generate_sanction_order_pdf_bytes_with_templates(
+        &bill,
+        &settings,
+        &state.db_path,
+        &templates,
+    )
+    .map_err(db_err)?;
     let bytes = pdf_bytes.ok_or((StatusCode::NOT_FOUND, res.message))?;
-    let filename = format!("Sanction_Order_{}.pdf", sanitize_windows_name(&bill.bill_no));
+    let filename = format!(
+        "Sanction_Order_{}.pdf",
+        sanitize_windows_name(&bill.bill_no)
+    );
     let is_inline = matches!(q.inline.as_deref(), Some("1") | Some("true"));
     let disposition = if is_inline {
         format!("inline; filename=\"{}\"", filename)
@@ -488,18 +547,24 @@ async fn download_batch_sanction_pdf(
     if payload.bill_nos.is_empty() {
         return Err(db_err("Select at least one bill.".to_string()));
     }
-    let (bills, settings) = {
+    let (bills, settings, templates) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
         let settings = db::get_settings(&conn).map_err(db_err)?;
+        let templates = bill_template_sources(&conn)?;
         let mut bills = Vec::with_capacity(payload.bill_nos.len());
         for bno in &payload.bill_nos {
             bills.push(db::get_bill_detail(&conn, bno).map_err(db_err)?);
         }
-        (bills, settings)
+        (bills, settings, templates)
     };
 
-    let (pdf_bytes, res) =
-        generate_batch_sanction_pdf_bytes(&bills, &settings, &state.db_path).map_err(db_err)?;
+    let (pdf_bytes, res) = generate_batch_sanction_pdf_bytes_with_templates(
+        &bills,
+        &settings,
+        &state.db_path,
+        &templates,
+    )
+    .map_err(db_err)?;
     let bytes = pdf_bytes.ok_or((StatusCode::NOT_FOUND, res.message))?;
     let filename = format!("Sanction_Orders_Batch_{}_Bills.pdf", bills.len());
     let disposition = if payload.inline {
@@ -515,6 +580,20 @@ async fn download_batch_sanction_pdf(
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(bytes))
         .map_err(|e| internal_err(e.to_string()))
+}
+
+fn bill_template_sources(
+    conn: &rusqlite::Connection,
+) -> Result<HashMap<String, String>, (StatusCode, String)> {
+    db::list_bill_types(conn, true)
+        .map(|types| {
+            types
+                .into_iter()
+                .filter(|t| !t.template_source.trim().is_empty())
+                .map(|t| (t.code, t.template_source))
+                .collect()
+        })
+        .map_err(db_err)
 }
 
 async fn export_closing_balance(
@@ -565,7 +644,9 @@ async fn get_emd_beneficiaries_report(
 ) -> ApiResult<Vec<EmdBeneficiaryReportRow>> {
     let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::report_emd_beneficiaries(&conn, &fy).map(Json).map_err(db_err)
+    db::report_emd_beneficiaries(&conn, &fy)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn get_pba_beneficiaries_report(
@@ -574,7 +655,9 @@ async fn get_pba_beneficiaries_report(
 ) -> ApiResult<Vec<PbaBeneficiaryReportRow>> {
     let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::report_pba_beneficiaries(&conn, &fy).map(Json).map_err(db_err)
+    db::report_pba_beneficiaries(&conn, &fy)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn get_wbjit_mgnrega_report(
@@ -583,7 +666,9 @@ async fn get_wbjit_mgnrega_report(
 ) -> ApiResult<WbjitMgnregaReport> {
     let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    db::report_wbjit_mgnrega(&conn, &fy).map(Json).map_err(db_err)
+    db::report_wbjit_mgnrega(&conn, &fy)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn export_emd_beneficiaries_excel(
@@ -658,6 +743,31 @@ async fn save_settings(
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
     db::save_settings(&mut conn, &settings).map_err(db_err)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_bill_types(State(state): State<Arc<AppState>>) -> ApiResult<Vec<BillTypeConfig>> {
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::list_bill_types(&conn, true).map(Json).map_err(db_err)
+}
+
+async fn save_bill_type(
+    State(state): State<Arc<AppState>>,
+    Json(bill_type): Json<BillTypeConfig>,
+) -> ApiResult<Vec<BillTypeConfig>> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::save_bill_type(&mut conn, &bill_type).map_err(db_err)?;
+    db::list_bill_types(&conn, true).map(Json).map_err(db_err)
+}
+
+async fn deactivate_bill_type(
+    State(state): State<Arc<AppState>>,
+    Path(code): Path<String>,
+    Json(req): Json<DeactivateBillTypeRequest>,
+) -> ApiResult<usize> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::deactivate_bill_type(&mut conn, &code, &req)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn get_emblem(State(state): State<Arc<AppState>>) -> Result<Response, (StatusCode, String)> {
@@ -782,7 +892,9 @@ async fn run_backup_now(State(state): State<Arc<AppState>>) -> ApiResult<TextOut
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
     let path = db::run_daily_auto_backup(&conn, true)
         .map_err(db_err)?
-        .ok_or_else(|| db_err("Configure an Auto-Backup Folder first, or use Download Backup (.db).".into()))?;
+        .ok_or_else(|| {
+            db_err("Configure an Auto-Backup Folder first, or use Download Backup (.db).".into())
+        })?;
     Ok(Json(TextOutput { result: path }))
 }
 
@@ -807,7 +919,9 @@ async fn restore_database(
 
     let bytes = file_bytes.ok_or_else(|| db_err("Please select a .db backup file.".into()))?;
     if !bytes.starts_with(b"SQLite format 3\0") {
-        return Err(db_err("Selected file is not a valid SQLite (.db) database.".into()));
+        return Err(db_err(
+            "Selected file is not a valid SQLite (.db) database.".into(),
+        ));
     }
 
     let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
@@ -855,7 +969,10 @@ async fn restore_database(
         if let Ok(reopened) = db::open_and_init_db(&state.db_path) {
             *db_guard = reopened;
         }
-        return Err(internal_err(format!("Failed replacing database file: {}", err)));
+        return Err(internal_err(format!(
+            "Failed replacing database file: {}",
+            err
+        )));
     }
     let _ = std::fs::remove_file(&temp_upload);
 
@@ -903,8 +1020,8 @@ async fn import_access_database(
         }
     }
 
-    let bills_bytes = bills_csv
-        .ok_or_else(|| db_err("Please select the exported tblBills CSV file.".into()))?;
+    let bills_bytes =
+        bills_csv.ok_or_else(|| db_err("Please select the exported tblBills CSV file.".into()))?;
     let ben_bytes = ben_csv
         .ok_or_else(|| db_err("Please select the exported tblBeneficiaries CSV file.".into()))?;
 
@@ -945,7 +1062,9 @@ async fn import_access_file_handler(
         .unwrap_or("accdb")
         .to_ascii_lowercase();
     if ext != "accdb" && ext != "mdb" {
-        return Err(db_err("Only .accdb or .mdb Access database files are supported.".into()));
+        return Err(db_err(
+            "Only .accdb or .mdb Access database files are supported.".into(),
+        ));
     }
 
     let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);

@@ -19,6 +19,7 @@ import type {
   BillAllotmentChargeInput,
   BillDetail,
   BillType,
+  BillTypeConfig,
   HoaMaster,
 } from "../types/wbifms";
 import {
@@ -58,6 +59,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [hoaDropdownOpen, setHoaDropdownOpen] = useState(false);
 
   const [billType, setBillType] = useState<BillType>("STANDARD");
+  const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
+  const activeBillTypes = billTypes.filter((type) => type.active);
+  const selectedBillType = billTypes.find((type) => type.code === billType);
+  const entryMode = selectedBillType?.entry_mode ?? "STANDARD";
   const [fy, setFy] = useState(
     financialYear === "ALL" ? currentIndianFY() : financialYear
   );
@@ -66,6 +71,11 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [sanctionOrderNo, setSanctionOrderNo] = useState("");
   const [sanctionDate, setSanctionDate] = useState(todayDDMMYYYY());
   const [purposeText, setPurposeText] = useState("");
+  const [itDeduction, setItDeduction] = useState(0);
+  const [cessDeduction, setCessDeduction] = useState(0);
+  const [cgstDeduction, setCgstDeduction] = useState(0);
+  const [sgstDeduction, setSgstDeduction] = useState(0);
+  const [sdDeduction, setSdDeduction] = useState(0);
   const [showBulkPaste, setShowBulkPaste] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [formatAsPba, setFormatAsPba] = useState(true);
@@ -89,6 +99,14 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
 
   useEffect(() => {
     api.listHoas().then(setHoas).catch(() => {});
+    api.listBillTypes()
+      .then((types) => {
+        setBillTypes(types);
+        if (!types.some((type) => type.active && type.code === billType)) {
+          setBillType(types.find((type) => type.active)?.code ?? "");
+        }
+      })
+      .catch((err) => onNotify(`Failed loading bill types: ${String(err)}`, "error"));
   }, []);
 
   useEffect(() => {
@@ -145,6 +163,12 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       ) / 100,
     [charges]
   );
+  const deductionTotal =
+    (Number(itDeduction) || 0) +
+    (Number(cessDeduction) || 0) +
+    (Number(cgstDeduction) || 0) +
+    (Number(sgstDeduction) || 0) +
+    (Number(sdDeduction) || 0);
 
   const balanceMap = useMemo(() => {
     const map = new Map<string, AllotmentRecord>();
@@ -176,6 +200,8 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     beneficiaryTotal > 0;
   const canSubmit =
     beneficiaryTotal > 0 &&
+    deductionTotal <= beneficiaryTotal &&
+    Boolean(billType) &&
     (!hasActiveCharges || totalsMatch) &&
     (overdraftItems.length === 0 || allowOverdraft);
 
@@ -293,6 +319,11 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         hoa_accounting: selectedHoa,
         financial_year: fy.trim(),
         purpose_text: purposeText.trim(),
+        it_deduction: Number(itDeduction) || 0,
+        cess_deduction: Number(cessDeduction) || 0,
+        cgst_deduction: Number(cgstDeduction) || 0,
+        sgst_deduction: Number(sgstDeduction) || 0,
+        sd_deduction: Number(sdDeduction) || 0,
         beneficiaries: beneficiaries.map((b) => ({
           ...b,
           amount: Number(b.amount) || 0,
@@ -333,6 +364,12 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       // Reset bill number & rows for quick next entry
       setBillNo("");
       setSanctionOrderNo("");
+      setPurposeText("");
+      setItDeduction(0);
+      setCessDeduction(0);
+      setCgstDeduction(0);
+      setSgstDeduction(0);
+      setSdDeduction(0);
       setBeneficiaries([emptyBeneficiary()]);
       setCharges([
         {
@@ -364,51 +401,21 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         </div>
 
         {/* Bill Type Switcher */}
-        <div className="inline-flex rounded-lg border border-slate-300 bg-white p-1">
-          <button
-            type="button"
-            onClick={() => setBillType("STANDARD")}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              billType === "STANDARD"
-                ? "bg-navy-900 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            Standard / Transfer
-          </button>
-          <button
-            type="button"
-            onClick={() => setBillType("BENEFICIARY")}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              billType === "BENEFICIARY"
-                ? "bg-indigo-700 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            Beneficiary List (PBA)
-          </button>
-          <button
-            type="button"
-            onClick={() => setBillType("EMD")}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              billType === "EMD"
-                ? "bg-teal-700 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            EMD Refund
-          </button>
-          <button
-            type="button"
-            onClick={() => setBillType("WBJIT")}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-              billType === "WBJIT"
-                ? "bg-amber-700 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            WBJIT Bills
-          </button>
+        <div className="flex flex-wrap gap-1 rounded-lg border border-slate-300 bg-white p-1">
+          {activeBillTypes.map((type) => (
+            <button
+              key={type.code}
+              type="button"
+              onClick={() => setBillType(type.code)}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                billType === type.code
+                  ? "bg-navy-900 text-white"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {type.display_name}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -647,9 +654,9 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Purpose / Subject Text{" "}
                 <span className="font-normal text-slate-400">
-                  {billType === "BENEFICIARY"
+                  {entryMode === "BENEFICIARY"
                     ? "(used in: for the purpose of <Purpose> in favour of Nnos beneficiaries)"
-                    : billType === "EMD"
+                    : entryMode === "EMD"
                     ? "(optional — leave blank for auto summary of challans & agencies)"
                     : "(optional — leave blank for 'purpose as mentioned below')"}
                 </span>
@@ -658,9 +665,9 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                 value={purposeText}
                 onChange={(e) => setPurposeText(e.target.value)}
                 placeholder={
-                  billType === "EMD"
+                  entryMode === "EMD"
                     ? "Leave blank for auto: Release of Earnest Money of N challans in favour of M nos agencies"
-                    : billType === "BENEFICIARY"
+                    : entryMode === "BENEFICIARY"
                     ? "e.g. PBA 2nd instalment"
                     : "Leave blank or enter custom Purpose line"
                 }
@@ -670,17 +677,53 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
           </div>
         </div>
 
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-slate-800 text-sm">Bill Deductions</h3>
+              <p className="text-xs text-slate-500">Enter amounts in rupees; SD is optional. Net payable is gross less deductions.</p>
+            </div>
+            <span className="text-xs font-mono text-slate-600">
+              Net: {formatINR(Math.max(0, beneficiaryTotal - deductionTotal))}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            {([
+              ["IT", itDeduction, setItDeduction],
+              ["CESS", cessDeduction, setCessDeduction],
+              ["CGST", cgstDeduction, setCgstDeduction],
+              ["SGST", sgstDeduction, setSgstDeduction],
+              ["SD (optional)", sdDeduction, setSdDeduction],
+            ] as const).map(([label, value, setter]) => (
+              <label key={label} className="text-xs font-medium text-slate-700">
+                {label}
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={value}
+                  onChange={(e) => setter(Number(e.target.value) || 0)}
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </label>
+            ))}
+          </div>
+          {deductionTotal > beneficiaryTotal && (
+            <p className="text-xs text-red-700">Deductions cannot exceed the gross bill amount.</p>
+          )}
+        </div>
+
         {/* Section 2: Beneficiaries Grid */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold text-slate-800 text-sm">
-              1. {billType === "EMD" ? "Agencies / Challan Details" : "Description / Payees"}{" "}
+              1. {entryMode === "EMD" ? "Agencies / Challan Details" : "Description / Payees"}{" "}
               <span className="text-xs font-normal text-slate-500">
                 ({beneficiaries.length} {beneficiaries.length === 1 ? "row" : "rows"})
               </span>
             </h3>
             <div className="flex flex-wrap items-center gap-2">
-              {billType === "EMD" && (
+              {entryMode === "EMD" && (
                 <>
                   <button
                     type="button"
@@ -711,7 +754,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                   </button>
                 </>
               )}
-              {billType === "BENEFICIARY" && (
+              {entryMode === "BENEFICIARY" && (
                 <>
                   <button
                     type="button"
@@ -760,7 +803,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             </div>
           </div>
 
-          {showBulkPaste && billType === "BENEFICIARY" && (
+          {showBulkPaste && entryMode === "BENEFICIARY" && (
             <div className="bg-indigo-50/60 border border-indigo-200 rounded-lg p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
                 <span>
@@ -841,13 +884,13 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                 key={idx}
                 className="grid grid-cols-12 gap-2 items-center bg-slate-50/70 p-2 rounded-lg border border-slate-200/80"
               >
-                <div className={billType === "EMD" ? "col-span-3" : "col-span-8"}>
+                <div className={entryMode === "EMD" ? "col-span-3" : "col-span-8"}>
                   <input
                     required
                     placeholder={
-                      billType === "EMD"
+                      entryMode === "EMD"
                         ? "Agency Name"
-                        : billType === "BENEFICIARY"
+                        : entryMode === "BENEFICIARY"
                         ? "PBA BENEFICIARY ID- ... NAME- ..."
                         : "Description (e.g. SD AND CESS TRANSFER TO HOLDING A/C)"
                     }
@@ -861,7 +904,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                   />
                 </div>
 
-                {billType === "EMD" && (
+                {entryMode === "EMD" && (
                   <>
                     <div className="col-span-2">
                       <input
@@ -902,7 +945,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                   </>
                 )}
 
-                <div className={billType === "EMD" ? "col-span-2" : "col-span-3"}>
+                <div className={entryMode === "EMD" ? "col-span-2" : "col-span-3"}>
                   <input
                     required
                     type="number"
