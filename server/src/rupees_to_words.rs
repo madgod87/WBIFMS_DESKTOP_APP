@@ -152,6 +152,11 @@ pub fn format_inr(amount: f64) -> String {
     }
 }
 
+/// Formats a numeric rupee amount with Indian comma grouping and no space after `₹` (e.g., `₹42,00,000.00`).
+pub fn format_inr_compact(amount: f64) -> String {
+    format_inr(amount).replace("₹ ", "₹")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

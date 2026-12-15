@@ -19,6 +19,10 @@ fn main() {
     let conn = db::open_and_init_db(&db_path)
         .expect("Failed to initialize WBIFMS SQLite database");
 
+    if let Err(err) = db::run_daily_auto_backup(&conn, false) {
+        eprintln!("Daily auto-backup warning: {}", err);
+    }
+
     let app_state = Arc::new(AppState {
         db: Mutex::new(conn),
         db_path,

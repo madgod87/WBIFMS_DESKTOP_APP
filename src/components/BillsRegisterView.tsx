@@ -2,13 +2,12 @@ import React, { useEffect, useState } from "react";
 import {
   Search,
   Trash2,
-  FileText,
-  FolderOpen,
+  Download,
   Printer,
   FileSpreadsheet,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { BillDetail, BillSummary } from "../types/wbifms";
+import type { BillDetail, BillSummary, BillType } from "../types/wbifms";
 import { formatINR } from "../utils/format";
 
 interface BillsRegisterViewProps {
@@ -26,6 +25,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 }) => {
   const [bills, setBills] = useState<BillSummary[]>([]);
   const [search, setSearch] = useState("");
+  const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   const loadBills = async () => {
@@ -90,11 +90,17 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   };
 
   const filtered = bills.filter((b) => {
-    const q = search.toLowerCase();
+    if (billTypeFilter !== "ALL" && b.bill_type !== billTypeFilter) {
+      return false;
+    }
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
     return (
       b.bill_no.toLowerCase().includes(q) ||
+      b.bill_type.toLowerCase().includes(q) ||
       b.sanction_order_no.toLowerCase().includes(q) ||
       b.hoa_accounting.toLowerCase().includes(q) ||
+      b.purpose_text.toLowerCase().includes(q) ||
       b.allotment_keys_csv.toLowerCase().includes(q)
     );
   });
@@ -118,18 +124,31 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <span className="text-sm font-semibold text-slate-700">
             {filtered.length} Bill(s)
           </span>
-          <div className="relative w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              placeholder="Search Bill No, Sanction No, HOA, Allotment ID..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={billTypeFilter}
+              onChange={(e) => setBillTypeFilter(e.target.value as "ALL" | BillType)}
+              aria-label="Filter by Bill Type"
+              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
+            >
+              <option value="ALL">All Bill Types</option>
+              <option value="STANDARD">STANDARD</option>
+              <option value="BENEFICIARY">BENEFICIARY (PBA)</option>
+              <option value="EMD">EMD</option>
+            </select>
+            <div className="relative w-80">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                placeholder="Search Bill No, Type, Sanction No, HOA..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
           </div>
         </div>
 
@@ -166,6 +185,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                         className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                           b.bill_type === "EMD"
                             ? "bg-teal-100 text-teal-800"
+                            : b.bill_type === "BENEFICIARY"
+                            ? "bg-indigo-100 text-indigo-800"
                             : "bg-slate-100 text-slate-700"
                         }`}
                       >
@@ -188,29 +209,18 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                     <td className="py-2.5 px-3">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
-                          title="Print Preview / Save PDF"
+                          title="Print Preview / A4 PDF View"
                           onClick={() => handlePreview(b.bill_no)}
                           className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
                         >
                           <Printer className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          title="Compile Typst Sanction Order PDF"
+                          title="Download Sanction Order PDF"
                           onClick={() => handleRegeneratePdf(b.bill_no)}
                           className="p-1.5 rounded-md border border-teal-200 text-teal-700 hover:bg-teal-50"
                         >
-                          <FileText className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          title="Open Bill Folder in Explorer"
-                          onClick={() =>
-                            api
-                              .openBillFolder(b.bill_no)
-                              .catch((e) => onNotify(String(e), "error"))
-                          }
-                          className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
-                        >
-                          <FolderOpen className="w-3.5 h-3.5" />
+                          <Download className="w-3.5 h-3.5" />
                         </button>
 
                         {confirmDelete === b.bill_no ? (

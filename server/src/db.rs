@@ -13,7 +13,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create database folder: {}", e))?;
     }
-    let conn = Connection::open(db_path)
+    let mut conn = Connection::open(db_path)
         .map_err(|e| format!("Failed to open SQLite database: {}", e))?;
 
     conn.execute_batch(
@@ -47,7 +47,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
         CREATE TABLE IF NOT EXISTS bills (
             bill_no TEXT PRIMARY KEY,
             bill_date TEXT NOT NULL,
-            bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'EMD')),
+            bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'BENEFICIARY', 'EMD')),
             sanction_order_no TEXT NOT NULL DEFAULT '',
             sanction_date TEXT NOT NULL DEFAULT '',
             hoa_accounting TEXT NOT NULL,
@@ -92,7 +92,14 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        ",
+    )
+    .map_err(|e| format!("Failed to initialize database schema: {}", e))?;
 
+    migrate_bills_table_if_needed(&conn)?;
+
+    conn.execute_batch(
+        "
         CREATE VIEW IF NOT EXISTS v_allotment_balances AS
         SELECT
             a.allotment_key,
@@ -116,25 +123,240 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             GROUP BY allotment_key
         ) m ON m.allotment_key = a.allotment_key;
 
-        CREATE VIEW IF NOT EXISTS v_hoa_closing_balance AS
+        DROP VIEW IF EXISTS v_hoa_closing_balance;
+        CREATE VIEW v_hoa_closing_balance AS
+        WITH keys AS (
+            SELECT hoa_accounting, financial_year FROM allotments
+            UNION
+            SELECT hoa_accounting, financial_year FROM bills
+        ),
+        allot_agg AS (
+            SELECT
+                hoa_accounting,
+                financial_year,
+                COUNT(allotment_key) AS allotment_count,
+                SUM(allotted_amount) AS total_allotted,
+                SUM(withdrawal) AS total_withdrawal,
+                SUM(allotted_amount - withdrawal) AS total_net_allotted
+            FROM allotments
+            GROUP BY hoa_accounting, financial_year
+        ),
+        bill_agg AS (
+            SELECT
+                b.hoa_accounting,
+                b.financial_year,
+                SUM(ben.amount) AS total_billed
+            FROM bills b
+            JOIN beneficiaries ben ON ben.bill_no = b.bill_no
+            GROUP BY b.hoa_accounting, b.financial_year
+        )
         SELECT
-            hoa_accounting,
-            hoa_description,
-            financial_year,
-            COUNT(allotment_key) AS allotment_count,
-            ROUND(SUM(allotted_amount), 2) AS total_allotted,
-            ROUND(SUM(withdrawal), 2) AS total_withdrawal,
-            ROUND(SUM(net_allotted), 2) AS total_net_allotted,
-            ROUND(SUM(total_billed), 2) AS total_expenditure,
-            ROUND(SUM(remaining_balance), 2) AS closing_balance
-        FROM v_allotment_balances
-        GROUP BY hoa_accounting, hoa_description, financial_year;
+            k.hoa_accounting,
+            COALESCE(h.description, '') AS hoa_description,
+            k.financial_year,
+            COALESCE(a.allotment_count, 0) AS allotment_count,
+            ROUND(COALESCE(a.total_allotted, 0.0), 2) AS total_allotted,
+            ROUND(COALESCE(a.total_withdrawal, 0.0), 2) AS total_withdrawal,
+            ROUND(COALESCE(a.total_net_allotted, 0.0), 2) AS total_net_allotted,
+            ROUND(COALESCE(b.total_billed, 0.0), 2) AS total_expenditure,
+            ROUND(COALESCE(a.total_net_allotted, 0.0) - COALESCE(b.total_billed, 0.0), 2) AS closing_balance
+        FROM keys k
+        LEFT JOIN hoa_master h ON h.hoa_accounting = k.hoa_accounting
+        LEFT JOIN allot_agg a ON a.hoa_accounting = k.hoa_accounting AND a.financial_year = k.financial_year
+        LEFT JOIN bill_agg b ON b.hoa_accounting = k.hoa_accounting AND b.financial_year = k.financial_year;
         ",
     )
-    .map_err(|e| format!("Failed to initialize database schema: {}", e))?;
+    .map_err(|e| format!("Failed to initialize database views: {}", e))?;
 
     seed_default_settings(&conn)?;
+    normalize_existing_dates(&conn)?;
+    consolidate_canonical_hoas(&mut conn)?;
     Ok(conn)
+}
+
+fn consolidate_canonical_hoas(conn: &mut Connection) -> Result<(), String> {
+    let hoas: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT hoa_accounting, description FROM hoa_master")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        rows
+    };
+
+    let to_merge: Vec<(String, String, String)> = hoas
+        .into_iter()
+        .filter_map(|(old_hoa, desc)| {
+            let canonical = sanitize_hoa(&old_hoa);
+            if !canonical.is_empty() && canonical != old_hoa {
+                Some((old_hoa, canonical, desc))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if to_merge.is_empty() {
+        return Ok(());
+    }
+
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|e| e.to_string())?;
+
+    let res = (|| -> Result<(), String> {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        for (old_hoa, canonical, old_desc) in to_merge {
+            tx.execute(
+                "UPDATE bills SET hoa_accounting = ?1 WHERE hoa_accounting = ?2",
+                params![canonical, old_hoa],
+            )
+            .map_err(|e| format!("Failed migrating bills HOA '{}' -> '{}': {}", old_hoa, canonical, e))?;
+
+            let old_allots: Vec<(String, String)> = {
+                let mut astmt = tx
+                    .prepare("SELECT allotment_key, wbifms_allotment_id FROM allotments WHERE hoa_accounting = ?1")
+                    .map_err(|e| e.to_string())?;
+                let rows = astmt
+                    .query_map(params![old_hoa], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                rows
+            };
+
+            for (old_key, allot_id) in old_allots {
+                let new_key = format!("{}|{}", canonical, allot_id);
+                if new_key == old_key {
+                    tx.execute(
+                        "UPDATE allotments SET hoa_accounting = ?1 WHERE allotment_key = ?2",
+                        params![canonical, old_key],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    continue;
+                }
+                let target_exists: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM allotments WHERE allotment_key = ?1",
+                        params![new_key],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+
+                tx.execute(
+                    "UPDATE bill_allotment_map SET allotment_key = ?1 WHERE allotment_key = ?2",
+                    params![new_key, old_key],
+                )
+                .map_err(|e| e.to_string())?;
+
+                if target_exists > 0 {
+                    tx.execute(
+                        "DELETE FROM allotments WHERE allotment_key = ?1",
+                        params![old_key],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else {
+                    tx.execute(
+                        "UPDATE allotments SET allotment_key = ?1, hoa_accounting = ?2 WHERE allotment_key = ?3",
+                        params![new_key, canonical, old_key],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+
+            tx.execute(
+                "DELETE FROM hoa_master WHERE hoa_accounting = ?1",
+                params![old_hoa],
+            )
+            .map_err(|e| e.to_string())?;
+
+            tx.execute(
+                "INSERT INTO hoa_master (hoa_accounting, hoa_wbifms_raw, description)
+                 VALUES (?1, ?1, ?2)
+                 ON CONFLICT(hoa_accounting) DO UPDATE SET
+                    description = CASE WHEN hoa_master.description = '' THEN excluded.description ELSE hoa_master.description END",
+                params![canonical, old_desc],
+            )
+            .map_err(|e| format!("Failed consolidating HOA '{}': {}", canonical, e))?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    res
+}
+
+fn normalize_existing_dates(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        UPDATE bills SET bill_date = REPLACE(bill_date, '-', '/')
+            WHERE bill_date GLOB '[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]';
+        UPDATE bills SET sanction_date = REPLACE(sanction_date, '-', '/')
+            WHERE sanction_date GLOB '[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]';
+        UPDATE beneficiaries SET challan_date = REPLACE(challan_date, '-', '/')
+            WHERE challan_date GLOB '[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]';
+        UPDATE allotments SET allotment_date = REPLACE(allotment_date, '-', '/')
+            WHERE allotment_date GLOB '[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]';
+        ",
+    )
+    .map_err(|e| format!("Failed normalizing date formats: {}", e))?;
+    Ok(())
+}
+
+fn migrate_bills_table_if_needed(conn: &Connection) -> Result<(), String> {
+    let table_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bills'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    if let Some(sql) = table_sql {
+        if !sql.contains("'BENEFICIARY'") {
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = OFF;
+                BEGIN IMMEDIATE;
+                DROP VIEW IF EXISTS v_hoa_closing_balance;
+                DROP VIEW IF EXISTS v_allotment_balances;
+                CREATE TABLE bills_new (
+                    bill_no TEXT PRIMARY KEY,
+                    bill_date TEXT NOT NULL,
+                    bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'BENEFICIARY', 'EMD')),
+                    sanction_order_no TEXT NOT NULL DEFAULT '',
+                    sanction_date TEXT NOT NULL DEFAULT '',
+                    hoa_accounting TEXT NOT NULL,
+                    financial_year TEXT NOT NULL,
+                    purpose_text TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    FOREIGN KEY (hoa_accounting) REFERENCES hoa_master(hoa_accounting) ON UPDATE CASCADE
+                );
+                INSERT INTO bills_new (
+                    bill_no, bill_date, bill_type, sanction_order_no, sanction_date,
+                    hoa_accounting, financial_year, purpose_text, created_at
+                )
+                SELECT bill_no, bill_date, bill_type, sanction_order_no, sanction_date,
+                       hoa_accounting, financial_year, purpose_text, created_at
+                FROM bills;
+                DROP TABLE bills;
+                ALTER TABLE bills_new RENAME TO bills;
+                CREATE INDEX IF NOT EXISTS idx_bills_hoa_fy
+                    ON bills(hoa_accounting, financial_year);
+                COMMIT;
+                PRAGMA foreign_keys = ON;
+                ",
+            )
+            .map_err(|e| format!("Failed migrating bills table for BENEFICIARY type: {}", e))?;
+        }
+    }
+    Ok(())
 }
 
 fn current_indian_fy() -> String {
@@ -163,11 +385,16 @@ fn seed_default_settings(conn: &Connection) -> Result<(), String> {
     let default_dir = default_output_base_dir();
     let defaults = [
         ("output_base_dir", default_dir.as_str()),
-        ("office_name", "OFFICE OF THE BLOCK DEVELOPMENT OFFICER"),
-        ("office_address", "Krishnanagar, Nadia, West Bengal"),
+        ("office_name", "Office of the Block Development Officer"),
+        ("office_address", "Krishnagar-I Development Block, Nadia"),
+        ("office_email", "bdo.krishnagar1@gmail.com"),
         ("ddo_designation", "Block Development Officer"),
+        ("signature_office_name", "Krishnagar-I Dev. Block,"),
         ("ddo_code", "NADBDO001"),
-        ("treasury_name", "Krishnanagar Treasury-I"),
+        ("treasury_name", "Krishnagar-I Treasury"),
+        ("treasury_address", "Krishnagar, Nadia"),
+        ("emblem_path", ""),
+        ("auto_backup_dir", ""),
         ("typst_binary_path", ""),
         ("default_fy", default_fy.as_str()),
     ];
@@ -193,11 +420,16 @@ pub fn get_settings(conn: &Connection) -> Result<AppSettings, String> {
     let default_dir = default_output_base_dir();
     Ok(AppSettings {
         output_base_dir: fetch("output_base_dir", &default_dir),
-        office_name: fetch("office_name", "OFFICE OF THE BLOCK DEVELOPMENT OFFICER"),
-        office_address: fetch("office_address", "West Bengal"),
+        office_name: fetch("office_name", "Office of the Block Development Officer"),
+        office_address: fetch("office_address", "Krishnagar-I Development Block, Nadia"),
+        office_email: fetch("office_email", "bdo.krishnagar1@gmail.com"),
         ddo_designation: fetch("ddo_designation", "Block Development Officer"),
+        signature_office_name: fetch("signature_office_name", "Krishnagar-I Dev. Block,"),
         ddo_code: fetch("ddo_code", ""),
-        treasury_name: fetch("treasury_name", "District Treasury"),
+        treasury_name: fetch("treasury_name", "Krishnagar-I Treasury"),
+        treasury_address: fetch("treasury_address", "Krishnagar, Nadia"),
+        emblem_path: fetch("emblem_path", ""),
+        auto_backup_dir: fetch("auto_backup_dir", ""),
         typst_binary_path: fetch("typst_binary_path", ""),
         default_fy: fetch("default_fy", &current_indian_fy()),
     })
@@ -209,9 +441,14 @@ pub fn save_settings(conn: &mut Connection, settings: &AppSettings) -> Result<()
         ("output_base_dir", settings.output_base_dir.trim()),
         ("office_name", settings.office_name.trim()),
         ("office_address", settings.office_address.trim()),
+        ("office_email", settings.office_email.trim()),
         ("ddo_designation", settings.ddo_designation.trim()),
+        ("signature_office_name", settings.signature_office_name.trim()),
         ("ddo_code", settings.ddo_code.trim()),
         ("treasury_name", settings.treasury_name.trim()),
+        ("treasury_address", settings.treasury_address.trim()),
+        ("emblem_path", settings.emblem_path.trim()),
+        ("auto_backup_dir", settings.auto_backup_dir.trim()),
         ("typst_binary_path", settings.typst_binary_path.trim()),
         ("default_fy", settings.default_fy.trim()),
     ];
@@ -225,6 +462,108 @@ pub fn save_settings(conn: &mut Connection, settings: &AppSettings) -> Result<()
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub fn today_iso_date() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn get_last_backup_date(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key = 'last_backup_date'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_default()
+}
+
+pub fn record_backup_today(conn: &Connection) -> Result<String, String> {
+    let today = today_iso_date();
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES ('last_backup_date', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![today],
+    )
+    .map_err(|e| format!("Failed recording backup date: {}", e))?;
+    Ok(today)
+}
+
+/// Creates a self-contained, single-file cross-platform SQLite snapshot via `VACUUM INTO`.
+pub fn export_portable_backup_bytes(conn: &Connection) -> Result<Vec<u8>, String> {
+    let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let temp_db = std::env::temp_dir().join(format!("wbifms_portable_bak_{}.db", stamp));
+    if temp_db.exists() {
+        let _ = std::fs::remove_file(&temp_db);
+    }
+    conn.execute("VACUUM INTO ?1", params![temp_db.display().to_string()])
+        .map_err(|e| format!("SQLite VACUUM INTO backup failed: {}", e))?;
+    let bytes = std::fs::read(&temp_db)
+        .map_err(|e| format!("Failed reading portable backup file: {}", e));
+    let _ = std::fs::remove_file(&temp_db);
+    let data = bytes?;
+    let _ = record_backup_today(conn);
+    Ok(data)
+}
+
+/// Writes today's portable backup to `auto_backup_dir` if configured (skips if already created today unless `force` is true).
+pub fn run_daily_auto_backup(conn: &Connection, force: bool) -> Result<Option<String>, String> {
+    let settings = get_settings(conn)?;
+    let dir_str = settings.auto_backup_dir.trim();
+    if dir_str.is_empty() {
+        return Ok(None);
+    }
+    let dir = Path::new(dir_str);
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed creating auto-backup folder '{}': {}", dir.display(), e))?;
+
+    let today = today_iso_date();
+    let dest = dir.join(format!("wbifms_backup_{}.db", today));
+    if dest.exists() && !force {
+        let _ = record_backup_today(conn);
+        return Ok(None);
+    }
+
+    let tmp = dir.join(format!("wbifms_backup_{}.db.tmp", today));
+    if tmp.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    conn.execute("VACUUM INTO ?1", params![tmp.display().to_string()])
+        .map_err(|e| format!("Daily auto-backup failed: {}", e))?;
+    if dest.exists() {
+        let _ = std::fs::remove_file(&dest);
+    }
+    std::fs::rename(&tmp, &dest)
+        .map_err(|e| format!("Failed finalizing auto-backup '{}': {}", dest.display(), e))?;
+    let _ = record_backup_today(conn);
+    Ok(Some(dest.display().to_string()))
+}
+
+pub fn validate_backup_sqlite(path: &Path) -> Result<(i64, i64, i64), String> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("Not a valid SQLite database: {}", e))?;
+
+    let check_table = |name: &str| -> Result<i64, String> {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if exists == 0 {
+            return Err(format!("Uploaded .db is missing required table '{}'.", name));
+        }
+        conn.query_row(&format!("SELECT COUNT(*) FROM {}", name), [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    };
+
+    let hoas = check_table("hoa_master")?;
+    let allotments = check_table("allotments")?;
+    let bills = check_table("bills")?;
+    Ok((hoas, allotments, bills))
 }
 
 pub fn list_financial_years(conn: &Connection) -> Result<Vec<String>, String> {
@@ -646,18 +985,15 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         return Err("Bill Number is required.".to_string());
     }
     let bill_type = req.bill_type.trim().to_uppercase();
-    if bill_type != "STANDARD" && bill_type != "EMD" {
-        return Err("Bill Type must be STANDARD or EMD.".to_string());
+    if bill_type != "STANDARD" && bill_type != "BENEFICIARY" && bill_type != "EMD" {
+        return Err("Bill Type must be STANDARD, BENEFICIARY, or EMD.".to_string());
     }
     let hoa = sanitize_hoa(&req.hoa_accounting);
     if hoa.is_empty() {
         return Err("Head of Account is required.".to_string());
     }
     if req.beneficiaries.is_empty() {
-        return Err("At least one beneficiary row is required.".to_string());
-    }
-    if req.allotment_charges.is_empty() {
-        return Err("At least one Allotment / Sanction ID must be charged.".to_string());
+        return Err("At least one beneficiary / description row is required.".to_string());
     }
 
     // Exact integer paise checks to eliminate floating point drift
@@ -666,8 +1002,14 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         .iter()
         .map(|b| (b.amount * 100.0).round() as i64)
         .sum();
-    let charge_total_paise: i64 = req
+
+    let active_charges: Vec<_> = req
         .allotment_charges
+        .iter()
+        .filter(|c| !c.allotment_key.trim().is_empty() && c.amount_charged > 0.0)
+        .collect();
+
+    let charge_total_paise: i64 = active_charges
         .iter()
         .map(|c| (c.amount_charged * 100.0).round() as i64)
         .sum();
@@ -675,7 +1017,7 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
     if ben_total_paise <= 0 {
         return Err("Total beneficiary amount must be greater than ₹0.".to_string());
     }
-    if ben_total_paise != charge_total_paise {
+    if charge_total_paise > 0 && ben_total_paise != charge_total_paise {
         return Err(format!(
             "Mismatch: Beneficiary total (₹{:.2}) does not equal Allotment charge total (₹{:.2}).",
             ben_total_paise as f64 / 100.0,
@@ -684,6 +1026,14 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
     }
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    // Ensure HOA exists in hoa_master before inserting bill FK
+    tx.execute(
+        "INSERT OR IGNORE INTO hoa_master (hoa_accounting, hoa_wbifms_raw, description)
+         VALUES (?1, ?1, '')",
+        params![hoa],
+    )
+    .map_err(|e| format!("Failed registering HOA '{}': {}", hoa, e))?;
 
     // Check duplicate bill_no
     let exists: i64 = tx
@@ -697,11 +1047,11 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         return Err(format!("Bill No '{}' already exists.", bill_no));
     }
 
-    // Overdraft check against live balances inside the same transaction (aggregated by allotment_key)
-    if !req.allow_overdraft {
+    // Overdraft check against live balances when allotment charges are provided
+    if charge_total_paise > 0 && !req.allow_overdraft {
         let mut requested_by_key: std::collections::BTreeMap<String, i64> =
             std::collections::BTreeMap::new();
-        for charge in &req.allotment_charges {
+        for charge in &active_charges {
             let key = charge.allotment_key.trim().to_string();
             let req_paise = (charge.amount_charged * 100.0).round() as i64;
             if req_paise > 0 {
@@ -770,11 +1120,8 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         .map_err(|e| format!("Failed inserting beneficiary: {}", e))?;
     }
 
-    // Insert allotment deductions
-    for c in &req.allotment_charges {
-        if c.amount_charged <= 0.0 {
-            continue;
-        }
+    // Insert optional allotment deductions
+    for c in &active_charges {
         tx.execute(
             "INSERT INTO bill_allotment_map (bill_no, allotment_key, amount_charged)
              VALUES (?1, ?2, ?3)",
@@ -973,4 +1320,144 @@ pub fn delete_bill(conn: &mut Connection, bill_no: &str) -> Result<(), String> {
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{BeneficiaryInput, BillAllotmentChargeInput};
+
+    #[test]
+    fn test_migrate_legacy_bills_table_and_create_three_bill_types() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_db_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        // Create legacy schema without BENEFICIARY in bills CHECK constraint
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                CREATE TABLE hoa_master (
+                    hoa_accounting TEXT PRIMARY KEY,
+                    hoa_wbifms_raw TEXT UNIQUE NOT NULL,
+                    description TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE bills (
+                    bill_no TEXT PRIMARY KEY,
+                    bill_date TEXT NOT NULL,
+                    bill_type TEXT NOT NULL CHECK (bill_type IN ('STANDARD', 'EMD')),
+                    sanction_order_no TEXT NOT NULL DEFAULT '',
+                    sanction_date TEXT NOT NULL DEFAULT '',
+                    hoa_accounting TEXT NOT NULL,
+                    financial_year TEXT NOT NULL,
+                    purpose_text TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    FOREIGN KEY (hoa_accounting) REFERENCES hoa_master(hoa_accounting) ON UPDATE CASCADE
+                );
+                ",
+            )
+            .unwrap();
+        }
+
+        let mut conn = open_and_init_db(&db_path).unwrap();
+        add_manual_allotment(
+            &mut conn,
+            &ManualAllotmentInput {
+                wbifms_allotment_id: "1459".into(),
+                hoa_raw_or_accounting: "40-2216-03-002-001-35-00-V".into(),
+                hoa_description: Some("PBA".into()),
+                financial_year: "2026-2027".into(),
+                allotment_date: "01/04/2026".into(),
+                memo_no: "M-1".into(),
+                allotted_amount: 500000.0,
+                withdrawal: 0.0,
+            },
+        )
+        .unwrap();
+
+        for (bill_no, btype) in [
+            ("B-STD-1", "STANDARD"),
+            ("B-BEN-1", "BENEFICIARY"),
+            ("B-EMD-1", "EMD"),
+        ] {
+            let detail = create_bill(
+                &mut conn,
+                &CreateBillRequest {
+                    bill_no: bill_no.into(),
+                    bill_date: "11-08-2026".into(),
+                    bill_type: btype.into(),
+                    sanction_order_no: "4693".into(),
+                    sanction_date: "11-08-2026".into(),
+                    hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
+                    financial_year: "2026-2027".into(),
+                    purpose_text: "Test".into(),
+                    beneficiaries: vec![BeneficiaryInput {
+                        beneficiary_name: "Test Payee".into(),
+                        amount: 1000.0,
+                        grn_number: "GRN1".into(),
+                        challan_no: "CH1".into(),
+                        challan_date: "01-08-2026".into(),
+                    }],
+                    allotment_charges: vec![BillAllotmentChargeInput {
+                        allotment_key: "40-2216-03-002-001-00-35-00-V|1459".into(),
+                        amount_charged: 1000.0,
+                    }],
+                    allow_overdraft: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(detail.bill_type, btype);
+        }
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_consolidate_shorthand_and_swapped_hoas() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_hoa_merge_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        {
+            let conn = open_and_init_db(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                INSERT INTO hoa_master (hoa_accounting, hoa_wbifms_raw, description) VALUES
+                  ('07-2225-01-800-006-00-02-00-V', '07-2225-01-800-006-00-02-00-V', 'Cultural'),
+                  ('07-2225-01-800-00-006-02-V', '07-2225-01-800-00-006-02-V', ''),
+                  ('07-2225-01-800-006-02-V', '07-2225-01-800-006-02-V', '');
+                INSERT INTO allotments (allotment_key, wbifms_allotment_id, hoa_accounting, financial_year, allotment_date, memo_no, allotted_amount, withdrawal) VALUES
+                  ('07-2225-01-800-006-00-02-00-V|1459', '1459', '07-2225-01-800-006-00-02-00-V', '2026-2027', '29/07/2026', '', 87912.0, 0.0);
+                INSERT INTO bills (bill_no, bill_date, bill_type, sanction_order_no, sanction_date, hoa_accounting, financial_year, purpose_text) VALUES
+                  ('B1', '01/08/2026', 'STANDARD', '1', '01/08/2026', '07-2225-01-800-00-006-02-V', '2026-2027', ''),
+                  ('B2', '02/08/2026', 'STANDARD', '2', '02/08/2026', '07-2225-01-800-006-02-V', '2026-2027', '');
+                INSERT INTO beneficiaries (bill_no, beneficiary_name, amount) VALUES
+                  ('B1', 'Payee 1', 17776.0),
+                  ('B2', 'Payee 2', 13772.0);
+                ",
+            )
+            .unwrap();
+            drop(conn);
+        }
+
+        let conn = open_and_init_db(&db_path).unwrap();
+        let stats = get_dashboard_stats(&conn, "2026-2027").unwrap();
+        assert_eq!(stats.hoa_balances.len(), 1);
+        let row = &stats.hoa_balances[0];
+        assert_eq!(row.hoa_accounting, "07-2225-01-800-006-00-02-00-V");
+        assert_eq!(row.total_net_allotted, 87912.0);
+        assert_eq!(row.total_expenditure, 31548.0);
+        assert_eq!(row.closing_balance, 56364.0);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

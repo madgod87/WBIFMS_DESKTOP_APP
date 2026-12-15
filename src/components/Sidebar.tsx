@@ -7,6 +7,8 @@ import {
   BookOpen,
   Settings,
   Landmark,
+  DatabaseBackup,
+  CheckCircle2,
 } from "lucide-react";
 import type { NavTab } from "../types/wbifms";
 
@@ -16,6 +18,8 @@ interface SidebarProps {
   financialYear: string;
   availableFYs: string[];
   onChangeFY: (fy: string) => void;
+  backedUpToday?: boolean;
+  onQuickBackup?: () => void;
 }
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode; shortcut: string }[] = [
@@ -33,6 +37,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   financialYear,
   availableFYs,
   onChangeFY,
+  backedUpToday,
+  onQuickBackup,
 }) => {
   return (
     <aside className="w-64 bg-navy-900 text-slate-100 flex flex-col shrink-0 select-none border-r border-navy-950">
@@ -95,7 +101,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      <div className="px-4 py-3 border-t border-white/10 text-[11px] text-slate-400">
+      <div className="px-4 py-3 border-t border-white/10 space-y-2 text-[11px] text-slate-400">
+        {onQuickBackup && (
+          <button
+            type="button"
+            onClick={onQuickBackup}
+            className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              backedUpToday
+                ? "bg-emerald-900/50 text-emerald-300 border border-emerald-700/50 hover:bg-emerald-900"
+                : "bg-amber-600/20 text-amber-200 border border-amber-500/40 hover:bg-amber-600/30"
+            }`}
+          >
+            {backedUpToday ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <DatabaseBackup className="w-3.5 h-3.5 text-amber-300" />
+            )}
+            {backedUpToday ? "Backed up today (.db)" : "Download Daily Backup"}
+          </button>
+        )}
         <div className="flex items-center justify-between">
           <span>Engine</span>
           <span className="text-teal-300 font-mono">Axum · SQLite WAL</span>

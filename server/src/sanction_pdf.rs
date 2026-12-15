@@ -1,19 +1,27 @@
 use crate::models::{AppSettings, BillDetail, SanctionPdfResult};
-use crate::rupees_to_words::format_inr;
+use crate::rupees_to_words::format_inr_compact;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const STANDARD_TEMPLATE: &str = include_str!("../../templates/sanction_standard.typ");
+const BENEFICIARY_TEMPLATE: &str = include_str!("../../templates/sanction_beneficiary.typ");
 const EMD_TEMPLATE: &str = include_str!("../../templates/sanction_emd.typ");
+
+include!(concat!(env!("OUT_DIR"), "/bundled_emblem.rs"));
 
 #[derive(Serialize)]
 struct SanctionTemplatePayload<'a> {
     office_name: &'a str,
     office_address: &'a str,
+    office_email: &'a str,
     ddo_designation: &'a str,
+    signature_office_name: &'a str,
     ddo_code: &'a str,
     treasury_name: &'a str,
+    treasury_address: &'a str,
+    emblem_file: String,
     bill_no: &'a str,
     bill_date: &'a str,
     bill_type: &'a str,
@@ -23,8 +31,11 @@ struct SanctionTemplatePayload<'a> {
     hoa_description: &'a str,
     financial_year: &'a str,
     purpose_text: &'a str,
+    emd_purpose_line: String,
     total_amount_inr: String,
+    total_amount_plain: String,
     total_amount_words: &'a str,
+    beneficiary_count: usize,
     beneficiaries: Vec<TemplateBeneficiary<'a>>,
     allotments: Vec<TemplateAllotment<'a>>,
 }
@@ -47,7 +58,7 @@ struct TemplateAllotment<'a> {
     amount_charged_inr: String,
 }
 
-/// Converts a Bill No like `BILL/2025-26/001` into a filesystem-safe folder name `BILL_2025-26_001`.
+/// Converts a Bill No like `BILL/2025-26/001` into a safe download filename component `BILL_2025-26_001`.
 pub fn sanitize_windows_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.trim().chars() {
@@ -65,31 +76,48 @@ pub fn sanitize_windows_name(raw: &str) -> String {
     }
 }
 
-/// Returns `[output_base_dir]/[FY]/[SafeBillNo]` and ensures the folder exists on disk.
-pub fn ensure_bill_folder(
-    base_dir: &str,
-    financial_year: &str,
-    bill_no: &str,
-) -> Result<PathBuf, String> {
-    let safe_fy = sanitize_windows_name(financial_year);
-    let safe_bill = sanitize_windows_name(bill_no);
-    let folder = PathBuf::from(base_dir).join(safe_fy).join(safe_bill);
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| format!("Failed creating bill folder '{}': {}", folder.display(), e))?;
-    Ok(folder)
-}
+pub fn resolve_emblem_bytes(settings: &AppSettings, db_path: &Path) -> Option<(String, Vec<u8>)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if !settings.emblem_path.trim().is_empty() {
+        candidates.push(PathBuf::from(settings.emblem_path.trim()));
+    }
+    if !settings.output_base_dir.trim().is_empty() {
+        let base_tpl = Path::new(&settings.output_base_dir).join("_templates");
+        for ext in ["png", "svg", "jpg", "jpeg"] {
+            candidates.push(base_tpl.join(format!("emblem.{}", ext)));
+        }
+    }
+    if let Some(db_dir) = db_path.parent() {
+        for ext in ["png", "svg", "jpg", "jpeg"] {
+            candidates.push(db_dir.join(format!("emblem.{}", ext)));
+        }
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            for ext in ["png", "svg", "jpg", "jpeg"] {
+                candidates.push(exe_dir.join(format!("emblem.{}", ext)));
+            }
+        }
+    }
 
-pub fn expected_sanction_pdf_path(
-    base_dir: &str,
-    financial_year: &str,
-    bill_no: &str,
-) -> PathBuf {
-    let safe_fy = sanitize_windows_name(financial_year);
-    let safe_bill = sanitize_windows_name(bill_no);
-    PathBuf::from(base_dir)
-        .join(safe_fy)
-        .join(&safe_bill)
-        .join(format!("Sanction_Order_{}.pdf", safe_bill))
+    for cand in candidates {
+        if cand.is_file() {
+            if let Ok(bytes) = std::fs::read(&cand) {
+                let ext = cand
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_ascii_lowercase();
+                return Some((ext, bytes));
+            }
+        }
+    }
+
+    if let Some(bytes) = BUNDLED_EMBLEM_PNG {
+        return Some(("png".to_string(), bytes.to_vec()));
+    }
+
+    None
 }
 
 fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
@@ -129,35 +157,103 @@ fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(bin_name));
     }
 
+    // Check WinGet default Typst installation location on Windows
+    #[cfg(target_os = "windows")]
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let winget_pkgs = PathBuf::from(local_app).join("Microsoft\\WinGet\\Packages");
+        if let Ok(entries) = std::fs::read_dir(&winget_pkgs) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("Typst.Typst") {
+                    if let Ok(sub) = std::fs::read_dir(entry.path()) {
+                        for s in sub.flatten() {
+                            let cand = s.path().join("typst.exe");
+                            if cand.is_file() {
+                                return Some(cand);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     None
 }
 
-pub fn generate_sanction_order_pdf(
+fn template_for_bill_type(bill_type: &str) -> (&'static str, &'static str) {
+    match bill_type {
+        "EMD" => ("sanction_emd.typ", EMD_TEMPLATE),
+        "BENEFICIARY" => ("sanction_beneficiary.typ", BENEFICIARY_TEMPLATE),
+        _ => ("sanction_standard.typ", STANDARD_TEMPLATE),
+    }
+}
+
+/// Compiles the Sanction Order PDF in an isolated temporary directory and returns the raw PDF bytes
+/// for direct browser download or inline preview (never writes into user Documents folders).
+pub fn generate_sanction_order_pdf_bytes(
     bill: &BillDetail,
     settings: &AppSettings,
-) -> Result<SanctionPdfResult, String> {
-    let folder = ensure_bill_folder(
-        &settings.output_base_dir,
-        &bill.financial_year,
-        &bill.bill_no,
-    )?;
+    db_path: &Path,
+) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
+    let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let staging_dir = std::env::temp_dir().join(format!("wbifms_sanction_{}", stamp));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Failed creating temp staging folder: {}", e))?;
 
-    let safe_bill = sanitize_windows_name(&bill.bill_no);
+    let result = compile_in_staging(&staging_dir, bill, settings, db_path);
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    result
+}
+
+fn compile_in_staging(
+    folder: &Path,
+    bill: &BillDetail,
+    settings: &AppSettings,
+    db_path: &Path,
+) -> Result<(Option<Vec<u8>>, SanctionPdfResult), String> {
     let json_path = folder.join("sanction_data.json");
-    let typ_filename = if bill.bill_type == "EMD" {
-        "sanction_emd.typ"
-    } else {
-        "sanction_standard.typ"
-    };
+    let (typ_filename, default_tpl) = template_for_bill_type(&bill.bill_type);
     let typ_path = folder.join(typ_filename);
-    let pdf_path = folder.join(format!("Sanction_Order_{}.pdf", safe_bill));
+    let pdf_path = folder.join("sanction_order.pdf");
+
+    let emblem_file = if let Some((ext, bytes)) = resolve_emblem_bytes(settings, db_path) {
+        let filename = format!("emblem.{}", ext);
+        std::fs::write(folder.join(&filename), bytes)
+            .map_err(|e| format!("Failed staging emblem image: {}", e))?;
+        filename
+    } else {
+        String::new()
+    };
+
+    let emd_purpose_line = if !bill.purpose_text.trim().is_empty() {
+        bill.purpose_text.trim().to_string()
+    } else {
+        let challan_count = bill.beneficiaries.len();
+        let agency_count = bill
+            .beneficiaries
+            .iter()
+            .map(|b| b.beneficiary_name.trim().to_ascii_uppercase())
+            .filter(|n| !n.is_empty())
+            .collect::<HashSet<_>>()
+            .len();
+        format!(
+            "Release of Earnest Money of {} challans in favour of {} nos agencies",
+            challan_count,
+            agency_count.max(1)
+        )
+    };
 
     let payload = SanctionTemplatePayload {
         office_name: &settings.office_name,
         office_address: &settings.office_address,
+        office_email: &settings.office_email,
         ddo_designation: &settings.ddo_designation,
+        signature_office_name: &settings.signature_office_name,
         ddo_code: &settings.ddo_code,
         treasury_name: &settings.treasury_name,
+        treasury_address: &settings.treasury_address,
+        emblem_file,
         bill_no: &bill.bill_no,
         bill_date: &bill.bill_date,
         bill_type: &bill.bill_type,
@@ -167,8 +263,11 @@ pub fn generate_sanction_order_pdf(
         hoa_description: &bill.hoa_description,
         financial_year: &bill.financial_year,
         purpose_text: &bill.purpose_text,
-        total_amount_inr: format_inr(bill.total_amount),
+        emd_purpose_line,
+        total_amount_inr: format_inr_compact(bill.total_amount),
+        total_amount_plain: format!("₹{:.2}", bill.total_amount),
         total_amount_words: &bill.total_amount_words,
+        beneficiary_count: bill.beneficiaries.len(),
         beneficiaries: bill
             .beneficiaries
             .iter()
@@ -176,7 +275,7 @@ pub fn generate_sanction_order_pdf(
             .map(|(i, b)| TemplateBeneficiary {
                 sl_no: i + 1,
                 beneficiary_name: &b.beneficiary_name,
-                amount_inr: format_inr(b.amount),
+                amount_inr: format_inr_compact(b.amount),
                 grn_number: &b.grn_number,
                 challan_no: &b.challan_no,
                 challan_date: &b.challan_date,
@@ -189,7 +288,7 @@ pub fn generate_sanction_order_pdf(
                 wbifms_allotment_id: &a.wbifms_allotment_id,
                 memo_no: &a.memo_no,
                 allotment_date: &a.allotment_date,
-                amount_charged_inr: format_inr(a.amount_charged),
+                amount_charged_inr: format_inr_compact(a.amount_charged),
             })
             .collect(),
     };
@@ -199,22 +298,21 @@ pub fn generate_sanction_order_pdf(
     std::fs::write(&json_path, json_str)
         .map_err(|e| format!("Failed writing sanction_data.json: {}", e))?;
 
-    // Check if user has a custom override template in `{base_dir}/_templates/`
-    let custom_tpl_path = Path::new(&settings.output_base_dir)
-        .join("_templates")
-        .join(typ_filename);
-    let template_source = if custom_tpl_path.exists() {
-        std::fs::read_to_string(&custom_tpl_path).unwrap_or_else(|_| {
-            if bill.bill_type == "EMD" {
-                EMD_TEMPLATE.to_string()
-            } else {
-                STANDARD_TEMPLATE.to_string()
-            }
-        })
-    } else if bill.bill_type == "EMD" {
-        EMD_TEMPLATE.to_string()
+    // Check if user has a custom override template in `{output_base_dir}/_templates/`
+    let custom_tpl_path = if !settings.output_base_dir.trim().is_empty() {
+        Some(
+            Path::new(&settings.output_base_dir)
+                .join("_templates")
+                .join(typ_filename),
+        )
     } else {
-        STANDARD_TEMPLATE.to_string()
+        None
+    };
+
+    let template_source = if let Some(p) = custom_tpl_path.filter(|p| p.is_file()) {
+        std::fs::read_to_string(&p).unwrap_or_else(|_| default_tpl.to_string())
+    } else {
+        default_tpl.to_string()
     };
 
     std::fs::write(&typ_path, template_source)
@@ -225,7 +323,7 @@ pub fn generate_sanction_order_pdf(
         cmd.arg("compile")
             .arg(&typ_path)
             .arg(&pdf_path)
-            .current_dir(&folder);
+            .current_dir(folder);
 
         #[cfg(target_os = "windows")]
         {
@@ -239,35 +337,104 @@ pub fn generate_sanction_order_pdf(
             .map_err(|e| format!("Failed executing Typst binary: {}", e))?;
 
         if output.status.success() {
-            return Ok(SanctionPdfResult {
-                bill_folder: folder.display().to_string(),
-                pdf_path: Some(pdf_path.display().to_string()),
-                json_path: json_path.display().to_string(),
-                typst_used: true,
-                message: format!(
-                    "Sanction Order PDF compiled with Typst: {}",
-                    pdf_path.display()
-                ),
-            });
+            let bytes = std::fs::read(&pdf_path)
+                .map_err(|e| format!("Failed reading compiled PDF: {}", e))?;
+            return Ok((
+                Some(bytes),
+                SanctionPdfResult {
+                    bill_folder: String::new(),
+                    pdf_path: None,
+                    json_path: String::new(),
+                    typst_used: true,
+                    message: "Sanction Order PDF compiled and ready for download.".to_string(),
+                },
+            ));
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("Typst compilation failed: {}", stderr));
         }
     }
 
-    Ok(SanctionPdfResult {
-        bill_folder: folder.display().to_string(),
-        pdf_path: None,
-        json_path: json_path.display().to_string(),
-        typst_used: false,
-        message: "Bill folder & Typst JSON created. Typst binary was not found on PATH or in Settings—use your browser's Print Preview (Ctrl+P -> Save as PDF) or place typst beside the executable.".to_string(),
-    })
+    Ok((
+        None,
+        SanctionPdfResult {
+            bill_folder: String::new(),
+            pdf_path: None,
+            json_path: String::new(),
+            typst_used: false,
+            message: "Typst binary was not found on PATH or in Settings — use Print / Save PDF in preview.".to_string(),
+        },
+    ))
 }
 
-pub fn open_folder_native(path: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if !p.exists() {
-        return Err(format!("Path does not exist: {}", path));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::BeneficiaryRow;
+
+    #[test]
+    fn test_generate_sanction_order_bytes_for_all_three_types() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_pdf_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("wbifms.db");
+
+        // Intentionally use a non-existent output_base_dir to verify temp-only PDF compilation never touches it
+        let settings = AppSettings {
+            output_base_dir: "Z:\\nonexistent_folder_should_not_be_created".into(),
+            office_name: "Office of the Block Development Officer".into(),
+            office_address: "Krishnagar-I Development Block, Nadia".into(),
+            office_email: "bdo.krishnagar1@gmail.com".into(),
+            ddo_designation: "Block Development Officer".into(),
+            signature_office_name: "Krishnagar-I Dev. Block,".into(),
+            ddo_code: "NADBDO001".into(),
+            treasury_name: "Krishnagar-I Treasury".into(),
+            treasury_address: "Krishnagar, Nadia".into(),
+            emblem_path: "".into(),
+            auto_backup_dir: "".into(),
+            typst_binary_path: "".into(),
+            default_fy: "2026-2027".into(),
+        };
+
+        for (bill_no, btype) in [
+            ("158-PBA/KGR-I/26-27", "BENEFICIARY"),
+            ("114/26-27", "EMD"),
+            ("01000252438/26-27", "STANDARD"),
+        ] {
+            let bill = BillDetail {
+                bill_no: bill_no.into(),
+                bill_date: "11/08/2026".into(),
+                bill_type: btype.into(),
+                sanction_order_no: "4693".into(),
+                sanction_date: "11/08/2026".into(),
+                hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
+                hoa_description: "".into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "".into(),
+                total_amount: 10826.0,
+                total_amount_words: "Rupees Ten Thousand Eight Hundred Twenty Six Only".into(),
+                beneficiaries: vec![BeneficiaryRow {
+                    id: 1,
+                    bill_no: bill_no.into(),
+                    beneficiary_name: "SD AND CESS TRANSFER TO HOLDING A/C".into(),
+                    amount: 10826.0,
+                    grn_number: "192026270160423054".into(),
+                    challan_no: "8443114167".into(),
+                    challan_date: "29/07/2026".into(),
+                }],
+                allotment_charges: vec![],
+                created_at: "".into(),
+            };
+            let (pdf_bytes, res) =
+                generate_sanction_order_pdf_bytes(&bill, &settings, &db_path).unwrap();
+            if res.typst_used {
+                let bytes = pdf_bytes.expect("PDF bytes present when typst_used");
+                assert!(bytes.starts_with(b"%PDF"));
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    open::that_detached(p).map_err(|e| format!("Failed to open folder '{}': {}", path, e))
 }

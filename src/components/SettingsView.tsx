@@ -1,23 +1,49 @@
-import React, { useEffect, useState } from "react";
-import { Save, DatabaseBackup } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw } from "lucide-react";
 import { api } from "../api/client";
-import type { AppSettings } from "../types/wbifms";
+import type {
+  AccessImportSummary,
+  AppSettings,
+  DatabaseRestoreSummary,
+  DatabaseStatus,
+} from "../types/wbifms";
 
 interface SettingsViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
   onSettingsSaved: (s: AppSettings) => void;
+  onDataChanged: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   onNotify,
   onSettingsSaved,
+  onDataChanged,
 }) => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [dbPath, setDbPath] = useState("");
+  const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
+  const [emblemVersion, setEmblemVersion] = useState(0);
+  const [emblemMissing, setEmblemMissing] = useState(false);
+  const emblemInputRef = useRef<HTMLInputElement | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const [restoringDb, setRestoringDb] = useState(false);
+  const [restoreSummary, setRestoreSummary] = useState<DatabaseRestoreSummary | null>(null);
+
+  // MS Access Importer state
+  const [accdbFile, setAccdbFile] = useState<File | null>(null);
+  const [showCsvFallback, setShowCsvFallback] = useState(false);
+  const [tblBillsFile, setTblBillsFile] = useState<File | null>(null);
+  const [tblBenFile, setTblBenFile] = useState<File | null>(null);
+  const [tblHoaFile, setTblHoaFile] = useState<File | null>(null);
+  const [importingAccess, setImportingAccess] = useState(false);
+  const [accessSummary, setAccessSummary] = useState<AccessImportSummary | null>(null);
+
+  const loadStatus = () => {
+    api.getDatabaseStatus().then(setDbStatus).catch(() => {});
+  };
 
   useEffect(() => {
     api.getSettings().then(setSettings).catch((e) => onNotify(String(e), "error"));
-    api.getDatabasePath().then(setDbPath).catch(() => {});
+    loadStatus();
   }, []);
 
   if (!settings) {
@@ -33,18 +59,122 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       await api.saveSettings(settings);
       onSettingsSaved(settings);
+      setEmblemVersion((v) => v + 1);
+      setEmblemMissing(false);
       onNotify("Office settings saved.", "success");
     } catch (err) {
       onNotify(String(err), "error");
     }
   };
 
+  const handleEmblemUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+    try {
+      const savedPath = await api.uploadEmblem(file);
+      const next = { ...settings, emblem_path: savedPath };
+      setSettings(next);
+      onSettingsSaved(next);
+      setEmblemMissing(false);
+      setEmblemVersion((v) => v + 1);
+      onNotify("State Emblem image uploaded and saved.", "success");
+    } catch (err) {
+      onNotify(`Emblem upload failed: ${String(err)}`, "error");
+    }
+  };
+
   const handleBackupDb = async () => {
     try {
       const saved = await api.downloadDatabaseBackup();
-      onNotify(`SQLite backup downloaded: ${saved}`, "success");
+      loadStatus();
+      onNotify(`Portable SQLite backup downloaded: ${saved}`, "success");
     } catch (err) {
       onNotify(`Backup failed: ${String(err)}`, "error");
+    }
+  };
+
+  const handleRunAutoBackupNow = async () => {
+    try {
+      await api.saveSettings(settings);
+      const savedPath = await api.runAutoBackupNow();
+      loadStatus();
+      onNotify(`Saved daily backup to ${savedPath}`, "success");
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
+  };
+
+  const handleRestoreDb = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setRestoringDb(true);
+    setRestoreSummary(null);
+    try {
+      const res = await api.restoreDatabase(file);
+      setRestoreSummary(res);
+      const [freshSettings] = await Promise.all([
+        api.getSettings(),
+        api.getDatabaseStatus().then(setDbStatus),
+      ]);
+      setSettings(freshSettings);
+      onSettingsSaved(freshSettings);
+      onDataChanged();
+      onNotify(res.message, "success");
+    } catch (err) {
+      onNotify(`Restore failed: ${String(err)}`, "error");
+    } finally {
+      setRestoringDb(false);
+    }
+  };
+
+  const handleImportAccessFile = async () => {
+    if (!accdbFile) {
+      onNotify("Please select your .accdb or .mdb file first.", "error");
+      return;
+    }
+    setImportingAccess(true);
+    setAccessSummary(null);
+    try {
+      const res = await api.importAccessFile(accdbFile);
+      setAccessSummary(res);
+      onDataChanged();
+      onNotify(
+        `Access import complete: ${res.bills_inserted} bills inserted, ${res.bills_updated} updated, ${res.beneficiaries_inserted} beneficiary rows.`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(`Access import failed: ${String(err)}`, "error");
+    } finally {
+      setImportingAccess(false);
+    }
+  };
+
+  const handleImportAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tblBillsFile || !tblBenFile) {
+      onNotify("Please select both tblBills and tblBeneficiaries CSV files.", "error");
+      return;
+    }
+    setImportingAccess(true);
+    setAccessSummary(null);
+    try {
+      const res = await api.importAccessCsvs(
+        tblBillsFile,
+        tblBenFile,
+        tblHoaFile ?? undefined
+      );
+      setAccessSummary(res);
+      onDataChanged();
+      onNotify(
+        `Access import complete: ${res.bills_inserted} bills inserted, ${res.bills_updated} updated, ${res.beneficiaries_inserted} beneficiary rows.`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(`Access import failed: ${String(err)}`, "error");
+    } finally {
+      setImportingAccess(false);
     }
   };
 
@@ -53,7 +183,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div>
         <h2 className="text-xl font-bold text-navy-900">Office Settings & Backup</h2>
         <p className="text-sm text-slate-500">
-          Configure Sanction Order letterhead, bill output directory, Typst PDF compiler, and SQLite backups.
+          Configure Sanction Order letterhead, State Emblem image, bill output directory, Typst compiler, and SQLite backups.
         </p>
       </div>
 
@@ -74,11 +204,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Office Address
+              Office Address (Line below Office Name)
             </label>
             <input
               value={settings.office_address}
               onChange={(e) => update("office_address", e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Office Email-id
+            </label>
+            <input
+              value={settings.office_email}
+              onChange={(e) => update("office_email", e.target.value)}
+              placeholder="e.g. bdo.krishnagar1@gmail.com"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -94,6 +235,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
+              Signature Office Line (below Signatory)
+            </label>
+            <input
+              value={settings.signature_office_name}
+              onChange={(e) => update("signature_office_name", e.target.value)}
+              placeholder="e.g. Krishnagar-I Dev. Block,"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
               DDO Code
             </label>
             <input
@@ -104,11 +256,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Treasury Name
+              Treasury Name ("To, The Treasury Officer...")
             </label>
             <input
               value={settings.treasury_name}
               onChange={(e) => update("treasury_name", e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Treasury Address
+            </label>
+            <input
+              value={settings.treasury_address}
+              onChange={(e) => update("treasury_address", e.target.value)}
+              placeholder="e.g. Krishnagar, Nadia"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -124,15 +287,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Emblem Image Section */}
+        <div className="pt-3 border-t border-slate-100">
+          <label className="block text-xs font-medium text-slate-700 mb-2">
+            National Emblem Image (.png / .svg / .jpg for Sanction Order Header)
+          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="w-12 h-12 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden">
+              {!emblemMissing ? (
+                <img
+                  src={`/api/settings/emblem?v=${emblemVersion}`}
+                  alt="Emblem"
+                  onError={() => setEmblemMissing(true)}
+                  className="max-w-full max-h-full object-contain p-1"
+                />
+              ) : (
+                <span className="text-[10px] text-slate-400 text-center px-1">None</span>
+              )}
+            </div>
+            <input
+              ref={emblemInputRef}
+              type="file"
+              accept=".png,.svg,.jpg,.jpeg,image/png,image/svg+xml,image/jpeg"
+              onChange={handleEmblemUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => emblemInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg border border-slate-300"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Upload Emblem (.png)
+            </button>
+            <input
+              value={settings.emblem_path}
+              onChange={(e) => update("emblem_path", e.target.value)}
+              placeholder="Or enter path to emblem.png (optional)"
+              className="flex-1 min-w-[220px] px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+            />
+          </div>
+        </div>
+
         <div className="pt-2 border-t border-slate-100 space-y-3">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Bill Output Base Directory (auto-creates [FY]/[SafeBillNo]/)
+              Optional Daily Auto-Backup Folder (e.g. D:\WBIFMS_Backups or Google Drive / USB path — auto-saves once per day on launch)
+            </label>
+            <input
+              value={settings.auto_backup_dir}
+              onChange={(e) => update("auto_backup_dir", e.target.value)}
+              placeholder="Optional: D:\WBIFMS_Backups or /home/user/WBIFMS_Backups"
+              className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Optional Custom Templates Folder (leave blank to use built-in templates; PDFs download in browser)
             </label>
             <input
               value={settings.output_base_dir}
               onChange={(e) => update("output_base_dir", e.target.value)}
-              placeholder="e.g. C:\Users\Office\Documents\WBIFMS_Bills or /home/user/Documents/WBIFMS_Bills"
+              placeholder="Optional: folder containing _templates/*.typ overrides"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
           </div>
@@ -161,23 +378,203 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </form>
 
-      {/* SQLite Database Card */}
-      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+      {/* Import from MS Access Card */}
+      <form
+        onSubmit={handleImportAccess}
+        className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4"
+      >
         <div>
-          <h3 className="font-semibold text-slate-800 text-sm">
-            Local SQLite Database (WAL Mode)
+          <h3 className="font-semibold text-slate-800 text-sm flex items-center gap-2">
+            <FileSpreadsheet className="w-4 h-4 text-teal-600" />
+            Import Legacy Data Directly from MS Access (.accdb / .mdb)
           </h3>
-          <p className="text-xs font-mono text-slate-500 mt-1 break-all">
-            {dbPath || "Not connected"}
+          <p className="text-xs text-slate-500 mt-1">
+            Select your Access database file directly to import <span className="font-mono">tblBills</span>,{" "}
+            <span className="font-mono">tblBeneficiaries</span>, and <span className="font-mono">tblHOA</span>{" "}
+            in one click using Windows ODBC.
           </p>
         </div>
-        <button
-          onClick={handleBackupDb}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800"
-        >
-          <DatabaseBackup className="w-4 h-4" />
-          Backup .db File
-        </button>
+
+        {/* Direct .accdb / .mdb upload */}
+        <div className="border border-teal-200 bg-teal-50/50 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex-1 min-w-[220px]">
+            <label className="block text-xs font-medium text-teal-950 mb-1">
+              MS Access File (.accdb or .mdb)
+            </label>
+            <input
+              type="file"
+              accept=".accdb,.mdb"
+              onChange={(e) => setAccdbFile(e.target.files?.[0] ?? null)}
+              className="w-full text-xs text-slate-700"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={importingAccess || !accdbFile}
+            onClick={handleImportAccessFile}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-teal-600 text-white rounded-lg hover:bg-teal-700 disabled:opacity-50"
+          >
+            <Upload className="w-4 h-4" />
+            {importingAccess ? "Importing..." : "Import Access File"}
+          </button>
+        </div>
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowCsvFallback((v) => !v)}
+            className="text-xs text-slate-500 hover:text-slate-800 underline"
+          >
+            {showCsvFallback ? "Hide CSV fallback" : "Or import exported CSVs (tblBills.csv, tblBeneficiaries.csv, tblHOA.csv)"}
+          </button>
+        </div>
+
+        {showCsvFallback && (
+          <div className="space-y-3 pt-1">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  1. tblBills (.csv) *
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,.txt,text/csv"
+                  onChange={(e) => setTblBillsFile(e.target.files?.[0] ?? null)}
+                  className="w-full text-xs text-slate-600"
+                />
+              </div>
+              <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  2. tblBeneficiaries (.csv) *
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,.txt,text/csv"
+                  onChange={(e) => setTblBenFile(e.target.files?.[0] ?? null)}
+                  className="w-full text-xs text-slate-600"
+                />
+              </div>
+              <div className="border border-slate-200 rounded-lg p-3 bg-slate-50/70">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  3. tblHOA (.csv) (Optional)
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,.txt,text/csv"
+                  onChange={(e) => setTblHoaFile(e.target.files?.[0] ?? null)}
+                  className="w-full text-xs text-slate-600"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={importingAccess || !tblBillsFile || !tblBenFile}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800 disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {importingAccess ? "Importing..." : "Import CSV Files"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {accessSummary && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900 space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              Import Complete: {accessSummary.hoas_added} HOAs added ·{" "}
+              {accessSummary.bills_inserted} Bills inserted ·{" "}
+              {accessSummary.bills_updated} Bills updated ·{" "}
+              {accessSummary.beneficiaries_inserted} Beneficiary rows
+            </div>
+            {accessSummary.warnings.length > 0 && (
+              <ul className="list-disc ml-5 text-amber-800 space-y-0.5">
+                {accessSummary.warnings.slice(0, 8).map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </form>
+
+      {/* Portable Daily Backup & Cross-Platform Restore Card */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="font-semibold text-slate-800 text-sm">
+              Portable Daily Backup & Cross-Platform Restore (Windows ↔ Linux)
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              The exported <span className="font-mono">.db</span> file is 100% compatible across Windows and Linux desktops. Export daily at close of work and restore on any other PC.
+            </p>
+            <p className="text-xs font-mono text-slate-500 mt-1 break-all">
+              Active DB: {dbStatus?.db_path || "Not connected"}
+            </p>
+            <p className="text-xs mt-1">
+              Last Backup:{" "}
+              <span
+                className={`font-semibold ${
+                  dbStatus?.is_backed_up_today ? "text-emerald-700" : "text-amber-700"
+                }`}
+              >
+                {dbStatus?.last_backup_date || "Never"}
+                {dbStatus?.is_backed_up_today ? " (Backed up today)" : " (Backup recommended today)"}
+              </span>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleBackupDb}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800"
+            >
+              <DatabaseBackup className="w-4 h-4" />
+              Download Daily Backup (.db)
+            </button>
+            {settings.auto_backup_dir.trim() !== "" && (
+              <button
+                type="button"
+                onClick={handleRunAutoBackupNow}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-teal-600 text-white rounded-lg hover:bg-teal-700"
+              >
+                Save to Auto-Backup Folder Now
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-600">
+            <strong>Moving from another PC (Windows or Linux)?</strong> Upload a{" "}
+            <span className="font-mono">wbifms_backup_*.db</span> file to replace the active database (a safety copy is saved automatically before restoring).
+          </div>
+          <div>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".db,.sqlite,.sqlite3"
+              onChange={handleRestoreDb}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={restoringDb}
+              onClick={() => restoreInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-100 disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {restoringDb ? "Restoring..." : "Restore from Backup (.db)"}
+            </button>
+          </div>
+        </div>
+
+        {restoreSummary && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900">
+            <strong>{restoreSummary.message}</strong>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -21,10 +21,14 @@ pub fn sanitize_hoa(raw: &str) -> String {
         return String::new();
     }
 
-    // Already hyphenated -> collapse repeated hyphens and trim leading/trailing hyphens
+    // Already hyphenated -> collapse repeated hyphens and normalize 9-tier WBIFMS shorthand/swapped HOAs
     if cleaned.contains('-') {
-        let parts: Vec<&str> = cleaned.split('-').filter(|s| !s.is_empty()).collect();
-        return parts.join("-");
+        let parts: Vec<String> = cleaned
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        return canonicalize_wbifms_hoa_parts(&parts);
     }
 
     // Raw 19-char WBIFMS string: 4-2-3-2-3-2-2-1 (e.g. 2053 00 093 00 001 13 02 V)
@@ -57,6 +61,91 @@ pub fn sanitize_hoa(raw: &str) -> String {
     }
 
     cleaned
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Canonicalizes WBIFMS 9-tier Demand-prefixed Head of Account strings into:
+/// `Demand(2)-Major(4)-SubMajor(2)-Minor(3)-SubHead(3)-GroupSubHead(2)-Detailed(2)-SubDetailed(2)-Voted/Charged(V/C/N)`
+///
+/// Unifies:
+/// - Shorthand omitted `00` tiers (e.g. `07-2225-01-800-006-02-V` -> `07-2225-01-800-006-00-02-00-V`)
+/// - Swapped GroupSubHead before SubHead (e.g. `07-2225-01-800-00-006-02-V` -> `07-2225-01-800-006-00-02-00-V`)
+/// - Inline `V`/`C` before Detailed Head (e.g. `40-2515-00-197-00-025-V-36-00` -> `40-2515-00-197-025-00-36-00-V`)
+/// - Zero-padded 3-digit SubMajor typo (`002` -> `02`)
+fn canonicalize_wbifms_hoa_parts(parts: &[String]) -> String {
+    if parts.len() >= 7
+        && parts.len() <= 9
+        && parts[0].len() == 2
+        && is_digits(&parts[0])
+        && parts[1].len() == 4
+        && is_digits(&parts[1])
+        && is_digits(&parts[2])
+        && is_digits(&parts[3])
+    {
+        let tail = &parts[4..];
+        let vc_pos = tail.iter().position(|t| matches!(t.as_str(), "V" | "C" | "N"));
+        if let Some(pos) = vc_pos {
+            let vc = &tail[pos];
+            let nums: Vec<&str> = tail
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != pos)
+                .map(|(_, s)| s.as_str())
+                .collect();
+
+            if nums.iter().all(|s| is_digits(s)) {
+                let demand = &parts[0];
+                let major = &parts[1];
+                let sub_major = if parts[2].len() == 3 && parts[2].starts_with('0') {
+                    &parts[2][1..]
+                } else {
+                    parts[2].as_str()
+                };
+                let minor = &parts[3];
+
+                let resolved: Option<(&str, &str, &str, &str)> = match nums.as_slice() {
+                    [a, b, c, d] => {
+                        if a.len() == 2 && b.len() == 3 {
+                            Some((b, a, c, d))
+                        } else {
+                            Some((a, b, c, d))
+                        }
+                    }
+                    [a, b, c] => {
+                        if a.len() == 2 && b.len() == 3 {
+                            Some((b, a, c, "00"))
+                        } else if b == &"00" {
+                            Some((a, "00", c, "00"))
+                        } else {
+                            Some((a, "00", b, c))
+                        }
+                    }
+                    [a, b] => Some((a, "00", b, "00")),
+                    _ => None,
+                };
+
+                if let Some((sub_head, grp_sub, detailed, sub_detailed)) = resolved {
+                    return format!(
+                        "{}-{}-{}-{}-{}-{}-{}-{}-{}",
+                        demand,
+                        major,
+                        sub_major,
+                        minor,
+                        sub_head,
+                        grp_sub,
+                        detailed,
+                        sub_detailed,
+                        vc
+                    );
+                }
+            }
+        }
+    }
+
+    parts.join("-")
 }
 
 /// Repairs common line wraps produced by PDF text extraction on WBIFMS tables:
@@ -655,6 +744,35 @@ mod tests {
         assert_eq!(
             sanitize_hoa("205300093000011302V"),
             "2053-00-093-00-001-13-02-V"
+        );
+        // 9-tier canonicalization across shorthand, swapped 00, inline V, and SubMajor typo
+        assert_eq!(
+            sanitize_hoa("07-2225-01-800-006-02-V"),
+            "07-2225-01-800-006-00-02-00-V"
+        );
+        assert_eq!(
+            sanitize_hoa("07-2225-01-800-00-006-02-V"),
+            "07-2225-01-800-006-00-02-00-V"
+        );
+        assert_eq!(
+            sanitize_hoa("07-2225-01-800-006-00-02-00-V"),
+            "07-2225-01-800-006-00-02-00-V"
+        );
+        assert_eq!(
+            sanitize_hoa("40-2515-00-197-00-025-V-36-00"),
+            "40-2515-00-197-025-00-36-00-V"
+        );
+        assert_eq!(
+            sanitize_hoa("40-2515-00-197-025-36-00-V"),
+            "40-2515-00-197-025-00-36-00-V"
+        );
+        assert_eq!(
+            sanitize_hoa("40-2215-002-789-028-31-02-V"),
+            "40-2215-02-789-028-00-31-02-V"
+        );
+        assert_eq!(
+            sanitize_hoa("00-8443-00-103-00-001-0-23-00"),
+            "00-8443-00-103-00-001-0-23-00"
         );
     }
 

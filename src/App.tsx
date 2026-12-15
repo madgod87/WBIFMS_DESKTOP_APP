@@ -28,6 +28,7 @@ export default function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [serverOnline, setServerOnline] = useState(true);
+  const [backedUpToday, setBackedUpToday] = useState(false);
 
   const notify = (message: string, type: "success" | "error" | "info" = "info") => {
     setToast({ id: Date.now(), message, type });
@@ -41,13 +42,15 @@ export default function App() {
 
   const loadGlobalMeta = async () => {
     try {
-      const [fys, cfg] = await Promise.all([
+      const [fys, cfg, dbStatus] = await Promise.all([
         api.listFinancialYears(),
         api.getSettings(),
+        api.getDatabaseStatus().catch(() => null),
       ]);
       setServerOnline(true);
       if (fys.length > 0) setAvailableFYs(fys);
       setSettings(cfg);
+      if (dbStatus) setBackedUpToday(dbStatus.is_backed_up_today);
       if (cfg.default_fy && fys.includes(cfg.default_fy)) {
         setFinancialYear(cfg.default_fy);
       }
@@ -103,9 +106,20 @@ export default function App() {
     }
   };
 
+  const handleQuickBackup = async () => {
+    try {
+      const saved = await api.downloadDatabaseBackup();
+      setBackedUpToday(true);
+      notify(`Portable daily backup downloaded: ${saved}`, "success");
+    } catch (err) {
+      notify(`Backup failed: ${String(err)}`, "error");
+    }
+  };
+
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-slate-50">
-      <Sidebar
+    <div className="h-screen w-screen flex overflow-hidden bg-slate-50 print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
+      <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden">
+        <Sidebar
         activeTab={activeTab}
         onSelect={(tab) => {
           if (tab !== "bill-entry") setQuickBillHoa(undefined);
@@ -114,6 +128,8 @@ export default function App() {
         financialYear={financialYear}
         availableFYs={availableFYs}
         onChangeFY={setFinancialYear}
+        backedUpToday={backedUpToday}
+        onQuickBackup={handleQuickBackup}
       />
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -178,10 +194,12 @@ export default function App() {
             <SettingsView
               onNotify={notify}
               onSettingsSaved={(cfg) => setSettings(cfg)}
+              onDataChanged={handleDataChanged}
             />
           )}
         </div>
       </main>
+      </div>
 
       {/* Toast Notification */}
       {toast && (

@@ -1,0 +1,104 @@
+#let data = json("sanction_data.json")
+
+#set page(
+  paper: "a4",
+  margin: (top: 15mm, bottom: 18mm, left: 16mm, right: 16mm),
+)
+
+#set text(font: ("Georgia", "Times New Roman", "Liberation Serif"), size: 10pt)
+#set par(justify: true, leading: 0.55em)
+#show table: set par(justify: false)
+
+// Top-left Bill Number + Centered Emblem & Office Header
+#box(width: 100%)[
+  #place(top + left)[
+    #box(width: 140pt)[
+      #set text(size: 8.5pt)
+      #set par(leading: 0.45em, justify: false)
+      Bill Number: #data.bill_no
+    ]
+  ]
+  #align(center)[
+    #set par(leading: 0.48em, justify: false)
+    #if data.emblem_file != "" [
+      #image(data.emblem_file, width: 32pt)
+      #v(3pt)
+    ]
+    *Government of West Bengal* \
+    #data.office_name \
+    #data.office_address \
+    #if data.office_email != "" [Email-id: #data.office_email]
+  ]
+]
+
+#v(2pt)
+#line(length: 100%, stroke: 0.6pt + luma(140))
+#v(2pt)
+
+// Memo & Date
+#grid(
+  columns: (1fr, 1fr),
+  align: (left, right),
+  [Memo No.: #data.sanction_order_no],
+  [Date: #data.sanction_date],
+)
+
+#v(6pt)
+
+// Recipient
+#block[
+  #set par(leading: 0.48em, justify: false)
+  To, \
+  The Treasury Officer \
+  #data.treasury_name \
+  #if data.treasury_address != "" [#data.treasury_address]
+]
+
+#v(4pt)
+
+#align(center)[
+  #text(size: 10.5pt, weight: "bold")[#underline[Subject: SANCTION ORDER.]]
+]
+
+#v(6pt)
+
+#let purpose_val = if data.purpose_text != "" { data.purpose_text } else { "beneficiary disbursement" }
+#par(justify: true, first-line-indent: 2em, leading: 0.55em)[
+  Sanction of #data.total_amount_plain (#data.total_amount_words) is given for the purpose of #purpose_val in favour of #(data.beneficiary_count)nos beneficiaries from the Head of Account #data.hoa_accounting.
+]
+
+#v(4pt)
+
+#table(
+  columns: (50pt, 1fr, 105pt),
+  align: (right, left, right),
+  stroke: none,
+  inset: (x: 5pt, y: 4.5pt),
+  table.hline(stroke: 0.6pt + luma(140)),
+  table.header(
+    repeat: false,
+    [*SL. NO*], [*DESCRIPTION*], [*AMOUNT*],
+    table.hline(stroke: 0.6pt + luma(140)),
+  ),
+  ..data.beneficiaries.map(b => (
+    [#b.sl_no],
+    [#b.beneficiary_name],
+    [#b.amount_inr],
+  )).flatten(),
+  [], [#h(24pt) TOTAL], [#data.total_amount_inr],
+)
+
+#v(2pt)
+#block(breakable: false, width: 100%)[
+  #par(justify: false)[#data.total_amount_words]
+  #v(28pt)
+  #align(right)[
+    #box(width: 210pt)[
+      #align(center)[
+        #set par(leading: 0.45em, justify: false)
+        *#data.ddo_designation* \
+        #if data.signature_office_name != "" [*#data.signature_office_name*] else [*#data.office_name*]
+      ]
+    ]
+  ]
+]

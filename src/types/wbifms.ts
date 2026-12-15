@@ -117,10 +117,12 @@ export interface BillAllotmentChargeRow {
   amount_charged: number;
 }
 
+export type BillType = "STANDARD" | "BENEFICIARY" | "EMD";
+
 export interface CreateBillRequest {
   bill_no: string;
   bill_date: string;
-  bill_type: "STANDARD" | "EMD";
+  bill_type: BillType;
   sanction_order_no: string;
   sanction_date: string;
   hoa_accounting: string;
@@ -134,7 +136,7 @@ export interface CreateBillRequest {
 export interface BillSummary {
   bill_no: string;
   bill_date: string;
-  bill_type: "STANDARD" | "EMD";
+  bill_type: BillType;
   sanction_order_no: string;
   sanction_date: string;
   hoa_accounting: string;
@@ -150,7 +152,7 @@ export interface BillSummary {
 export interface BillDetail {
   bill_no: string;
   bill_date: string;
-  bill_type: "STANDARD" | "EMD";
+  bill_type: BillType;
   sanction_order_no: string;
   sanction_date: string;
   hoa_accounting: string;
@@ -168,9 +170,14 @@ export interface AppSettings {
   output_base_dir: string;
   office_name: string;
   office_address: string;
+  office_email: string;
   ddo_designation: string;
+  signature_office_name: string;
   ddo_code: string;
   treasury_name: string;
+  treasury_address: string;
+  emblem_path: string;
+  auto_backup_dir: string;
   typst_binary_path: string;
   default_fy: string;
 }
@@ -180,5 +187,34 @@ export interface SanctionPdfResult {
   pdf_path: string | null;
   json_path: string;
   typst_used: boolean;
+  message: string;
+}
+
+export interface AccessImportSummary {
+  hoas_added: number;
+  bills_inserted: number;
+  bills_updated: number;
+  beneficiaries_inserted: number;
+  warnings: string[];
+}
+
+export interface BatchBillImportSummary {
+  bills_created: number;
+  rows_processed: number;
+  created_bill_nos: string[];
+  warnings: string[];
+}
+
+export interface DatabaseStatus {
+  db_path: string;
+  last_backup_date: string;
+  is_backed_up_today: boolean;
+  auto_backup_dir: string;
+}
+
+export interface DatabaseRestoreSummary {
+  hoas_count: number;
+  allotments_count: number;
+  bills_count: number;
   message: string;
 }

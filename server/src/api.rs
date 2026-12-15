@@ -1,15 +1,20 @@
+use crate::access_import::{import_access_csvs, import_access_file};
+use crate::bill_excel::{
+    import_standard_batch_excel, parse_emd_excel_rows, parse_pba_excel_rows,
+    sample_emd_rows_excel, sample_pba_rows_excel, sample_standard_batch_excel,
+};
 use crate::db;
 use crate::excel_export::{export_bill_register_bytes, export_closing_balance_bytes};
 use crate::models::{
-    AllotmentImportSummary, AllotmentRecord, AppSettings, BillDetail, BillSummary,
-    CreateBillRequest, DashboardStats, HoaMaster, ManualAllotmentInput, ParsedAllotmentRow,
-    PdfParsePreview, SanctionPdfResult,
+    AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
+    BatchBillImportSummary, BeneficiaryInput, BillDetail, BillSummary, CreateBillRequest,
+    DashboardStats, DatabaseRestoreSummary, DatabaseStatus, HoaMaster, ManualAllotmentInput,
+    ParsedAllotmentRow, PdfParsePreview, SanctionPdfResult,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
 use crate::sanction_pdf::{
-    ensure_bill_folder, expected_sanction_pdf_path, generate_sanction_order_pdf, open_folder_native,
-    sanitize_windows_name,
+    generate_sanction_order_pdf_bytes, resolve_emblem_bytes, sanitize_windows_name,
 };
 use crate::AppState;
 use axum::body::Body;
@@ -57,16 +62,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(list_bills).post(create_bill).delete(delete_bill),
         )
         .route("/api/bills/detail", get(get_bill_detail))
+        .route("/api/bills/batch-excel", post(upload_standard_batch_excel))
+        .route("/api/bills/parse-emd-excel", post(upload_emd_excel_rows))
+        .route("/api/bills/parse-pba-excel", post(upload_pba_excel_rows))
+        .route(
+            "/api/templates/excel/standard-batch",
+            get(download_sample_standard_excel),
+        )
+        .route("/api/templates/excel/emd-rows", get(download_sample_emd_excel))
+        .route("/api/templates/excel/pba-rows", get(download_sample_pba_excel))
         .route(
             "/api/bills/sanction-pdf",
             post(generate_sanction_pdf).get(download_sanction_pdf),
         )
-        .route("/api/bills/open-folder", post(open_bill_folder))
         .route("/api/export/closing-balance", get(export_closing_balance))
         .route("/api/export/bill-register", get(export_bill_register))
         .route("/api/settings", get(get_settings).put(save_settings))
+        .route("/api/settings/emblem", get(get_emblem).post(upload_emblem))
         .route("/api/database/path", get(get_database_path))
+        .route("/api/database/status", get(get_database_status))
         .route("/api/database/backup", get(backup_database))
+        .route("/api/database/backup-now", post(run_backup_now))
+        .route("/api/database/restore", post(restore_database))
+        .route("/api/database/import-access", post(import_access_database))
+        .route("/api/database/import-access-file", post(import_access_file_handler))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
         .fallback(serve_frontend)
@@ -296,21 +315,117 @@ async fn delete_bill(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn generate_sanction_pdf(
+async fn read_uploaded_file_and_fy(
+    mut multipart: Multipart,
+) -> Result<(Vec<u8>, String, Option<String>), (StatusCode, String)> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_name = String::from("upload.xlsx");
+    let mut default_fy: Option<String> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart upload error: {}", e)))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "file" {
+            if let Some(fname) = field.file_name() {
+                file_name = fname.to_string();
+            }
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| db_err(format!("Failed reading uploaded file: {}", e)))?;
+            file_bytes = Some(data.to_vec());
+        } else if name == "default_fy" {
+            let txt = field.text().await.unwrap_or_default();
+            let trimmed = txt.trim().to_string();
+            if !trimmed.is_empty() {
+                default_fy = Some(trimmed);
+            }
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| db_err("No file uploaded under field 'file'.".into()))?;
+    Ok((bytes, file_name, default_fy))
+}
+
+async fn upload_standard_batch_excel(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<BillQuery>,
-) -> ApiResult<SanctionPdfResult> {
-    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
-    let settings = db::get_settings(&conn).map_err(db_err)?;
-    generate_sanction_order_pdf(&bill, &settings)
+    multipart: Multipart,
+) -> ApiResult<BatchBillImportSummary> {
+    let (bytes, file_name, default_fy) = read_uploaded_file_and_fy(multipart).await?;
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    import_standard_batch_excel(&mut conn, &bytes, &file_name, default_fy.as_deref())
         .map(Json)
         .map_err(db_err)
 }
 
-async fn download_sanction_pdf(
+async fn upload_emd_excel_rows(multipart: Multipart) -> ApiResult<Vec<BeneficiaryInput>> {
+    let (bytes, file_name, _) = read_uploaded_file_and_fy(multipart).await?;
+    parse_emd_excel_rows(&bytes, &file_name)
+        .map(Json)
+        .map_err(db_err)
+}
+
+async fn upload_pba_excel_rows(multipart: Multipart) -> ApiResult<Vec<BeneficiaryInput>> {
+    let (bytes, file_name, _) = read_uploaded_file_and_fy(multipart).await?;
+    parse_pba_excel_rows(&bytes, &file_name)
+        .map(Json)
+        .map_err(db_err)
+}
+
+async fn download_sample_standard_excel() -> Result<Response, (StatusCode, String)> {
+    let bytes = sample_standard_batch_excel().map_err(internal_err)?;
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Sample_Standard_Batch_Bills.xlsx",
+    )
+}
+
+async fn download_sample_emd_excel() -> Result<Response, (StatusCode, String)> {
+    let bytes = sample_emd_rows_excel().map_err(internal_err)?;
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Sample_EMD_Agencies.xlsx",
+    )
+}
+
+async fn download_sample_pba_excel() -> Result<Response, (StatusCode, String)> {
+    let bytes = sample_pba_rows_excel().map_err(internal_err)?;
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Sample_PBA_Beneficiaries.xlsx",
+    )
+}
+
+async fn generate_sanction_pdf(
     State(state): State<Arc<AppState>>,
     Query(q): Query<BillQuery>,
+) -> ApiResult<SanctionPdfResult> {
+    let (bill, settings) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
+        let settings = db::get_settings(&conn).map_err(db_err)?;
+        (bill, settings)
+    };
+    let (_, res) =
+        generate_sanction_order_pdf_bytes(&bill, &settings, &state.db_path).map_err(db_err)?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct SanctionPdfQuery {
+    bill_no: String,
+    inline: Option<String>,
+}
+
+async fn download_sanction_pdf(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SanctionPdfQuery>,
 ) -> Result<Response, (StatusCode, String)> {
     let (bill, settings) = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
@@ -318,41 +433,23 @@ async fn download_sanction_pdf(
         let settings = db::get_settings(&conn).map_err(db_err)?;
         (bill, settings)
     };
-    let pdf_path =
-        expected_sanction_pdf_path(&settings.output_base_dir, &bill.financial_year, &bill.bill_no);
-    if !pdf_path.exists() {
-        let res = generate_sanction_order_pdf(&bill, &settings).map_err(db_err)?;
-        if !res.typst_used {
-            return Err((StatusCode::NOT_FOUND, res.message));
-        }
-    }
-    let bytes = std::fs::read(&pdf_path)
-        .map_err(|e| internal_err(format!("Failed reading PDF '{}': {}", pdf_path.display(), e)))?;
+    let (pdf_bytes, res) =
+        generate_sanction_order_pdf_bytes(&bill, &settings, &state.db_path).map_err(db_err)?;
+    let bytes = pdf_bytes.ok_or((StatusCode::NOT_FOUND, res.message))?;
     let filename = format!("Sanction_Order_{}.pdf", sanitize_windows_name(&bill.bill_no));
-    attachment_response(bytes, "application/pdf", &filename)
-}
-
-#[derive(Serialize)]
-struct FolderResponse {
-    folder: String,
-}
-
-async fn open_bill_folder(
-    State(state): State<Arc<AppState>>,
-    Query(q): Query<BillQuery>,
-) -> ApiResult<FolderResponse> {
-    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    let bill = db::get_bill_detail(&conn, &q.bill_no).map_err(db_err)?;
-    let settings = db::get_settings(&conn).map_err(db_err)?;
-    let folder = ensure_bill_folder(
-        &settings.output_base_dir,
-        &bill.financial_year,
-        &bill.bill_no,
-    )
-    .map_err(db_err)?;
-    let folder_str = folder.display().to_string();
-    open_folder_native(&folder_str).map_err(db_err)?;
-    Ok(Json(FolderResponse { folder: folder_str }))
+    let is_inline = matches!(q.inline.as_deref(), Some("1") | Some("true"));
+    let disposition = if is_inline {
+        format!("inline; filename=\"{}\"", filename)
+    } else {
+        format!("attachment; filename=\"{}\"", filename)
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|e| internal_err(e.to_string()))
 }
 
 async fn export_closing_balance(
@@ -411,10 +508,107 @@ async fn save_settings(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn get_emblem(State(state): State<Arc<AppState>>) -> Result<Response, (StatusCode, String)> {
+    let settings = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        db::get_settings(&conn).map_err(db_err)?
+    };
+    let (ext, bytes) = resolve_emblem_bytes(&settings, &state.db_path)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "No emblem configured".to_string()))?;
+    let mime = match ext.as_str() {
+        "svg" => "image/svg+xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "image/png",
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|e| internal_err(e.to_string()))
+}
+
+async fn upload_emblem(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<TextOutput> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_name = String::from("emblem.png");
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart error: {}", e)))?
+    {
+        if field.name() == Some("file") {
+            if let Some(fname) = field.file_name() {
+                file_name = fname.to_string();
+            }
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| db_err(format!("Failed reading emblem file: {}", e)))?;
+            file_bytes = Some(data.to_vec());
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| db_err("No emblem file uploaded.".into()))?;
+    let ext = PathBuf::from(&file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let safe_ext = match ext.as_str() {
+        "png" | "svg" | "jpg" | "jpeg" => ext.as_str(),
+        _ => return Err(db_err("Emblem must be PNG, SVG, or JPG.".into())),
+    };
+
+    let db_dir = state
+        .db_path
+        .parent()
+        .ok_or_else(|| internal_err("Invalid database path".into()))?;
+    std::fs::create_dir_all(db_dir).map_err(|e| internal_err(e.to_string()))?;
+
+    // Remove previous local emblem files so extension changes don't shadow the new upload
+    for old_ext in ["png", "svg", "jpg", "jpeg"] {
+        let p = db_dir.join(format!("emblem.{}", old_ext));
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    let dest = db_dir.join(format!("emblem.{}", safe_ext));
+    std::fs::write(&dest, &bytes)
+        .map_err(|e| internal_err(format!("Failed saving emblem: {}", e)))?;
+
+    let dest_str = dest.display().to_string();
+    {
+        let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let mut settings = db::get_settings(&conn).map_err(db_err)?;
+        settings.emblem_path = dest_str.clone();
+        db::save_settings(&mut conn, &settings).map_err(db_err)?;
+    }
+
+    Ok(Json(TextOutput { result: dest_str }))
+}
+
 async fn get_database_path(State(state): State<Arc<AppState>>) -> Json<TextOutput> {
     Json(TextOutput {
         result: state.db_path.display().to_string(),
     })
+}
+
+async fn get_database_status(State(state): State<Arc<AppState>>) -> ApiResult<DatabaseStatus> {
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    let settings = db::get_settings(&conn).map_err(db_err)?;
+    let last_backup_date = db::get_last_backup_date(&conn);
+    let today = db::today_iso_date();
+    Ok(Json(DatabaseStatus {
+        db_path: state.db_path.display().to_string(),
+        is_backed_up_today: last_backup_date == today,
+        last_backup_date,
+        auto_backup_dir: settings.auto_backup_dir,
+    }))
 }
 
 async fn backup_database(
@@ -422,17 +616,196 @@ async fn backup_database(
 ) -> Result<Response, (StatusCode, String)> {
     let bytes = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-        conn.execute_batch("PRAGMA wal_checkpoint(FULL);")
-            .map_err(|e| internal_err(format!("WAL checkpoint failed: {}", e)))?;
-        std::fs::read(&state.db_path)
-            .map_err(|e| internal_err(format!("Failed reading database file: {}", e)))?
+        db::export_portable_backup_bytes(&conn).map_err(internal_err)?
     };
-    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M");
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
     attachment_response(
         bytes,
         "application/octet-stream",
         &format!("wbifms_backup_{}.db", stamp),
     )
+}
+
+async fn run_backup_now(State(state): State<Arc<AppState>>) -> ApiResult<TextOutput> {
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    let path = db::run_daily_auto_backup(&conn, true)
+        .map_err(db_err)?
+        .ok_or_else(|| db_err("Configure an Auto-Backup Folder first, or use Download Backup (.db).".into()))?;
+    Ok(Json(TextOutput { result: path }))
+}
+
+async fn restore_database(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<DatabaseRestoreSummary> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart upload error: {}", e)))?
+    {
+        if field.name() == Some("file") {
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| db_err(format!("Failed reading uploaded .db: {}", e)))?;
+            file_bytes = Some(data.to_vec());
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| db_err("Please select a .db backup file.".into()))?;
+    if !bytes.starts_with(b"SQLite format 3\0") {
+        return Err(db_err("Selected file is not a valid SQLite (.db) database.".into()));
+    }
+
+    let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let temp_upload = std::env::temp_dir().join(format!("wbifms_restore_{}.db", stamp));
+    std::fs::write(&temp_upload, &bytes)
+        .map_err(|e| internal_err(format!("Failed staging restore file: {}", e)))?;
+
+    let validation = db::validate_backup_sqlite(&temp_upload);
+    let (hoas_count, allotments_count, bills_count) = match validation {
+        Ok(counts) => counts,
+        Err(err) => {
+            let _ = std::fs::remove_file(&temp_upload);
+            return Err(db_err(err));
+        }
+    };
+
+    let mut db_guard = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+
+    // Save a safety pre-restore snapshot alongside wbifms.db
+    if let Ok(pre_bytes) = db::export_portable_backup_bytes(&db_guard) {
+        if let Some(parent) = state.db_path.parent() {
+            let safety_name = format!(
+                "wbifms_pre_restore_{}.db",
+                chrono::Local::now().format("%Y-%m-%d_%H%M%S")
+            );
+            let _ = std::fs::write(parent.join(safety_name), pre_bytes);
+        }
+    }
+
+    // Release file handle on Windows before replacing wbifms.db
+    let mem_placeholder = rusqlite::Connection::open_in_memory()
+        .map_err(|e| internal_err(format!("Failed preparing connection swap: {}", e)))?;
+    let old_conn = std::mem::replace(&mut *db_guard, mem_placeholder);
+    drop(old_conn);
+
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{}", state.db_path.display(), suffix));
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(&sidecar);
+        }
+    }
+
+    if let Err(err) = std::fs::copy(&temp_upload, &state.db_path) {
+        let _ = std::fs::remove_file(&temp_upload);
+        if let Ok(reopened) = db::open_and_init_db(&state.db_path) {
+            *db_guard = reopened;
+        }
+        return Err(internal_err(format!("Failed replacing database file: {}", err)));
+    }
+    let _ = std::fs::remove_file(&temp_upload);
+
+    let new_conn = db::open_and_init_db(&state.db_path)
+        .map_err(|e| internal_err(format!("Restored DB initialization failed: {}", e)))?;
+    *db_guard = new_conn;
+
+    Ok(Json(DatabaseRestoreSummary {
+        hoas_count,
+        allotments_count,
+        bills_count,
+        message: format!(
+            "Database restored cleanly ({} HOAs, {} Allotments, {} Bills).",
+            hoas_count, allotments_count, bills_count
+        ),
+    }))
+}
+
+async fn import_access_database(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<AccessImportSummary> {
+    let mut hoa_csv: Option<Vec<u8>> = None;
+    let mut bills_csv: Option<Vec<u8>> = None;
+    let mut ben_csv: Option<Vec<u8>> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart upload error: {}", e)))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        let data = field
+            .bytes()
+            .await
+            .map_err(|e| db_err(format!("Failed reading uploaded CSV '{}': {}", name, e)))?;
+        if data.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            "tbl_hoa" => hoa_csv = Some(data.to_vec()),
+            "tbl_bills" => bills_csv = Some(data.to_vec()),
+            "tbl_beneficiaries" => ben_csv = Some(data.to_vec()),
+            _ => {}
+        }
+    }
+
+    let bills_bytes = bills_csv
+        .ok_or_else(|| db_err("Please select the exported tblBills CSV file.".into()))?;
+    let ben_bytes = ben_csv
+        .ok_or_else(|| db_err("Please select the exported tblBeneficiaries CSV file.".into()))?;
+
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    import_access_csvs(&mut conn, hoa_csv.as_deref(), &bills_bytes, &ben_bytes)
+        .map(Json)
+        .map_err(db_err)
+}
+
+async fn import_access_file_handler(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<AccessImportSummary> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut file_name = String::from("database.accdb");
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart upload error: {}", e)))?
+    {
+        if field.name() == Some("file") {
+            if let Some(fname) = field.file_name() {
+                file_name = fname.to_string();
+            }
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| db_err(format!("Failed reading Access file: {}", e)))?;
+            file_bytes = Some(data.to_vec());
+        }
+    }
+
+    let bytes = file_bytes.ok_or_else(|| db_err("Please select an .accdb or .mdb file.".into()))?;
+    let ext = PathBuf::from(&file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("accdb")
+        .to_ascii_lowercase();
+    if ext != "accdb" && ext != "mdb" {
+        return Err(db_err("Only .accdb or .mdb Access database files are supported.".into()));
+    }
+
+    let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let temp_path = std::env::temp_dir().join(format!("wbifms_import_{}.{}", stamp, ext));
+    std::fs::write(&temp_path, &bytes)
+        .map_err(|e| internal_err(format!("Failed staging Access file: {}", e)))?;
+
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    let res = import_access_file(&mut conn, &temp_path);
+    let _ = std::fs::remove_file(&temp_path);
+
+    res.map(Json).map_err(db_err)
 }
 
 fn attachment_response(

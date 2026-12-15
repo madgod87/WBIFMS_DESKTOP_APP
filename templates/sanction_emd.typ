@@ -2,136 +2,112 @@
 
 #set page(
   paper: "a4",
-  margin: (top: 18mm, bottom: 18mm, left: 20mm, right: 18mm),
-  footer: context [
-    #set text(size: 8.5pt, fill: luma(100))
-    #line(length: 100%, stroke: 0.4pt + luma(180))
-    #v(2pt)
-    EMD Refund Bill No: #data.bill_no #h(1fr) Page #counter(page).display("1 of 1", both: true)
-  ]
+  margin: (top: 15mm, bottom: 18mm, left: 16mm, right: 16mm),
 )
 
-#set text(font: ("Times New Roman", "Liberation Serif", "Georgia"), size: 10.5pt)
-#set par(justify: true, leading: 0.7em)
+#set text(font: ("Georgia", "Times New Roman", "Liberation Serif"), size: 10pt)
+#set par(justify: true, leading: 0.55em)
+#show table: set par(justify: false)
 
-#align(center)[
-  #text(size: 11pt, weight: "bold")[GOVERNMENT OF WEST BENGAL] \
-  #text(size: 13pt, weight: "bold")[#data.office_name] \
-  #text(size: 10pt)[#data.office_address] \
-  #v(4pt)
-  #line(length: 100%, stroke: 1.2pt)
+// Top-left Bill Number + Centered Emblem & Office Header
+#box(width: 100%)[
+  #place(top + left)[
+    #box(width: 140pt)[
+      #set text(size: 8.5pt)
+      #set par(leading: 0.45em, justify: false)
+      Bill Number: #data.bill_no
+    ]
+  ]
+  #align(center)[
+    #set par(leading: 0.48em, justify: false)
+    #if data.emblem_file != "" [
+      #image(data.emblem_file, width: 32pt)
+      #v(3pt)
+    ]
+    *Government of West Bengal* \
+    #data.office_name \
+    #data.office_address \
+    #if data.office_email != "" [Email-id: #data.office_email]
+  ]
 ]
 
-#v(6pt)
+#v(2pt)
+#line(length: 100%, stroke: 0.6pt + luma(140))
+#v(2pt)
 
+// Memo & Date
 #grid(
   columns: (1fr, 1fr),
   align: (left, right),
-  [*Sanction Order No:* #data.sanction_order_no],
-  [*Date:* #data.sanction_date],
+  [Memo No.: #data.sanction_order_no],
+  [Date: #data.sanction_date],
 )
-
-#v(10pt)
-
-#align(center)[
-  #text(size: 12pt, weight: "bold", tracking: 0.4pt)[#underline[ORDER FOR REFUND OF EARNEST MONEY DEPOSIT (EMD)]]
-]
-
-#v(8pt)
-
-Sanction is hereby accorded by the undersigned for refund of Earnest Money Deposit (EMD) amounting to *#data.total_amount_inr* (*#data.total_amount_words*) in favour of the contractor(s) / agency(ies) listed below against the original GRN / Challan deposit(s) duly verified with Treasury records#if data.purpose_text != "" [ towards *#data.purpose_text*].
 
 #v(6pt)
 
-#box(
-  width: 100%,
-  inset: 8pt,
-  stroke: 0.6pt + luma(150),
-  radius: 2pt,
-)[
-  #grid(
-    columns: (auto, 1fr),
-    row-gutter: 5pt,
-    column-gutter: 10pt,
-    [*Head of Account:*], [#data.hoa_accounting #if data.hoa_description != "" [ — #data.hoa_description]],
-    [*Bill No & Date:*], [#data.bill_no dated #data.bill_date],
-    [*Financial Year / Treasury:*], [#data.financial_year | #data.treasury_name],
-  )
+// Recipient
+#block[
+  #set par(leading: 0.48em, justify: false)
+  To, \
+  The Treasury Officer \
+  #data.treasury_name \
+  #if data.treasury_address != "" [#data.treasury_address]
 ]
 
-#v(10pt)
-
-*1. Details of EMD Refund Beneficiaries & Original Deposit Verification:*
 #v(4pt)
+
+#align(center)[
+  #text(size: 10.5pt, weight: "bold")[#underline[Subject: SANCTION ORDER.]]
+]
+
+#v(6pt)
+
+#par(justify: true, first-line-indent: 2em, leading: 0.55em)[
+  Sanction of #data.total_amount_plain (#data.total_amount_words) is given for the purpose as mentioned below from the Head of Account #data.hoa_accounting.
+]
+
+#v(6pt)
+#par(justify: false)[Purpose: #data.emd_purpose_line]
+#v(4pt)
+
 #table(
-  columns: (28pt, 1.3fr, 0.9fr, 0.8fr, 72pt, 95pt),
-  align: (center, left, left, left, center, right),
-  stroke: 0.6pt + luma(120),
-  inset: 5pt,
-  fill: (_, row) => if row == 0 { luma(238) } else { none },
-  [*Sl.*], [*Payee / Agency Name*], [*GRN Number*], [*Challan No.*], [*Challan Date*], [*Refund Amt (₹)*],
+  columns: (44pt, 1fr, 74pt, 86pt, 96pt, 66pt),
+  align: (right, left, left, center, left, right),
+  stroke: none,
+  inset: (x: 3.5pt, y: 4.5pt),
+  table.hline(stroke: 0.6pt + luma(140)),
+  table.header(
+    repeat: false,
+    text(size: 9pt)[*SL. NO*],
+    text(size: 9pt)[*AGENCY NAME*],
+    text(size: 9pt)[*CHALLAN NO*],
+    text(size: 9pt)[*CHALLAN DATE*],
+    text(size: 9pt)[*GRN NUMBER*],
+    text(size: 9pt)[*AMOUNT*],
+    table.hline(stroke: 0.6pt + luma(140)),
+  ),
   ..data.beneficiaries.map(b => (
     [#b.sl_no],
     [#b.beneficiary_name],
-    [#b.grn_number],
     [#b.challan_no],
     [#b.challan_date],
+    [#b.grn_number],
     [#b.amount_inr],
   )).flatten(),
-  table.cell(colspan: 5, align: right)[*TOTAL REFUND AMOUNT*],
-  [*#data.total_amount_inr*],
+  [], [#h(16pt) TOTAL], [], [], [], [#data.total_amount_inr],
 )
 
-#v(4pt)
-*In Words:* #data.total_amount_words.
-
-#v(8pt)
-*2. Reference Allotment / Deposit Head Verification:*
-#v(4pt)
-#table(
-  columns: (1fr, 1.2fr, 85pt, 105pt),
-  align: (left, left, center, right),
-  stroke: 0.6pt + luma(120),
-  inset: 5pt,
-  fill: (_, row) => if row == 0 { luma(242) } else { none },
-  [*WBIFMS Allotment / Ref ID*], [*Memo / Ref No.*], [*Date*], [*Amount Charged*],
-  ..data.allotments.map(a => (
-    [#a.wbifms_allotment_id],
-    [#a.memo_no],
-    [#a.allotment_date],
-    [#a.amount_charged_inr],
-  )).flatten(),
-)
-
-#v(8pt)
-Certified that the Earnest Money Deposit(s) mentioned above were actually deposited into Government Account via the quoted GRN / Challan particulars, have not been refunded previously, and no Government dues are pending against the payee(s).
-
-#v(24pt)
-
-#block(breakable: false)[
+#v(2pt)
+#block(breakable: false, width: 100%)[
+  #par(justify: false)[#data.total_amount_words]
+  #v(28pt)
   #align(right)[
-    #box(width: 220pt)[
+    #box(width: 210pt)[
       #align(center)[
-        #v(22pt)
+        #set par(leading: 0.45em, justify: false)
         *#data.ddo_designation* \
-        #data.office_name \
-        #data.office_address
+        #if data.signature_office_name != "" [*#data.signature_office_name*] else [*#data.office_name*]
       ]
     ]
   ]
-
-  #v(14pt)
-  #grid(
-    columns: (1fr, 1fr),
-    align: (left, right),
-    [*Memo No:* #data.sanction_order_no / 1(3)],
-    [*Date:* #data.sanction_date],
-  )
-  #v(4pt)
-  *Copy forwarded for information and necessary action to:*
-  #enum(
-    [The Treasury Officer, #data.treasury_name.],
-    [The Accounts Section / Cashier of this office.],
-    [Office Copy / Guard File.],
-  )
 ]

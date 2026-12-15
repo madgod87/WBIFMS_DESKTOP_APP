@@ -1,7 +1,8 @@
-import React from "react";
-import { Printer, X, FileText } from "lucide-react";
-import type { AppSettings, BillDetail } from "../types/wbifms";
-import { formatINR } from "../utils/format";
+import React, { useEffect, useMemo, useState } from "react";
+import { Printer, X, FileText, Download } from "lucide-react";
+import { api } from "../api/client";
+import type { AppSettings, BeneficiaryRow, BillDetail } from "../types/wbifms";
+import { formatINRCompact } from "../utils/format";
 
 interface SanctionPrintModalProps {
   bill: BillDetail;
@@ -10,36 +11,187 @@ interface SanctionPrintModalProps {
   onCompileTypst: (billNo: string) => void;
 }
 
+interface PageChunk {
+  rows: { item: BeneficiaryRow; slNo: number }[];
+  isFirst: boolean;
+  isLast: boolean;
+  onlyFooter?: boolean;
+}
+
+function estimateRowLines(b: BeneficiaryRow, isEmd: boolean): number {
+  if (isEmd) {
+    const nameLines = Math.max(1, Math.ceil((b.beneficiary_name || "").length / 22));
+    const grnLines = Math.max(1, Math.ceil((b.grn_number || "").length / 18));
+    return Math.max(nameLines, grnLines);
+  }
+  return Math.max(1, Math.ceil((b.beneficiary_name || "").length / 56));
+}
+
+function paginateBeneficiaries(
+  rows: BeneficiaryRow[],
+  isEmd: boolean,
+  hasPurposeLine: boolean
+): PageChunk[] {
+  const firstPageCap = hasPurposeLine ? 20 : 22;
+  const nextPageCap = 31;
+  const footerLines = 7; // TOTAL + Words + Signature block
+
+  const pages: PageChunk[] = [];
+  let current: { item: BeneficiaryRow; slNo: number }[] = [];
+  let usedLines = 0;
+  let cap = firstPageCap;
+
+  for (let i = 0; i < rows.length; i++) {
+    const b = rows[i];
+    const w = estimateRowLines(b, isEmd);
+    if (current.length > 0 && usedLines + w > cap) {
+      pages.push({
+        rows: current,
+        isFirst: pages.length === 0,
+        isLast: false,
+      });
+      current = [];
+      usedLines = 0;
+      cap = nextPageCap;
+    }
+    current.push({ item: b, slNo: i + 1 });
+    usedLines += w;
+  }
+
+  // Check whether TOTAL + Words + Signature fit on the last page
+  if (current.length > 0 && usedLines + footerLines > cap) {
+    pages.push({
+      rows: current,
+      isFirst: pages.length === 0,
+      isLast: false,
+    });
+    pages.push({
+      rows: [],
+      isFirst: false,
+      isLast: true,
+      onlyFooter: true,
+    });
+  } else {
+    pages.push({
+      rows: current,
+      isFirst: pages.length === 0,
+      isLast: true,
+    });
+  }
+
+  return pages;
+}
+
 export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   bill,
   settings,
   onClose,
   onCompileTypst,
 }) => {
+  const [emblemBroken, setEmblemBroken] = useState(false);
+  const [viewMode, setViewMode] = useState<"loading" | "pdf" | "html">("loading");
+  const [pdfStamp, setPdfStamp] = useState(Date.now());
   const isEmd = bill.bill_type === "EMD";
+  const isBeneficiary = bill.bill_type === "BENEFICIARY";
+
+  useEffect(() => {
+    let cancelled = false;
+    setViewMode("loading");
+    api
+      .generateSanctionPdf(bill.bill_no)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.typst_used) {
+          setPdfStamp(Date.now());
+          setViewMode("pdf");
+        } else {
+          setViewMode("html");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setViewMode("html");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bill.bill_no]);
+
+  const totalPlain = `₹${bill.total_amount.toFixed(2)}`;
+  const totalCompact = formatINRCompact(bill.total_amount);
+
+  const emdPurposeLine = useMemo(() => {
+    if (bill.purpose_text.trim()) return bill.purpose_text.trim();
+    const challanCount = bill.beneficiaries.length;
+    const agencies = new Set(
+      bill.beneficiaries
+        .map((b) => b.beneficiary_name.trim().toUpperCase())
+        .filter(Boolean)
+    );
+    return `Release of Earnest Money of ${challanCount} challans in favour of ${Math.max(1, agencies.size)} nos agencies`;
+  }, [bill]);
+
+  const hasPurposeLine =
+    isEmd || (!isEmd && !isBeneficiary && bill.purpose_text.trim() !== "");
+
+  const pages = useMemo(
+    () => paginateBeneficiaries(bill.beneficiaries, isEmd, hasPurposeLine),
+    [bill.beneficiaries, isEmd, hasPurposeLine]
+  );
+
+  const inlinePdfUrl = `/api/bills/sanction-pdf?bill_no=${encodeURIComponent(
+    bill.bill_no
+  )}&inline=1&t=${pdfStamp}`;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-slate-100 rounded-xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
-        <div className="no-print px-5 py-3 bg-navy-900 text-white flex items-center justify-between">
+    <div className="print-modal-root fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+      <div className="print-modal-card bg-slate-200 rounded-xl shadow-2xl max-w-5xl w-full h-[92vh] flex flex-col overflow-hidden">
+        <div className="no-print px-5 py-3 bg-navy-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="font-semibold text-sm">
             Sanction Order A4 Preview — {bill.bill_no} ({bill.bill_type})
           </span>
           <div className="flex items-center gap-2">
+            {viewMode !== "loading" && (
+              <div className="inline-flex rounded-md bg-navy-950 p-0.5 border border-white/15">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("pdf")}
+                  className={`px-2.5 py-1 text-xs rounded ${
+                    viewMode === "pdf"
+                      ? "bg-teal-600 text-white font-medium"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  A4 PDF View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("html")}
+                  className={`px-2.5 py-1 text-xs rounded ${
+                    viewMode === "html"
+                      ? "bg-teal-600 text-white font-medium"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  HTML Pages ({pages.length})
+                </button>
+              </div>
+            )}
             <button
               onClick={() => onCompileTypst(bill.bill_no)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-600 hover:bg-teal-700 rounded-md"
             >
-              <FileText className="w-3.5 h-3.5" />
-              Compile Typst PDF
+              <Download className="w-3.5 h-3.5" />
+              Download PDF
             </button>
-            <button
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-navy-900 hover:bg-slate-100 rounded-md"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print / Save PDF
-            </button>
+            {viewMode === "html" && (
+              <button
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-navy-900 hover:bg-slate-100 rounded-md"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print / Save PDF
+              </button>
+            )}
             <button
               onClick={onClose}
               className="p-1.5 rounded-md hover:bg-white/10"
@@ -49,200 +201,221 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
           </div>
         </div>
 
-        <div className="p-6 overflow-y-auto flex justify-center">
-          <div
-            id="sanction-print-sheet"
-            className="bg-white text-black w-[210mm] min-h-[275mm] p-10 shadow-md border border-slate-300 font-serif text-[13px] leading-relaxed"
-          >
-            <div className="text-center border-b-2 border-black pb-2">
-              <div className="font-bold text-sm tracking-wide">
-                GOVERNMENT OF WEST BENGAL
-              </div>
-              <div className="font-bold text-base uppercase">
-                {settings.office_name}
-              </div>
-              <div className="text-xs">{settings.office_address}</div>
-            </div>
+        {viewMode === "loading" && (
+          <div className="flex-1 flex items-center justify-center text-sm text-slate-600 bg-slate-100">
+            <FileText className="w-4 h-4 mr-2 animate-pulse text-teal-600" />
+            Generating paginated A4 Sanction Order PDF...
+          </div>
+        )}
 
-            <div className="flex justify-between mt-3 text-xs">
-              <div>
-                <strong>Sanction Order No:</strong> {bill.sanction_order_no || "—"}
-              </div>
-              <div>
-                <strong>Date:</strong> {bill.sanction_date || bill.bill_date}
-              </div>
-            </div>
+        {viewMode === "pdf" && (
+          <div className="flex-1 bg-slate-700 p-2 overflow-hidden">
+            <iframe
+              title={`Sanction Order ${bill.bill_no}`}
+              src={inlinePdfUrl}
+              className="w-full h-full rounded bg-white border-0"
+            />
+          </div>
+        )}
 
-            <h2 className="text-center font-bold underline tracking-wide my-4 text-sm">
-              {isEmd
-                ? "ORDER FOR REFUND OF EARNEST MONEY DEPOSIT (EMD)"
-                : "SANCTION ORDER"}
-            </h2>
-
-            <p className="text-justify mb-4">
-              {isEmd ? (
-                <>
-                  Sanction is hereby accorded by the undersigned for refund of Earnest Money
-                  Deposit (EMD) amounting to <strong>{formatINR(bill.total_amount)}</strong> (
-                  <strong>{bill.total_amount_words}</strong>) in favour of the contractor(s) /
-                  agency(ies) listed below against the original GRN / Challan deposit(s) duly
-                  verified with Treasury records
-                  {bill.purpose_text ? ` towards ${bill.purpose_text}` : ""}.
-                </>
-              ) : (
-                <>
-                  Sanction is hereby accorded by the undersigned for drawal and disbursement of an
-                  amount of <strong>{formatINR(bill.total_amount)}</strong> (
-                  <strong>{bill.total_amount_words}</strong>) towards{" "}
-                  <strong>
-                    {bill.purpose_text ||
-                      "official expenditure as per approved vouchers and office records"}
-                  </strong>{" "}
-                  in favour of the payee(s) / beneficiary(ies) detailed below during the Financial
-                  Year <strong>{bill.financial_year}</strong>.
-                </>
-              )}
-            </p>
-
-            <div className="border border-slate-400 p-2.5 text-xs mb-4 space-y-1">
-              <div>
-                <strong>Head of Account:</strong> {bill.hoa_accounting}
-                {bill.hoa_description ? ` — ${bill.hoa_description}` : ""}
-              </div>
-              <div>
-                <strong>Bill No & Date:</strong> {bill.bill_no} dated {bill.bill_date}
-              </div>
-              <div>
-                <strong>DDO Code / Treasury:</strong> {settings.ddo_code} /{" "}
-                {settings.treasury_name}
-              </div>
-            </div>
-
-            <div className="font-bold text-xs mb-1.5">
-              1. Details of Payee / Beneficiary:
-            </div>
-            <table className="w-full border-collapse border border-black text-xs mb-2">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th className="border border-black px-2 py-1 w-10">Sl.</th>
-                  <th className="border border-black px-2 py-1 text-left">
-                    Name of Beneficiary / Payee
-                  </th>
-                  {isEmd && (
+        {viewMode === "html" && (
+          <div className="print-modal-scroll flex-1 p-6 overflow-y-auto block space-y-6">
+            {pages.map((page, pageIdx) => (
+              <div key={pageIdx} className="block">
+                <div className="no-print text-center text-[11px] font-medium text-slate-600 mb-1.5">
+                  Page {pageIdx + 1} of {pages.length}
+                </div>
+                <div
+                  className={`a4-sheet mx-auto bg-white text-black w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13px] leading-[1.45] ${
+                    !page.isLast ? "a4-sheet-break" : ""
+                  }`}
+                >
+                  {page.isFirst && (
                     <>
-                      <th className="border border-black px-2 py-1 text-left">GRN No.</th>
-                      <th className="border border-black px-2 py-1 text-left">Challan No.</th>
-                      <th className="border border-black px-2 py-1">Date</th>
+                      {/* Header: Top-left Bill No + Centered Emblem & Office */}
+                      <div className="relative pb-2 border-b border-slate-400">
+                        <div className="sm:absolute sm:left-0 sm:top-0 max-w-[145pt] text-[11px] leading-snug mb-2 sm:mb-0">
+                          Bill Number: {bill.bill_no}
+                        </div>
+                        <div className="text-center leading-snug">
+                          {!emblemBroken && (
+                            <img
+                              src={`/api/settings/emblem?t=${encodeURIComponent(
+                                settings.emblem_path || "default"
+                              )}`}
+                              alt="State Emblem"
+                              onError={() => setEmblemBroken(true)}
+                              className="h-11 mx-auto mb-1 object-contain"
+                            />
+                          )}
+                          <div className="font-bold">Government of West Bengal</div>
+                          <div>{settings.office_name}</div>
+                          <div>{settings.office_address}</div>
+                          {settings.office_email && (
+                            <div>Email-id: {settings.office_email}</div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Memo & Date */}
+                      <div className="flex justify-between mt-1.5 text-[13px]">
+                        <div>Memo No.: {bill.sanction_order_no || "—"}</div>
+                        <div>Date: {bill.sanction_date || bill.bill_date}</div>
+                      </div>
+
+                      {/* To Block */}
+                      <div className="mt-4 leading-snug">
+                        <div>To,</div>
+                        <div>The Treasury Officer</div>
+                        <div>{settings.treasury_name}</div>
+                        {settings.treasury_address && (
+                          <div>{settings.treasury_address}</div>
+                        )}
+                      </div>
+
+                      {/* Subject */}
+                      <h2 className="text-center font-bold underline my-3 text-[13.5px]">
+                        Subject: SANCTION ORDER.
+                      </h2>
+
+                      {/* Opening Paragraph */}
+                      <p className="text-justify indent-8 mb-3">
+                        {isBeneficiary ? (
+                          <>
+                            Sanction of {totalPlain} ({bill.total_amount_words}) is given for
+                            the purpose of {bill.purpose_text || "beneficiary disbursement"} in
+                            favour of {bill.beneficiaries.length}nos beneficiaries from the Head
+                            of Account {bill.hoa_accounting}.
+                          </>
+                        ) : (
+                          <>
+                            Sanction of {totalPlain} ({bill.total_amount_words}) is given for
+                            the purpose as mentioned below from the Head of Account{" "}
+                            {bill.hoa_accounting}.
+                          </>
+                        )}
+                      </p>
+
+                      {isEmd && <div className="mb-2.5">Purpose: {emdPurposeLine}</div>}
+                      {!isEmd && !isBeneficiary && bill.purpose_text.trim() !== "" && (
+                        <div className="mb-2.5">Purpose: {bill.purpose_text}</div>
+                      )}
                     </>
                   )}
-                  <th className="border border-black px-2 py-1 text-right w-32">
-                    Amount (₹)
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {bill.beneficiaries.map((b, i) => (
-                  <tr key={b.id}>
-                    <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
-                    <td className="border border-black px-2 py-1">{b.beneficiary_name}</td>
-                    {isEmd && (
-                      <>
-                        <td className="border border-black px-2 py-1 font-mono">
-                          {b.grn_number || "—"}
-                        </td>
-                        <td className="border border-black px-2 py-1 font-mono">
-                          {b.challan_no || "—"}
-                        </td>
-                        <td className="border border-black px-2 py-1 text-center">
-                          {b.challan_date || "—"}
-                        </td>
-                      </>
-                    )}
-                    <td className="border border-black px-2 py-1 text-right font-mono">
-                      {formatINR(b.amount)}
-                    </td>
-                  </tr>
-                ))}
-                <tr className="font-bold">
-                  <td
-                    colSpan={isEmd ? 5 : 2}
-                    className="border border-black px-2 py-1 text-right"
-                  >
-                    TOTAL SANCTIONED AMOUNT
-                  </td>
-                  <td className="border border-black px-2 py-1 text-right font-mono">
-                    {formatINR(bill.total_amount)}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <div className="text-xs mb-4">
-              <strong>In Words:</strong> {bill.total_amount_words}.
-            </div>
 
-            <div className="font-bold text-xs mb-1.5">
-              2. Allotment / Sanction ID Charged:
-            </div>
-            <table className="w-full border-collapse border border-black text-xs mb-4">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th className="border border-black px-2 py-1 text-left">
-                    WBIFMS Allotment ID
-                  </th>
-                  <th className="border border-black px-2 py-1 text-left">Memo / GO No.</th>
-                  <th className="border border-black px-2 py-1">Allotment Date</th>
-                  <th className="border border-black px-2 py-1 text-right">
-                    Amount Charged
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {bill.allotment_charges.map((a) => (
-                  <tr key={a.id}>
-                    <td className="border border-black px-2 py-1 font-mono">
-                      {a.wbifms_allotment_id}
-                    </td>
-                    <td className="border border-black px-2 py-1">{a.memo_no || "—"}</td>
-                    <td className="border border-black px-2 py-1 text-center">
-                      {a.allotment_date || "—"}
-                    </td>
-                    <td className="border border-black px-2 py-1 text-right font-mono">
-                      {formatINR(a.amount_charged)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                  {!page.onlyFooter && (
+                    <table className="w-full border-collapse text-[12.5px] mb-2">
+                      <colgroup>
+                        <col className="w-16" />
+                        {isEmd ? (
+                          <>
+                            <col />
+                            <col className="w-24" />
+                            <col className="w-24" />
+                            <col className="w-28" />
+                          </>
+                        ) : (
+                          <col />
+                        )}
+                        <col className="w-28" />
+                      </colgroup>
+                      {page.isFirst && (
+                        <thead>
+                          <tr className="border-y border-slate-400">
+                            <th className="py-1.5 px-2 text-right font-bold w-16 whitespace-nowrap">
+                              SL. NO
+                            </th>
+                            {isEmd ? (
+                              <>
+                                <th className="py-1.5 px-2 text-left font-bold">
+                                  AGENCY NAME
+                                </th>
+                                <th className="py-1.5 px-2 text-left font-bold whitespace-nowrap">
+                                  CHALLAN NO
+                                </th>
+                                <th className="py-1.5 px-2 text-center font-bold whitespace-nowrap">
+                                  CHALLAN DATE
+                                </th>
+                                <th className="py-1.5 px-2 text-left font-bold whitespace-nowrap">
+                                  GRN NUMBER
+                                </th>
+                              </>
+                            ) : (
+                              <th className="py-1.5 px-2 text-left font-bold">
+                                DESCRIPTION
+                              </th>
+                            )}
+                            <th className="py-1.5 px-2 text-right font-bold w-28">
+                              AMOUNT
+                            </th>
+                          </tr>
+                        </thead>
+                      )}
+                      <tbody>
+                        {page.rows.map(({ item: b, slNo }) => (
+                          <tr key={b.id} className="align-top">
+                            <td className="py-1 px-2 text-right w-16">{slNo}</td>
+                            <td className="py-1 px-2">{b.beneficiary_name}</td>
+                            {isEmd && (
+                              <>
+                                <td className="py-1 px-2">{b.challan_no || "—"}</td>
+                                <td className="py-1 px-2 text-center whitespace-nowrap">
+                                  {b.challan_date || "—"}
+                                </td>
+                                <td className="py-1 px-2 break-all">
+                                  {b.grn_number || "—"}
+                                </td>
+                              </>
+                            )}
+                            <td className="py-1 px-2 text-right whitespace-nowrap w-28">
+                              {formatINRCompact(b.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                        {page.isLast && (
+                          <tr>
+                            <td></td>
+                            <td className="py-1.5 px-2 pl-8">TOTAL</td>
+                            {isEmd && (
+                              <>
+                                <td></td>
+                                <td></td>
+                                <td></td>
+                              </>
+                            )}
+                            <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                              {totalCompact}
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  )}
 
-            <div className="mt-14 break-inside-avoid">
-              <div className="flex justify-end">
-                <div className="text-center w-64 text-xs">
-                  <div className="h-10" />
-                  <div className="font-bold">{settings.ddo_designation}</div>
-                  <div>{settings.office_name}</div>
-                  <div>{settings.office_address}</div>
+                  {page.isLast && (
+                    <>
+                      {page.onlyFooter && (
+                        <div className="flex justify-between font-bold text-[12.5px] py-1.5 px-2 mb-2">
+                          <span className="pl-16">TOTAL</span>
+                          <span>{totalCompact}</span>
+                        </div>
+                      )}
+                      <div className="mb-8">{bill.total_amount_words}</div>
+
+                      {/* Signature Block */}
+                      <div className="mt-12 flex justify-end">
+                        <div className="text-center w-64 font-bold leading-snug">
+                          <div>{settings.ddo_designation}</div>
+                          <div>{settings.signature_office_name || settings.office_name}</div>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
-
-              <div className="flex justify-between mt-8 text-xs">
-                <div>
-                  <strong>Memo No:</strong> {bill.sanction_order_no || "—"} / 1(3)
-                </div>
-                <div>
-                  <strong>Date:</strong> {bill.sanction_date || bill.bill_date}
-                </div>
-              </div>
-              <div className="text-xs mt-2">
-                <strong>Copy forwarded for information and necessary action to:</strong>
-                <ol className="list-decimal ml-5 mt-1 space-y-0.5">
-                  <li>The Treasury Officer, {settings.treasury_name}.</li>
-                  <li>The Accounts Section / Cashier of this office.</li>
-                  <li>Office Copy / Guard File.</li>
-                </ol>
-              </div>
-            </div>
+            ))}
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

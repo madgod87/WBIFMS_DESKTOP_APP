@@ -132,7 +132,7 @@ pub struct BillAllotmentChargeRow {
 pub struct CreateBillRequest {
     pub bill_no: String,
     pub bill_date: String,
-    pub bill_type: String, // "STANDARD" or "EMD"
+    pub bill_type: String, // "STANDARD", "BENEFICIARY", or "EMD"
     pub sanction_order_no: String,
     pub sanction_date: String,
     pub hoa_accounting: String,
@@ -183,9 +183,19 @@ pub struct AppSettings {
     pub output_base_dir: String,
     pub office_name: String,
     pub office_address: String,
+    #[serde(default)]
+    pub office_email: String,
     pub ddo_designation: String,
+    #[serde(default)]
+    pub signature_office_name: String,
     pub ddo_code: String,
     pub treasury_name: String,
+    #[serde(default)]
+    pub treasury_address: String,
+    #[serde(default)]
+    pub emblem_path: String,
+    #[serde(default)]
+    pub auto_backup_dir: String,
     pub typst_binary_path: String,
     pub default_fy: String,
 }
@@ -196,5 +206,38 @@ pub struct SanctionPdfResult {
     pub pdf_path: Option<String>,
     pub json_path: String,
     pub typst_used: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccessImportSummary {
+    pub hoas_added: usize,
+    pub bills_inserted: usize,
+    pub bills_updated: usize,
+    pub beneficiaries_inserted: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchBillImportSummary {
+    pub bills_created: usize,
+    pub rows_processed: usize,
+    pub created_bill_nos: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseStatus {
+    pub db_path: String,
+    pub last_backup_date: String,
+    pub is_backed_up_today: bool,
+    pub auto_backup_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseRestoreSummary {
+    pub hoas_count: i64,
+    pub allotments_count: i64,
+    pub bills_count: i64,
     pub message: String,
 }

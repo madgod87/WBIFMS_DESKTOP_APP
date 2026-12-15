@@ -1,11 +1,16 @@
 import type {
+  AccessImportSummary,
   AllotmentImportSummary,
   AllotmentRecord,
   AppSettings,
+  BatchBillImportSummary,
+  BeneficiaryInput,
   BillDetail,
   BillSummary,
   CreateBillRequest,
   DashboardStats,
+  DatabaseRestoreSummary,
+  DatabaseStatus,
   HoaMaster,
   ManualAllotmentInput,
   ParsedAllotmentRow,
@@ -149,14 +154,6 @@ export const api = {
       `Sanction_Order.pdf`
     ),
 
-  openBillFolder: async (billNo: string) => {
-    const res = await requestJson<{ folder: string }>(
-      `/api/bills/open-folder?bill_no=${encodeURIComponent(billNo)}`,
-      { method: "POST" }
-    );
-    return res.folder;
-  },
-
   downloadClosingBalanceExcel: (financialYear: string) => {
     const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
     return downloadFile(
@@ -182,13 +179,112 @@ export const api = {
       body: JSON.stringify(settings),
     }),
 
+  uploadEmblem: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await requestJson<{ result: string }>("/api/settings/emblem", {
+      method: "POST",
+      body: form,
+    });
+    return res.result;
+  },
+
   getDatabasePath: async () => {
     const res = await requestJson<{ result: string }>("/api/database/path");
     return res.result;
   },
 
+  getDatabaseStatus: () => requestJson<DatabaseStatus>("/api/database/status"),
+
   downloadDatabaseBackup: () => {
     const stamp = new Date().toISOString().slice(0, 10);
     return downloadFile("/api/database/backup", `wbifms_backup_${stamp}.db`);
   },
+
+  runAutoBackupNow: async () => {
+    const res = await requestJson<{ result: string }>("/api/database/backup-now", {
+      method: "POST",
+    });
+    return res.result;
+  },
+
+  restoreDatabase: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<DatabaseRestoreSummary>("/api/database/restore", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  importAccessCsvs: (
+    tblBills: File,
+    tblBeneficiaries: File,
+    tblHoa?: File
+  ) => {
+    const form = new FormData();
+    form.append("tbl_bills", tblBills);
+    form.append("tbl_beneficiaries", tblBeneficiaries);
+    if (tblHoa) {
+      form.append("tbl_hoa", tblHoa);
+    }
+    return requestJson<AccessImportSummary>("/api/database/import-access", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  importAccessFile: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<AccessImportSummary>("/api/database/import-access-file", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  uploadStandardBatchExcel: (file: File, defaultFy?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (defaultFy?.trim()) {
+      form.append("default_fy", defaultFy.trim());
+    }
+    return requestJson<BatchBillImportSummary>("/api/bills/batch-excel", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  uploadEmdExcelRows: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<BeneficiaryInput[]>("/api/bills/parse-emd-excel", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  uploadPbaExcelRows: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<BeneficiaryInput[]>("/api/bills/parse-pba-excel", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  downloadSampleStandardExcel: () =>
+    downloadFile(
+      "/api/templates/excel/standard-batch",
+      "Sample_Standard_Batch_Bills.xlsx"
+    ),
+
+  downloadSampleEmdExcel: () =>
+    downloadFile("/api/templates/excel/emd-rows", "Sample_EMD_Agencies.xlsx"),
+
+  downloadSamplePbaExcel: () =>
+    downloadFile(
+      "/api/templates/excel/pba-rows",
+      "Sample_PBA_Beneficiaries.xlsx"
+    ),
 };

@@ -29,6 +29,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 pdf-extract = "0.10"
 regex = "1"
 rust_xlsxwriter = "0.89"
+calamine = { version = "0.40", features = ["dates"] }
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 directories = "6.0"
@@ -37,8 +38,13 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-tray-icon = "0.21"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"

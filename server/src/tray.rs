@@ -30,140 +30,298 @@ fn decode_rgba_icon() -> (u32, u32, Vec<u8>) {
 
 #[cfg(target_os = "windows")]
 pub fn run_tray_loop(ctrl: Arc<ServerController>, _rt: &tokio::runtime::Runtime) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT,
+        AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+        DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+        PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT,
+        GWLP_USERDATA, HICON, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
+        TPM_LEFTALIGN, TPM_RETURNCMD, WM_CREATE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
     };
 
-    let (w, h, rgba) = decode_rgba_icon();
-    let icon = Icon::from_rgba(rgba, w, h).expect("Valid RGBA tray icon");
+    const WM_TRAY_CALLBACK: u32 = 0x8000 + 42;
+    const TRAY_UID: u32 = 1;
+    const CMD_STATUS: usize = 1001;
+    const CMD_OPEN: usize = 1002;
+    const CMD_COPY: usize = 1003;
+    const CMD_TOGGLE: usize = 1004;
+    const CMD_RESTART: usize = 1005;
+    const CMD_QUIT: usize = 1006;
 
-    let initial = ctrl.status();
-    let status_item = MenuItem::new(
-        format!(
-            "Status: {} ({})",
-            if initial.running { "Running" } else { "Stopped" },
-            initial.url
-        ),
-        false,
-        None,
-    );
-    let open_item = MenuItem::new("Open in Browser", initial.running, None);
-    let copy_item = MenuItem::new(format!("Copy Local IP ({})", initial.url), true, None);
-    let toggle_item = MenuItem::new(
-        if initial.running {
-            "Stop Server"
-        } else {
-            "Start Server"
-        },
-        true,
-        None,
-    );
-    let restart_item = MenuItem::new("Restart Server", true, None);
-    let quit_item = MenuItem::new("Quit", true, None);
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
 
-    let menu = Menu::new();
-    let _ = menu.append_items(&[
-        &status_item,
-        &PredefinedMenuItem::separator(),
-        &open_item,
-        &copy_item,
-        &PredefinedMenuItem::separator(),
-        &toggle_item,
-        &restart_item,
-        &PredefinedMenuItem::separator(),
-        &quit_item,
-    ]);
+    fn create_hicon_from_png() -> HICON {
+        let (w, h, mut rgba) = decode_rgba_icon();
+        let pixel_count = rgba.len() / 4;
+        let mut and_mask = Vec::with_capacity(pixel_count);
+        for chunk in rgba.chunks_exact_mut(4) {
+            and_mask.push(chunk[3].wrapping_sub(u8::MAX));
+            chunk.swap(0, 2); // RGBA -> BGRA
+        }
+        unsafe {
+            CreateIcon(
+                ptr::null_mut(),
+                w as i32,
+                h as i32,
+                1,
+                32,
+                and_mask.as_ptr(),
+                rgba.as_ptr(),
+            )
+        }
+    }
 
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip(format!("WBIFMS Server — {}", initial.url))
-        .with_icon(icon)
-        .build()
-        .expect("Failed creating Windows system tray icon");
+    struct WinTrayState {
+        ctrl: Arc<ServerController>,
+        hicon: HICON,
+        taskbar_created_msg: u32,
+    }
 
-    let refresh_menu = || {
-        let st = ctrl.status();
-        status_item.set_text(format!(
+    unsafe fn fill_nid(hwnd: HWND, hicon: HICON, tip: &str) -> NOTIFYICONDATAW {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = TRAY_UID;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY_CALLBACK;
+        nid.hIcon = hicon;
+        let wide_tip = to_wide(tip);
+        let max_len = nid.szTip.len().saturating_sub(1);
+        for (dst, src) in nid.szTip.iter_mut().zip(wide_tip.iter().take(max_len)) {
+            *dst = *src;
+        }
+        nid
+    }
+
+    unsafe fn add_or_update_tray(hwnd: HWND, state: &WinTrayState, add: bool) {
+        let st = state.ctrl.status();
+        let tip = format!(
+            "WBIFMS Server ({}) — {}",
+            if st.running { "Running" } else { "Stopped" },
+            st.url
+        );
+        let mut nid = fill_nid(hwnd, state.hicon, &tip);
+        let op = if add { NIM_ADD } else { NIM_MODIFY };
+        if Shell_NotifyIconW(op, &mut nid) != TRUE && !add {
+            let _ = Shell_NotifyIconW(NIM_ADD, &mut nid);
+        }
+    }
+
+    unsafe fn show_context_menu(hwnd: HWND, state: &WinTrayState) {
+        let st = state.ctrl.status();
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return;
+        }
+
+        let status_lbl = to_wide(&format!(
             "Status: {} ({})",
             if st.running { "Running" } else { "Stopped" },
             st.url
         ));
-        open_item.set_enabled(st.running);
-        copy_item.set_text(format!("Copy Local IP ({})", st.url));
-        toggle_item.set_text(if st.running {
-            "Stop Server"
-        } else {
-            "Start Server"
-        });
-        let _ = tray.set_tooltip(Some(format!(
-            "WBIFMS Server ({}) — {}",
-            if st.running { "Running" } else { "Stopped" },
-            st.url
-        )));
-    };
+        let open_lbl = to_wide("Open in Browser");
+        let copy_lbl = to_wide(&format!("Copy URL ({})", st.url));
+        let toggle_lbl = to_wide(if st.running { "Stop Server" } else { "Start Server" });
+        let restart_lbl = to_wide("Restart Server");
+        let quit_lbl = to_wide("Quit WBIFMS");
 
-    let should_quit = AtomicBool::new(false);
+        AppendMenuW(hmenu, MF_STRING | MF_GRAYED, CMD_STATUS, status_lbl.as_ptr());
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        AppendMenuW(
+            hmenu,
+            if st.running { MF_STRING } else { MF_STRING | MF_GRAYED },
+            CMD_OPEN,
+            open_lbl.as_ptr(),
+        );
+        AppendMenuW(hmenu, MF_STRING, CMD_COPY, copy_lbl.as_ptr());
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE, toggle_lbl.as_ptr());
+        AppendMenuW(hmenu, MF_STRING, CMD_RESTART, restart_lbl.as_ptr());
+        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        AppendMenuW(hmenu, MF_STRING, CMD_QUIT, quit_lbl.as_ptr());
+
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            hmenu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            ptr::null(),
+        ) as usize;
+        // Required per Win32 docs so menu dismisses cleanly
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(hmenu);
+
+        match cmd {
+            CMD_OPEN => {
+                let s = state.ctrl.status();
+                if s.running {
+                    open_in_browser(&s.url);
+                }
+            }
+            CMD_COPY => {
+                let s = state.ctrl.status();
+                copy_url_to_clipboard(&s.url);
+            }
+            CMD_TOGGLE => {
+                if state.ctrl.status().running {
+                    state.ctrl.stop();
+                } else if let Err(err) = state.ctrl.start() {
+                    eprintln!("Failed starting server: {}", err);
+                }
+                add_or_update_tray(hwnd, state, false);
+            }
+            CMD_RESTART => {
+                match state.ctrl.restart() {
+                    Ok(s) => open_in_browser(&s.url),
+                    Err(err) => eprintln!("Failed restarting server: {}", err),
+                }
+                add_or_update_tray(hwnd, state, false);
+            }
+            CMD_QUIT => {
+                state.ctrl.stop();
+                let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+                nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                nid.hWnd = hwnd;
+                nid.uID = TRAY_UID;
+                let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
+                PostQuitMessage(0);
+            }
+            _ => {}
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_NCCREATE {
+            let cs = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            return 1;
+        }
+
+        let ptr_val = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if ptr_val == 0 {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let state = &*(ptr_val as *const WinTrayState);
+
+        if msg == WM_CREATE {
+            add_or_update_tray(hwnd, state, true);
+            return 0;
+        }
+
+        if msg == state.taskbar_created_msg && state.taskbar_created_msg != 0 {
+            add_or_update_tray(hwnd, state, true);
+            return 0;
+        }
+
+        if msg == WM_TRAY_CALLBACK {
+            let ev = (lparam as u32) & 0xFFFF;
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                let s = state.ctrl.status();
+                if s.running {
+                    open_in_browser(&s.url);
+                }
+            } else if ev == WM_RBUTTONUP {
+                show_context_menu(hwnd, state);
+            }
+            return 0;
+        }
+
+        if msg == WM_DESTROY {
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = hwnd;
+            nid.uID = TRAY_UID;
+            let _ = Shell_NotifyIconW(NIM_DELETE, &mut nid);
+            PostQuitMessage(0);
+            return 0;
+        }
+
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 
     unsafe {
-        let mut msg: MSG = std::mem::zeroed();
-        while !should_quit.load(Ordering::Relaxed) {
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT {
-                    should_quit.store(true, Ordering::Relaxed);
+        let hinstance = GetModuleHandleW(ptr::null());
+        let class_name = to_wide("WBIFMSTrayWindowClass");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: class_name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        let reg = RegisterClassW(&wc);
+        if reg == 0 {
+            eprintln!("RegisterClassW failed: {}", std::io::Error::last_os_error());
+        }
+
+        let taskbar_msg_name = to_wide("TaskbarCreated");
+        let taskbar_created_msg = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
+        let hicon = create_hicon_from_png();
+        if hicon.is_null() {
+            eprintln!("create_hicon_from_png failed: {}", std::io::Error::last_os_error());
+        }
+
+        let state = Box::new(WinTrayState {
+            ctrl,
+            hicon,
+            taskbar_created_msg,
+        });
+        let state_ptr = Box::into_raw(state);
+
+        let title = to_wide("WBIFMS Tray");
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            hinstance,
+            state_ptr as *const _,
+        );
+
+        if hwnd.is_null() {
+            eprintln!("CreateWindowExW failed: {}", std::io::Error::last_os_error());
+        } else {
+            let mut msg: MSG = std::mem::zeroed();
+            loop {
+                let ret = GetMessageW(&mut msg, ptr::null_mut(), 0, 0);
+                if ret <= 0 {
+                    eprintln!("GetMessageW exited with {}: {}", ret, std::io::Error::last_os_error());
                     break;
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-
-            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = ev
-                {
-                    let st = ctrl.status();
-                    if st.running {
-                        open_in_browser(&st.url);
-                    }
-                }
-            }
-
-            while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                if ev.id == open_item.id() {
-                    let st = ctrl.status();
-                    if st.running {
-                        open_in_browser(&st.url);
-                    }
-                } else if ev.id == copy_item.id() {
-                    let st = ctrl.status();
-                    copy_url_to_clipboard(&st.url);
-                } else if ev.id == toggle_item.id() {
-                    if ctrl.status().running {
-                        ctrl.stop();
-                    } else if let Err(err) = ctrl.start() {
-                        eprintln!("Failed starting server: {}", err);
-                    }
-                    refresh_menu();
-                } else if ev.id == restart_item.id() {
-                    match ctrl.restart() {
-                        Ok(st) => open_in_browser(&st.url),
-                        Err(err) => eprintln!("Failed restarting server: {}", err),
-                    }
-                    refresh_menu();
-                } else if ev.id == quit_item.id() {
-                    ctrl.stop();
-                    should_quit.store(true, Ordering::Relaxed);
-                    break;
-                }
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(25));
         }
+
+        if !hicon.is_null() {
+            DestroyIcon(hicon);
+        }
+        drop(Box::from_raw(state_ptr));
     }
 }
 
