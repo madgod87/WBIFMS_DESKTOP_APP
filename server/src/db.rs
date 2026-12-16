@@ -142,11 +142,6 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     migrate_bills_table_if_needed(&conn)?;
     migrate_bill_identity_if_needed(&conn)?;
     seed_default_bill_types(&conn)?;
-    conn.execute(
-        "UPDATE bills SET bill_type = 'WBJIT' WHERE TRIM(bill_no) LIKE '0100%' AND bill_type = 'STANDARD'",
-        [],
-    )
-    .map_err(|e| format!("Failed migrating 0100* bills to WBJIT: {}", e))?;
 
     conn.execute_batch(
         "
@@ -3136,6 +3131,59 @@ mod tests {
             .unwrap()
             .iter()
             .any(|event| event.action == "bill_type_reassigned"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_one_zero_zero_bill_numbers_preserve_user_selected_type() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_no_prefix_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        for bill_no in ["0100123/26-27", "01000252438/26-27"] {
+            let created = create_bill(
+                &mut conn,
+                &CreateBillRequest {
+                    bill_no: bill_no.into(),
+                    bill_date: "11/08/2026".into(),
+                    bill_type: "STANDARD".into(),
+                    sanction_order_no: "S-1".into(),
+                    sanction_date: "11/08/2026".into(),
+                    hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
+                    financial_year: "2026-2027".into(),
+                    purpose_text: "User-selected standard bill".into(),
+                    it_deduction: 0.0,
+                    cess_deduction: 0.0,
+                    cgst_deduction: 0.0,
+                    sgst_deduction: 0.0,
+                    sd_deduction: 0.0,
+                    beneficiaries: vec![BeneficiaryInput {
+                        beneficiary_name: "Test Payee".into(),
+                        amount: 500.0,
+                        grn_number: String::new(),
+                        challan_no: String::new(),
+                        challan_date: String::new(),
+                    }],
+                    allotment_charges: vec![],
+                    allow_overdraft: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(created.bill_type, "STANDARD");
+        }
+
+        // Reopen database to confirm startup initialization does not rewrite 0100* bills to WBJIT
+        drop(conn);
+        let conn = open_and_init_db(&db_path).unwrap();
+        let bills = list_bills(&conn, Some("2026-2027")).unwrap();
+        assert_eq!(bills.len(), 2);
+        assert!(bills.iter().all(|b| b.bill_type == "STANDARD"));
+
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

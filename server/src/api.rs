@@ -1,7 +1,7 @@
 use crate::access_import::{import_access_csvs, import_access_file};
 use crate::bill_excel::{
-    import_standard_batch_excel, parse_emd_excel_rows, parse_pba_excel_rows, sample_emd_rows_excel,
-    sample_pba_rows_excel, sample_standard_batch_excel,
+    import_standard_batch_excel, parse_emd_excel_rows, parse_pba_excel_rows,
+    sample_batch_excel_for_bill_type, sample_emd_rows_excel, sample_pba_rows_excel,
 };
 use crate::db;
 use crate::excel_export::{
@@ -450,12 +450,20 @@ async fn undo_bill_audit_history(
         .map_err(db_err)
 }
 
-async fn read_uploaded_file_and_fy(
+struct UploadedExcelFields {
+    bytes: Vec<u8>,
+    file_name: String,
+    default_fy: Option<String>,
+    bill_type: Option<String>,
+}
+
+async fn read_uploaded_excel_fields(
     mut multipart: Multipart,
-) -> Result<(Vec<u8>, String, Option<String>), (StatusCode, String)> {
+) -> Result<UploadedExcelFields, (StatusCode, String)> {
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut file_name = String::from("upload.xlsx");
     let mut default_fy: Option<String> = None;
+    let mut bill_type: Option<String> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -478,44 +486,91 @@ async fn read_uploaded_file_and_fy(
             if !trimmed.is_empty() {
                 default_fy = Some(trimmed);
             }
+        } else if name == "bill_type" {
+            let txt = field.text().await.unwrap_or_default();
+            let trimmed = txt.trim().to_string();
+            if !trimmed.is_empty() {
+                bill_type = Some(trimmed);
+            }
         }
     }
 
     let bytes = file_bytes.ok_or_else(|| db_err("No file uploaded under field 'file'.".into()))?;
-    Ok((bytes, file_name, default_fy))
+    Ok(UploadedExcelFields {
+        bytes,
+        file_name,
+        default_fy,
+        bill_type,
+    })
 }
 
 async fn upload_standard_batch_excel(
     State(state): State<Arc<AppState>>,
     multipart: Multipart,
 ) -> ApiResult<BatchBillImportSummary> {
-    let (bytes, file_name, default_fy) = read_uploaded_file_and_fy(multipart).await?;
+    let fields = read_uploaded_excel_fields(multipart).await?;
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-    import_standard_batch_excel(&mut conn, &bytes, &file_name, default_fy.as_deref())
-        .map(Json)
-        .map_err(db_err)
+    import_standard_batch_excel(
+        &mut conn,
+        &fields.bytes,
+        &fields.file_name,
+        fields.default_fy.as_deref(),
+        fields.bill_type.as_deref(),
+    )
+    .map(Json)
+    .map_err(db_err)
 }
 
 async fn upload_emd_excel_rows(multipart: Multipart) -> ApiResult<Vec<BeneficiaryInput>> {
-    let (bytes, file_name, _) = read_uploaded_file_and_fy(multipart).await?;
-    parse_emd_excel_rows(&bytes, &file_name)
+    let fields = read_uploaded_excel_fields(multipart).await?;
+    parse_emd_excel_rows(&fields.bytes, &fields.file_name)
         .map(Json)
         .map_err(db_err)
 }
 
 async fn upload_pba_excel_rows(multipart: Multipart) -> ApiResult<Vec<BeneficiaryInput>> {
-    let (bytes, file_name, _) = read_uploaded_file_and_fy(multipart).await?;
-    parse_pba_excel_rows(&bytes, &file_name)
+    let fields = read_uploaded_excel_fields(multipart).await?;
+    parse_pba_excel_rows(&fields.bytes, &fields.file_name)
         .map(Json)
         .map_err(db_err)
 }
 
-async fn download_sample_standard_excel() -> Result<Response, (StatusCode, String)> {
-    let bytes = sample_standard_batch_excel().map_err(internal_err)?;
+#[derive(Deserialize)]
+struct BatchTemplateQuery {
+    bill_type: Option<String>,
+}
+
+async fn download_sample_standard_excel(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<BatchTemplateQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let requested = q
+        .bill_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("STANDARD");
+    let (code, display_name) = {
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        let found = db::list_bill_types(&conn, true)
+            .map_err(db_err)?
+            .into_iter()
+            .find(|bt| bt.code.eq_ignore_ascii_case(requested));
+        match found {
+            Some(bt) => (bt.code, bt.display_name),
+            None => (requested.to_ascii_uppercase(), requested.to_string()),
+        }
+    };
+    let bytes = sample_batch_excel_for_bill_type(&code, &display_name).map_err(internal_err)?;
+    let filename = if code.eq_ignore_ascii_case("STANDARD") {
+        "Sample_Standard_Batch_Bills.xlsx".to_string()
+    } else {
+        format!("Sample_{}_Batch_Bills.xlsx", sanitize_windows_name(&code))
+    };
     attachment_response(
         bytes,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Sample_Standard_Batch_Bills.xlsx",
+        &filename,
     )
 }
 

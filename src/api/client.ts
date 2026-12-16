@@ -393,11 +393,14 @@ export const api = {
     });
   },
 
-  uploadStandardBatchExcel: (file: File, defaultFy?: string) => {
+  uploadStandardBatchExcel: (file: File, defaultFy?: string, billType?: string) => {
     const form = new FormData();
     form.append("file", file);
     if (defaultFy?.trim()) {
       form.append("default_fy", defaultFy.trim());
+    }
+    if (billType?.trim()) {
+      form.append("bill_type", billType.trim());
     }
     return requestJson<BatchBillImportSummary>("/api/bills/batch-excel", {
       method: "POST",
@@ -423,11 +426,19 @@ export const api = {
     });
   },
 
-  downloadSampleStandardExcel: () =>
-    downloadFile(
-      "/api/templates/excel/standard-batch",
-      "Sample_Standard_Batch_Bills.xlsx"
-    ),
+  downloadSampleStandardExcel: (billType?: string) => {
+    const trimmed = billType?.trim();
+    const qs = trimmed ? `?bill_type=${encodeURIComponent(trimmed)}` : "";
+    const safeType = trimmed ? trimmed.replace(/[^0-9A-Za-z_-]/g, "_") : "Standard";
+    const fallbackName =
+      safeType.toUpperCase() === "STANDARD"
+        ? "Sample_Standard_Batch_Bills.xlsx"
+        : `Sample_${safeType}_Batch_Bills.xlsx`;
+    return downloadFile(
+      `/api/templates/excel/standard-batch${qs}`,
+      fallbackName
+    );
+  },
 
   downloadSampleEmdExcel: () =>
     downloadFile("/api/templates/excel/emd-rows", "Sample_EMD_Agencies.xlsx"),

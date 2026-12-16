@@ -396,7 +396,7 @@ fn import_normalized_tables(
             .unwrap_or(false);
 
         let bt_upper = raw_bill_type.to_ascii_uppercase();
-        let bill_type = if bt_upper.contains("WBJIT") || bill_no.trim().starts_with("0100") {
+        let bill_type = if bt_upper.contains("WBJIT") {
             "WBJIT"
         } else if bt_upper == "EMD"
             || bt_upper.contains("EMD")
@@ -733,20 +733,22 @@ mod tests {
         let bills_csv = b"BillNo,BillDate,BillType,SanctionOrderNo,SanctionDate,HeadOfAccount\n\
 158-PBA/KGR-I/26-27,8/11/2026 0:00:00,OTHER BILL,4693,11-08-2026,40-2216-03-002-001-35-00-V\n\
 114/26-27,05/08/2026,EMD BILL,4558,05/08/2026,00-8443-00-103-00-001-0-23-00\n\
-01000252438/26-27,2026-08-04 00:00:00,SD BILL,4546,2026-08-04 00:00:00,38-4225-04-277-021-53-00-V\n";
+01000252438/26-27,2026-08-04 00:00:00,SD BILL,4546,2026-08-04 00:00:00,38-4225-04-277-021-53-00-V\n\
+WBJIT-901/26-27,2026-08-05 00:00:00,WBJIT BILL,4547,2026-08-05 00:00:00,38-4225-04-277-021-53-00-V\n";
         let ben_csv =
             b"BeneficiaryID,BillNo,BeneficiaryName,Amount,GRN_Number,ChallanNo,ChallanDate\n\
 1,158-PBA/KGR-I/26-27,PBA BENEFICIARY ID- WB120380903 NAME- SURENDRA NATHMANDAL,\"60,000.00\",,,\n\
 2,114/26-27,AMIT NATH,3885.00,192026270160423054,8443114167,29-07-2026\n\
-3,01000252438/26-27,SD AND CESS TRANSFER TO HOLDING A/C,10826.00,,,\n";
+3,01000252438/26-27,SD AND CESS TRANSFER TO HOLDING A/C,10826.00,,,\n\
+4,WBJIT-901/26-27,WBJIT TRANSFER,2500.00,,,\n";
 
         let summary = import_access_csvs(&mut conn, Some(hoa_csv), bills_csv, ben_csv).unwrap();
         assert_eq!(summary.hoas_added, 3);
-        assert_eq!(summary.bills_inserted, 3);
-        assert_eq!(summary.beneficiaries_inserted, 3);
+        assert_eq!(summary.bills_inserted, 4);
+        assert_eq!(summary.beneficiaries_inserted, 4);
 
         let bills = list_bills(&conn, Some("2026-2027")).unwrap();
-        assert_eq!(bills.len(), 3);
+        assert_eq!(bills.len(), 4);
         assert!(bills
             .iter()
             .any(|b| b.bill_no == "114/26-27" && b.bill_type == "EMD"));
@@ -755,10 +757,13 @@ mod tests {
             .any(|b| b.bill_no == "158-PBA/KGR-I/26-27" && b.bill_type == "BENEFICIARY"));
         assert!(bills
             .iter()
-            .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "WBJIT"));
+            .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "STANDARD"));
+        assert!(bills
+            .iter()
+            .any(|b| b.bill_no == "WBJIT-901/26-27" && b.bill_type == "WBJIT"));
 
         let summary2 = import_access_csvs(&mut conn, Some(hoa_csv), bills_csv, ben_csv).unwrap();
-        assert_eq!(summary2.bills_updated, 3);
+        assert_eq!(summary2.bills_updated, 4);
         assert_eq!(summary2.bills_inserted, 0);
         let bills2 = list_bills(&conn, Some("2026-2027")).unwrap();
         assert_eq!(

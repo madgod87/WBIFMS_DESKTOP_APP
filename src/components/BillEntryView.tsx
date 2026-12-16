@@ -63,6 +63,9 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const activeBillTypes = billTypes.filter((type) => type.active);
   const selectedBillType = billTypes.find((type) => type.code === billType);
   const entryMode = selectedBillType?.entry_mode ?? "STANDARD";
+  const isBuiltInNonBatch = billType === "BENEFICIARY" || billType === "EMD";
+  const showBatchExcelUpload =
+    Boolean(billType) && (entryMode === "STANDARD" || !isBuiltInNonBatch);
   const [fy, setFy] = useState(
     financialYear === "ALL" ? currentIndianFY() : financialYear
   );
@@ -218,12 +221,13 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     setBatchUploading(true);
     setBatchSummary(null);
     try {
-      const res = await api.uploadStandardBatchExcel(file, fy);
+      const res = await api.uploadStandardBatchExcel(file, fy, billType);
       setBatchSummary(res);
       onBillCreated();
       api.listHoas().then(setHoas).catch(() => {});
+      const typeLabel = selectedBillType?.display_name ?? billType;
       onNotify(
-        `Batch Excel import: ${res.bills_created} Standard bill(s) created from ${res.rows_processed} row(s).`,
+        `Batch Excel import: ${res.bills_created} ${typeLabel} bill(s) created from ${res.rows_processed} row(s).`,
         res.bills_created > 0 ? "success" : "info"
       );
     } catch (err) {
@@ -422,7 +426,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             <button
               key={type.code}
               type="button"
-              onClick={() => setBillType(type.code)}
+              onClick={() => {
+                setBillType(type.code);
+                setBatchSummary(null);
+              }}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                 billType === type.code
                   ? "bg-navy-900 text-white"
@@ -435,17 +442,17 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         </div>
       </div>
 
-      {/* Standard / WBJIT Batch Excel Upload Card */}
-      {(billType === "STANDARD" || billType === "WBJIT") && (
+      {/* Batch Excel Upload Card (Standard, WBJIT, and all manually created bill types) */}
+      {showBatchExcelUpload && (
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="font-semibold text-slate-800 text-sm flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
-                Batch Standard / WBJIT Bill Entry via Excel (.xlsx / .xls / .csv)
+                Batch {selectedBillType?.display_name ?? billType} Bill Entry via Excel (.xlsx / .xls / .csv)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · DESCRIPTION · HOA · AMOUNT</span> (Dates: <span className="font-mono">DD/MM/YYYY</span>; <span className="font-mono">0100*</span> bills auto-tag as WBJIT)
+                Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · DESCRIPTION · HOA · AMOUNT</span> (Dates: <span className="font-mono">DD/MM/YYYY</span>; imported bills are saved as <span className="font-semibold text-slate-700">{selectedBillType?.display_name ?? billType}</span>)
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -453,7 +460,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                 type="button"
                 onClick={() =>
                   api
-                    .downloadSampleStandardExcel()
+                    .downloadSampleStandardExcel(billType)
                     .catch((e) => onNotify(String(e), "error"))
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg border border-slate-300"
@@ -484,7 +491,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900 space-y-1">
               <div className="flex items-center justify-between">
                 <span className="font-semibold">
-                  Created {batchSummary.bills_created} Standard bill(s) from {batchSummary.rows_processed} row(s)
+                  Created {batchSummary.bills_created} {selectedBillType?.display_name ?? billType} bill(s) from {batchSummary.rows_processed} row(s)
                   {batchSummary.created_bill_nos.length > 0 &&
                     `: ${batchSummary.created_bill_nos.slice(0, 6).join(", ")}${batchSummary.created_bill_nos.length > 6 ? "..." : ""}`}
                 </span>

@@ -239,9 +239,45 @@ fn build_sample_xlsx(
         .map_err(|e| format!("Failed generating sample Excel: {}", e))
 }
 
-pub fn sample_standard_batch_excel() -> Result<Vec<u8>, String> {
+fn sanitize_excel_sheet_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | '?' | '*' | '[' | ']' | ':' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let truncated: String = cleaned.chars().take(31).collect();
+    if truncated.trim().is_empty() {
+        "Batch Bills".to_string()
+    } else {
+        truncated.trim().to_string()
+    }
+}
+
+pub fn sample_batch_excel_for_bill_type(
+    bill_type_code: &str,
+    display_name: &str,
+) -> Result<Vec<u8>, String> {
+    let raw_sheet = if bill_type_code.trim().eq_ignore_ascii_case("STANDARD")
+        || bill_type_code.trim().is_empty()
+    {
+        "Standard Bills".to_string()
+    } else if display_name.trim().is_empty() {
+        format!("{} Bills", bill_type_code.trim())
+    } else if display_name.to_ascii_lowercase().contains("bill") {
+        display_name.trim().to_string()
+    } else {
+        format!("{} Bills", display_name.trim())
+    };
+    let sheet_name = sanitize_excel_sheet_name(&raw_sheet);
+
     build_sample_xlsx(
-        "Standard Bills",
+        &sheet_name,
         &[
             ("BILL NO", 22.0),
             ("BILL DATE", 14.0),
@@ -273,6 +309,10 @@ pub fn sample_standard_batch_excel() -> Result<Vec<u8>, String> {
         ],
         &[6],
     )
+}
+
+pub fn sample_standard_batch_excel() -> Result<Vec<u8>, String> {
+    sample_batch_excel_for_bill_type("STANDARD", "Standard")
 }
 
 pub fn sample_emd_rows_excel() -> Result<Vec<u8>, String> {
@@ -335,7 +375,27 @@ pub fn import_standard_batch_excel(
     bytes: &[u8],
     filename: &str,
     default_fy: Option<&str>,
+    bill_type: Option<&str>,
 ) -> Result<BatchBillImportSummary, String> {
+    let target_bill_type = bill_type
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "STANDARD".to_string());
+
+    let active_type: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM bill_types WHERE code = ?1 AND active = 1",
+            [&target_bill_type],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if active_type == 0 {
+        return Err(format!(
+            "Bill type '{}' does not exist or is inactive.",
+            target_bill_type
+        ));
+    }
+
     let table = SheetTable::from_bytes(bytes, filename)?;
     let mut warnings = Vec::new();
     let mut rows_processed = 0usize;
@@ -405,14 +465,18 @@ pub fn import_standard_batch_excel(
             infer_fy(None, None, &bill_no)
         };
 
+        let grn_number = table.text(row, &["grnno", "grnnumber", "grn"]);
+        let challan_no = table.text(row, &["challanno", "challan"]);
+        let (challan_date, _) = table.date(row, &["challandate"]);
+
         rows_processed += 1;
         if let Some(existing) = grouped.get_mut(&bill_no) {
             existing.beneficiaries.push(BeneficiaryInput {
                 beneficiary_name: desc,
                 amount,
-                grn_number: String::new(),
-                challan_no: String::new(),
-                challan_date: String::new(),
+                grn_number,
+                challan_no,
+                challan_date,
             });
         } else {
             insertion_order.push(bill_no.clone());
@@ -428,9 +492,9 @@ pub fn import_standard_batch_excel(
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: desc,
                         amount,
-                        grn_number: String::new(),
-                        challan_no: String::new(),
-                        challan_date: String::new(),
+                        grn_number,
+                        challan_no,
+                        challan_date,
                     }],
                 },
             );
@@ -444,15 +508,10 @@ pub fn import_standard_batch_excel(
     let mut created_bill_nos = Vec::new();
     for key in insertion_order {
         let item = grouped.remove(&key).unwrap();
-        let inferred_bill_type = if item.bill_no.trim().starts_with("0100") {
-            "WBJIT".to_string()
-        } else {
-            "STANDARD".to_string()
-        };
         let req = CreateBillRequest {
             bill_no: item.bill_no.clone(),
             bill_date: item.bill_date,
-            bill_type: inferred_bill_type,
+            bill_type: target_bill_type.clone(),
             sanction_order_no: item.sanction_no,
             sanction_date: item.sanction_date,
             hoa_accounting: item.hoa,
@@ -757,15 +816,16 @@ mod tests {
             &std_bytes,
             "Sample_Standard_Batch_Bills.xlsx",
             Some("2026-2027"),
+            Some("STANDARD"),
         )
         .unwrap();
         assert_eq!(summary.bills_created, 2);
 
-        // Verify 0100* bill in batch Excel was auto-classified as WBJIT
+        // Verify 0100* bill numbers stay as the user-selected bill type (no automatic WBJIT prefix rule)
         let bills = crate::db::list_bills(&conn, Some("2026-2027")).unwrap();
         assert!(bills
             .iter()
-            .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "WBJIT"));
+            .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "STANDARD"));
 
         // Verify HOA closing balance counts bill expenditure even without allotment charge mapping!
         let stats = get_dashboard_stats(&conn, "2026-2027").unwrap();
@@ -786,6 +846,39 @@ mod tests {
             .unwrap();
         assert_eq!(hoa2.total_expenditure, 4500.0);
         assert_eq!(hoa2.closing_balance, -4500.0);
+
+        // 1b. Manually created bill type sample template & batch import roundtrip
+        crate::db::save_bill_type(
+            &mut conn,
+            &crate::models::BillTypeConfig {
+                code: "WORKS".into(),
+                display_name: "Works Bill".into(),
+                entry_mode: "STANDARD".into(),
+                active: true,
+                template_source: String::new(),
+            },
+        )
+        .unwrap();
+        let custom_sample_bytes = sample_batch_excel_for_bill_type("WORKS", "Works Bill").unwrap();
+        let custom_table =
+            SheetTable::from_bytes(&custom_sample_bytes, "Sample_WORKS_Batch_Bills.xlsx").unwrap();
+        assert_eq!(custom_table.rows.len(), 2);
+
+        let custom_csv = b"BILL NO,BILL DATE,SANCTION NO,SANCTION DATE,DESCRIPTION,HOA,AMOUNT\n\
+0100999/26-27,06/08/2026,4560,06/08/2026,ROAD REPAIR WORKS,38-4225-04-277-021-53-00-V,2500.00\n";
+        let custom_summary = import_standard_batch_excel(
+            &mut conn,
+            custom_csv,
+            "works_batch.csv",
+            Some("2026-2027"),
+            Some("WORKS"),
+        )
+        .unwrap();
+        assert_eq!(custom_summary.bills_created, 1);
+        let updated_bills = crate::db::list_bills(&conn, Some("2026-2027")).unwrap();
+        assert!(updated_bills
+            .iter()
+            .any(|b| b.bill_no == "0100999/26-27" && b.bill_type == "WORKS"));
 
         // 2. EMD sample roundtrip
         let emd_bytes = sample_emd_rows_excel().unwrap();
