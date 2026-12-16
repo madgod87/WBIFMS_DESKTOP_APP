@@ -7,6 +7,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+#[cfg(target_os = "windows")]
+use std::process::Command;
 
 /// Normalizes a column/header name by stripping non-alphanumeric chars and lowercasing.
 fn norm_header(s: &str) -> String {
