@@ -3286,10 +3286,31 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
     })
 }
 
-/// Atomically deletes a bill; ON DELETE CASCADE automatically deletes
-/// child rows in `beneficiaries` and `bill_allotment_map`, restoring balances.
+/// Atomically deletes a bill after recording a full snapshot in `bill_audit_history`
+/// and `audit_events`; ON DELETE CASCADE deletes child rows in `beneficiaries` and
+/// `bill_allotment_map`, restoring balances.
 pub fn delete_bill(conn: &mut Connection, bill_id: i64) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let before = get_bill_detail(&tx, bill_id)?;
+    insert_bill_audit_history(
+        &tx,
+        "bill_deleted",
+        current_audit_actor(),
+        Some(&before),
+        None,
+    )?;
+    tx.execute(
+        "INSERT INTO audit_events (event_type, entity_key, details)
+         VALUES ('bill_deleted', ?1, ?2)",
+        params![
+            before.bill_no,
+            format!(
+                "Deleted bill #{} ({}, FY {}, ₹{:.2})",
+                before.bill_id, before.bill_type, before.financial_year, before.total_amount
+            )
+        ],
+    )
+    .map_err(|e| format!("Failed logging bill deletion: {}", e))?;
     let affected = tx
         .execute("DELETE FROM bills WHERE bill_id = ?1", params![bill_id])
         .map_err(|e| format!("Failed deleting bill ID '{}': {}", bill_id, e))?;
@@ -3298,6 +3319,113 @@ pub fn delete_bill(conn: &mut Connection, bill_id: i64) -> Result<(), String> {
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Bulk-links (or re-links) selected bills so each bill's gross amount is charged
+/// against `allotment_key`, recording `bill_allotment_assigned` in `bill_audit_history`.
+pub fn assign_allotment_to_bills(
+    conn: &mut Connection,
+    bill_ids: &[i64],
+    allotment_key: &str,
+    allow_overdraft: bool,
+) -> Result<usize, String> {
+    let target_key = allotment_key.trim().to_string();
+    if bill_ids.is_empty() {
+        return Err("Select at least one bill to link an allotment.".into());
+    }
+    if bill_ids.len() > 5000 {
+        return Err("Bulk allotment assignment is limited to 5,000 bills at once.".into());
+    }
+    if target_key.is_empty() {
+        return Err("Allotment key is required.".into());
+    }
+    let unique_ids: std::collections::HashSet<i64> = bill_ids.iter().copied().collect();
+    if unique_ids.len() != bill_ids.len() || unique_ids.iter().any(|id| *id <= 0) {
+        return Err("The selected bill IDs are invalid or duplicated.".into());
+    }
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let allot_row: Option<(String, f64)> = tx
+        .query_row(
+            "SELECT hoa_accounting, remaining_balance
+             FROM v_allotment_balances
+             WHERE allotment_key = ?1",
+            params![target_key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (allot_hoa, rem_balance) =
+        allot_row.ok_or_else(|| format!("Allotment key '{}' not found.", target_key))?;
+
+    let mut before_details = Vec::with_capacity(bill_ids.len());
+    let mut additional_paise: i64 = 0;
+    for bill_id in bill_ids {
+        let detail = get_bill_detail(&tx, *bill_id)?;
+        if detail.hoa_accounting != allot_hoa {
+            return Err(format!(
+                "Bill '{}' uses HOA {}, which does not match allotment HOA {}.",
+                detail.bill_no, detail.hoa_accounting, allot_hoa
+            ));
+        }
+        let already_on_target_paise: i64 = detail
+            .allotment_charges
+            .iter()
+            .filter(|c| c.allotment_key == target_key)
+            .map(|c| (c.amount_charged * 100.0).round() as i64)
+            .sum();
+        let needed_paise = (detail.total_amount * 100.0).round() as i64;
+        additional_paise += needed_paise - already_on_target_paise;
+        before_details.push(detail);
+    }
+
+    let rem_paise = (rem_balance * 100.0).round() as i64;
+    if !allow_overdraft && additional_paise > rem_paise {
+        return Err(format!(
+            "OVERDRAFT BLOCKED: Allotment '{}' has ₹{:.2} remaining, cannot charge an additional ₹{:.2}.",
+            target_key,
+            rem_paise as f64 / 100.0,
+            additional_paise as f64 / 100.0
+        ));
+    }
+
+    for before in &before_details {
+        tx.execute(
+            "DELETE FROM bill_allotment_map WHERE bill_id = ?1",
+            params![before.bill_id],
+        )
+        .map_err(|e| {
+            format!(
+                "Failed clearing existing allotment charges for '{}': {}",
+                before.bill_no, e
+            )
+        })?;
+        let charge_amt = round_money(before.total_amount);
+        if charge_amt > 0.0 {
+            tx.execute(
+                "INSERT INTO bill_allotment_map (bill_id, bill_no, allotment_key, amount_charged)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![before.bill_id, before.bill_no, target_key, charge_amt],
+            )
+            .map_err(|e| {
+                format!(
+                    "Failed linking allotment '{}' to bill '{}': {}",
+                    target_key, before.bill_no, e
+                )
+            })?;
+        }
+        let after = get_bill_detail(&tx, before.bill_id)?;
+        insert_bill_audit_history(
+            &tx,
+            "bill_allotment_assigned",
+            current_audit_actor(),
+            Some(before),
+            Some(&after),
+        )?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(before_details.len())
 }
 
 #[cfg(test)]
@@ -4123,6 +4251,95 @@ mod tests {
         assert!(list_bills(&conn, Some("ALL")).unwrap().is_empty());
         assert!(list_hoas(&conn).unwrap().is_empty());
         assert_eq!(get_settings(&conn).unwrap().office_name, "Custom Block Office");
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_bill_logs_audit_snapshot_and_bulk_assign_allotment_respects_overdraft() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_audit_delete_assign_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        let hoa = "2215-01-196-00-001-31-00-V";
+        let allot = add_manual_allotment(
+            &mut conn,
+            &ManualAllotmentInput {
+                wbifms_allotment_id: "ALLOT-BULK-1".into(),
+                hoa_raw_or_accounting: hoa.into(),
+                hoa_description: Some("Test HOA".into()),
+                financial_year: "2026-2027".into(),
+                allotment_date: "01/05/2026".into(),
+                memo_no: "M-1".into(),
+                agency_name: "Agency".into(),
+                remarks: String::new(),
+                allotted_amount: 5000.0,
+                withdrawal: 0.0,
+            },
+        )
+        .unwrap();
+
+        let make_bill = |no: &str, amt: f64| CreateBillRequest {
+            bill_no: no.into(),
+            bill_date: "05/05/2026".into(),
+            bill_type: "STANDARD".into(),
+            sanction_order_no: "SO-1".into(),
+            sanction_date: "05/05/2026".into(),
+            hoa_accounting: hoa.into(),
+            financial_year: "2026-2027".into(),
+            purpose_text: "Work".into(),
+            it_deduction: 0.0,
+            cess_deduction: 0.0,
+            cgst_deduction: 0.0,
+            sgst_deduction: 0.0,
+            sd_deduction: 0.0,
+            beneficiaries: vec![BeneficiaryInput {
+                beneficiary_name: "Payee".into(),
+                amount: amt,
+                grn_number: String::new(),
+                challan_no: String::new(),
+                challan_date: String::new(),
+            }],
+            allotment_charges: Vec::new(),
+            allow_overdraft: false,
+        };
+
+        let b1 = create_bill(&mut conn, &make_bill("B-DEL-1", 3000.0)).unwrap();
+        let b2 = create_bill(&mut conn, &make_bill("B-DEL-2", 3000.0)).unwrap();
+
+        // Overdraft blocked when linking both (6000 > 5000)
+        let overdraft_err =
+            assign_allotment_to_bills(&mut conn, &[b1.bill_id, b2.bill_id], &allot.allotment_key, false)
+                .unwrap_err();
+        assert!(overdraft_err.contains("OVERDRAFT BLOCKED"));
+
+        // Linking just b1 succeeds and updates allotment balance
+        let linked =
+            assign_allotment_to_bills(&mut conn, &[b1.bill_id], &allot.allotment_key, false)
+                .unwrap();
+        assert_eq!(linked, 1);
+        let refreshed_b1 = get_bill_detail(&conn, b1.bill_id).unwrap();
+        assert_eq!(refreshed_b1.allotment_charges.len(), 1);
+        assert_eq!(refreshed_b1.allotment_charges[0].amount_charged, 3000.0);
+
+        // Delete b1 and verify audit snapshot is preserved
+        delete_bill(&mut conn, b1.bill_id).unwrap();
+        assert!(get_bill_detail(&conn, b1.bill_id).is_err());
+        let history = list_bill_audit_history(&conn, b1.bill_id).unwrap();
+        assert!(history.iter().any(|ev| ev.action == "bill_deleted" && ev.before.is_some()));
+        let event_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE event_type = 'bill_deleted' AND entity_key = 'B-DEL-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(event_count, 1);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

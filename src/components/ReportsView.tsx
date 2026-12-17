@@ -308,6 +308,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const countActive = (obj: Record<string, string>) =>
     Object.values(obj).filter((v) => v.trim() !== "").length;
 
+  const hasActiveFilters =
+    search.trim() !== "" ||
+    (tab === "emd" && countActive(emdCols) > 0) ||
+    (tab === "pba" && countActive(pbaCols) > 0) ||
+    (tab === "deductions" && countActive(dedCols) > 0) ||
+    (tab === "mgnrega" &&
+      (mgnHoaFilter !== "ALL" ||
+        countActive(mgnGpCols) > 0 ||
+        countActive(mgnHeadCols) > 0 ||
+        countActive(mgnBillCols) > 0));
+
+  const filteredRowCount =
+    tab === "emd"
+      ? filteredEmd.length
+      : tab === "pba"
+        ? filteredPba.length
+        : tab === "deductions"
+          ? filteredDeductions.length
+          : filteredMgnGp.length;
+
   const handleExport = async () => {
     try {
       let saved = "";
@@ -326,6 +346,41 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   };
 
+  const handleExportFiltered = async () => {
+    try {
+      let saved = "";
+      if (tab === "emd") {
+        saved = await api.downloadFilteredEmdBeneficiariesExcel(financialYear, filteredEmd);
+      } else if (tab === "pba") {
+        saved = await api.downloadFilteredPbaBeneficiariesExcel(financialYear, filteredPba);
+      } else if (tab === "deductions") {
+        saved = await api.downloadFilteredBillDeductionsExcel(
+          financialYear,
+          filteredDeductions
+        );
+      } else if (mgnReport) {
+        const filteredReport: WbjitMgnregaReport = {
+          financial_year: mgnReport.financial_year,
+          gp_rows: filteredMgnGp,
+          head_rows: filteredMgnHeads,
+          bill_rows: filteredMgnBills,
+          total_net_allotted: filteredMgnGp.reduce((s, r) => s + r.net_allotted, 0),
+          total_billed: filteredMgnGp.reduce((s, r) => s + r.total_billed, 0),
+          total_available_balance: filteredMgnGp.reduce(
+            (s, r) => s + r.available_balance,
+            0
+          ),
+        };
+        saved = await api.downloadFilteredWbjitMgnregaExcel(filteredReport);
+      }
+      if (saved) {
+        onNotify(`Exported filtered report: ${saved}`, "success");
+      }
+    } catch (err) {
+      onNotify(`Filtered Excel export failed: ${String(err)}`, "error");
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -336,13 +391,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={handleExport}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-sm"
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          Export Full Report (.xlsx)
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleExport}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-sm"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Export Full Report (.xlsx)
+          </button>
+          {hasActiveFilters && (
+            <button
+              onClick={handleExportFiltered}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 shadow-sm"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              Export Filtered ({filteredRowCount})
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Report Switcher Tabs */}

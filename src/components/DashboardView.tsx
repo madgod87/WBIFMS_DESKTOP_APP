@@ -79,6 +79,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const handleExportFilteredExcel = async () => {
+    try {
+      const allowedHoas = new Set(filtered.map((h) => h.hoa_accounting));
+      const allAllotments = await api.listAllotments(financialYear);
+      const filteredAllotments = allAllotments.filter((a) =>
+        allowedHoas.has(a.hoa_accounting)
+      );
+      const saved = await api.downloadFilteredClosingBalanceExcel(
+        financialYear,
+        filtered,
+        filteredAllotments
+      );
+      onNotify(`Downloaded filtered view (${filtered.length} HOAs): ${saved}`, "success");
+    } catch (err) {
+      onNotify(`Filtered Excel export failed: ${String(err)}`, "error");
+    }
+  };
+
   const filtered = (stats?.hoa_balances ?? []).filter((h) => {
     const q = search.trim().toLowerCase();
     const globalMatch =
@@ -96,6 +114,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   });
 
   const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
+  const hasActiveFilters = search.trim() !== "" || activeColFilterCount > 0;
 
   return (
     <div className="space-y-6">
@@ -123,6 +142,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <FileSpreadsheet className="w-4 h-4" />
             Export Closing Balance (.xlsx)
           </button>
+          {hasActiveFilters && (
+            <button
+              onClick={handleExportFilteredExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 shadow-sm"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              Export Filtered ({filtered.length})
+            </button>
+          )}
         </div>
       </div>
 

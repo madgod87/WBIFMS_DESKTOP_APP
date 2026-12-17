@@ -8,6 +8,7 @@ import type {
   DatabaseStatus,
   BillTypeConfig,
   DeleteAllDataResult,
+  TypstStatus,
 } from "../types/wbifms";
 
 interface SettingsViewProps {
@@ -32,6 +33,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [deletingAll, setDeletingAll] = useState(false);
   const [deleteAllResult, setDeleteAllResult] = useState<DeleteAllDataResult | null>(null);
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
+  const [typstStatus, setTypstStatus] = useState<TypstStatus | null>(null);
   const [editingBillTypeCode, setEditingBillTypeCode] = useState<string | null>(null);
   const [copyingBillTypeFrom, setCopyingBillTypeFrom] = useState<string | null>(null);
   const [billTypeForm, setBillTypeForm] = useState<BillTypeConfig>({
@@ -55,6 +57,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const loadStatus = () => {
     api.getDatabaseStatus().then(setDbStatus).catch(() => {});
+    api.getTypstStatus().then(setTypstStatus).catch(() => {});
   };
 
   useEffect(() => {
@@ -78,6 +81,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onSettingsSaved(settings);
       setEmblemVersion((v) => v + 1);
       setEmblemMissing(false);
+      api.getTypstStatus().then(setTypstStatus).catch(() => {});
       onNotify("Office settings saved.", "success");
     } catch (err) {
       onNotify(String(err), "error");
@@ -554,6 +558,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               placeholder="Auto-detect typst beside server binary or in system PATH"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
+            {typstStatus && (
+              <div
+                className={`mt-1.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-medium border ${
+                  typstStatus.installed
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    typstStatus.installed ? "bg-emerald-600" : "bg-amber-500"
+                  }`}
+                />
+                {typstStatus.installed
+                  ? `Typst detected${typstStatus.version ? ` (${typstStatus.version})` : ""}: ${typstStatus.path}`
+                  : "Typst not detected — browser HTML Print / Save PDF fallback is active"}
+              </div>
+            )}
             <p className="mt-1 text-[11px] text-slate-500">
               Install Typst with <code>winget install --id Typst.Typst</code> on Windows, then enter the executable path or restart the app so it can find Typst in PATH. See{" "}
               <a className="underline text-teal-700" href="https://github.com/typst/typst#installation" target="_blank" rel="noreferrer">official installation instructions</a>.

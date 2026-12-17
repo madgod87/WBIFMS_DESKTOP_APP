@@ -218,6 +218,32 @@ fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
     None
 }
 
+/// Detects whether Typst is available from configured path, bundled sidecar, PATH, or WinGet,
+/// and reports its resolved path and `--version` string.
+pub fn detect_typst_status(configured_path: &str) -> crate::models::TypstStatus {
+    match resolve_typst_binary(configured_path) {
+        Some(bin) => {
+            let version = Command::new(&bin)
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            crate::models::TypstStatus {
+                installed: !version.is_empty() || bin.exists(),
+                path: bin.to_string_lossy().to_string(),
+                version,
+            }
+        }
+        None => crate::models::TypstStatus {
+            installed: false,
+            path: String::new(),
+            version: String::new(),
+        },
+    }
+}
+
 fn template_for_bill_type(bill_type: &str) -> (&'static str, &'static str) {
     match bill_type {
         "EMD" => ("sanction_emd.typ", EMD_TEMPLATE),

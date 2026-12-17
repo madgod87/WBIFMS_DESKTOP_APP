@@ -314,6 +314,16 @@ pub struct BatchBillImportSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExcelRowsParseResult {
+    pub rows: Vec<BeneficiaryInput>,
+    pub it_deduction: f64,
+    pub cess_deduction: f64,
+    pub cgst_deduction: f64,
+    pub sgst_deduction: f64,
+    pub sd_deduction: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseStatus {
     pub db_path: String,
     pub last_backup_date: String,
@@ -431,4 +441,19 @@ pub struct WbjitMgnregaReport {
     pub total_net_allotted: f64,
     pub total_billed: f64,
     pub total_available_balance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypstStatus {
+    pub installed: bool,
+    pub path: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssignAllotmentRequest {
+    pub bill_ids: Vec<i64>,
+    pub allotment_key: String,
+    #[serde(default)]
+    pub allow_overdraft: bool,
 }

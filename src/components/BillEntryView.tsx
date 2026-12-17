@@ -63,9 +63,8 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const activeBillTypes = billTypes.filter((type) => type.active);
   const selectedBillType = billTypes.find((type) => type.code === billType);
   const entryMode = selectedBillType?.entry_mode ?? "STANDARD";
-  const isBuiltInNonBatch = billType === "BENEFICIARY" || billType === "EMD";
   const showBatchExcelUpload =
-    Boolean(billType) && (entryMode === "STANDARD" || !isBuiltInNonBatch);
+    Boolean(billType) && (entryMode === "STANDARD" || entryMode === "BENEFICIARY" || billType !== "EMD");
   const [fy, setFy] = useState(
     financialYear === "ALL" ? currentIndianFY() : financialYear
   );
@@ -237,14 +236,41 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     }
   };
 
+  const applyParsedDeductions = (res: {
+    it_deduction: number;
+    cess_deduction: number;
+    cgst_deduction: number;
+    sgst_deduction: number;
+    sd_deduction: number;
+  }) => {
+    const hasAny =
+      res.it_deduction > 0 ||
+      res.cess_deduction > 0 ||
+      res.cgst_deduction > 0 ||
+      res.sgst_deduction > 0 ||
+      res.sd_deduction > 0;
+    if (hasAny) {
+      setItDeduction(res.it_deduction);
+      setCessDeduction(res.cess_deduction);
+      setCgstDeduction(res.cgst_deduction);
+      setSgstDeduction(res.sgst_deduction);
+      setSdDeduction(res.sd_deduction);
+    }
+    return hasAny;
+  };
+
   const handleEmdExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     try {
-      const rows = await api.uploadEmdExcelRows(file);
-      setBeneficiaries(rows);
-      onNotify(`Loaded ${rows.length} EMD agency/challan row(s) from Excel.`, "success");
+      const res = await api.uploadEmdExcelRows(file);
+      setBeneficiaries(res.rows);
+      const hasDed = applyParsedDeductions(res);
+      onNotify(
+        `Loaded ${res.rows.length} EMD agency/challan row(s) from Excel${hasDed ? " with deductions" : ""}.`,
+        "success"
+      );
     } catch (err) {
       onNotify(`EMD Excel parse failed: ${String(err)}`, "error");
     }
@@ -255,9 +281,13 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     e.target.value = "";
     if (!file) return;
     try {
-      const rows = await api.uploadPbaExcelRows(file);
-      setBeneficiaries(rows);
-      onNotify(`Loaded ${rows.length} PBA beneficiary row(s) from Excel.`, "success");
+      const res = await api.uploadPbaExcelRows(file);
+      setBeneficiaries(res.rows);
+      const hasDed = applyParsedDeductions(res);
+      onNotify(
+        `Loaded ${res.rows.length} PBA beneficiary row(s) from Excel${hasDed ? " with deductions" : ""}.`,
+        "success"
+      );
     } catch (err) {
       onNotify(`PBA Excel parse failed: ${String(err)}`, "error");
     }
@@ -452,7 +482,18 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                 Batch {selectedBillType?.display_name ?? billType} Bill Entry via Excel (.xlsx / .xls / .csv)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · DESCRIPTION · HOA · AMOUNT</span> (Dates: <span className="font-mono">DD/MM/YYYY</span>; imported bills are saved as <span className="font-semibold text-slate-700">{selectedBillType?.display_name ?? billType}</span>)
+                {entryMode === "BENEFICIARY" ? (
+                  <>
+                    Columns: <span className="font-mono">HOA · BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · PURPOSE (Optional) · PBA BENEFICIARY DETAILS · AMOUNT</span> · Optional Deductions:{" "}
+                    <span className="font-mono">IT · CESS · CGST · SGST · SD · NET AMOUNT</span>
+                  </>
+                ) : (
+                  <>
+                    Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · PURPOSE (Optional) · DESCRIPTION · HOA · AMOUNT</span> · Optional Deductions:{" "}
+                    <span className="font-mono">IT · CESS · CGST · SGST · SD · NET AMOUNT</span>
+                  </>
+                )}{" "}
+                (Dates: <span className="font-mono">DD/MM/YYYY</span>; saved as <span className="font-semibold text-slate-700">{selectedBillType?.display_name ?? billType}</span>)
               </p>
             </div>
             <div className="flex items-center gap-2">

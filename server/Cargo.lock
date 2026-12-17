@@ -2283,6 +2283,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tower",
  "windows-sys 0.59.0",
 ]
 

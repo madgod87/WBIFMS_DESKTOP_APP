@@ -1,0 +1,62 @@
+{
+  "hoa_cases": [
+    {
+      "input": "2053-00-093-00-\n001-13-02-V",
+      "expected": "2053-00-093-00-001-13-02-V"
+    },
+    {
+      "input": "205300093000011302V",
+      "expected": "2053-00-093-00-001-13-02-V"
+    },
+    {
+      "input": "07-2225-01-800-006-02-V",
+      "expected": "07-2225-01-800-006-00-02-00-V"
+    },
+    {
+      "input": "07-2225-01-800-00-006-02-V",
+      "expected": "07-2225-01-800-006-00-02-00-V"
+    },
+    {
+      "input": "07-2225-01-800-006-00-02-00-V",
+      "expected": "07-2225-01-800-006-00-02-00-V"
+    },
+    {
+      "input": "40-2515-00-197-00-025-V-36-00",
+      "expected": "40-2515-00-197-025-00-36-00-V"
+    },
+    {
+      "input": "40-2515-00-197-025-36-00-V",
+      "expected": "40-2515-00-197-025-00-36-00-V"
+    },
+    {
+      "input": "40-2215-002-789-028-31-02-V",
+      "expected": "40-2215-02-789-028-00-31-02-V"
+    },
+    {
+      "input": "00-8443-00-103-00-001-0-23-00",
+      "expected": "00-8443-00-103-00-001-0-23-00"
+    }
+  ],
+  "rupees_to_words_cases": [
+    {
+      "amount": 0,
+      "expected": "Rupees Zero Only"
+    },
+    {
+      "amount": 125430.5,
+      "expected": "Rupees One Lakh Twenty-Five Thousand Four Hundred Thirty and Fifty Paise Only"
+    },
+    {
+      "amount": 10000000,
+      "expected": "Rupees One Crore Only"
+    },
+    {
+      "amount": 99999.99,
+      "expected": "Rupees Ninety-Nine Thousand Nine Hundred Ninety-Nine and Ninety-Nine Paise Only"
+    },
+    {
+      "amount": -450.25,
+      "expected": "Minus Rupees Four Hundred Fifty and Twenty-Five Paise Only"
+    }
+  ]
+}

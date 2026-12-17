@@ -271,6 +271,15 @@ export interface BatchBillImportSummary {
   warnings: string[];
 }
 
+export interface ExcelRowsParseResult {
+  rows: BeneficiaryInput[];
+  it_deduction: number;
+  cess_deduction: number;
+  cgst_deduction: number;
+  sgst_deduction: number;
+  sd_deduction: number;
+}
+
 export interface DatabaseStatus {
   db_path: string;
   last_backup_date: string;
@@ -379,4 +388,10 @@ export interface WbjitMgnregaReport {
   total_net_allotted: number;
   total_billed: number;
   total_available_balance: number;
+}
+
+export interface TypstStatus {
+  installed: boolean;
+  path: string;
+  version: string;
 }

@@ -16,12 +16,15 @@ import type {
   DatabaseStatus,
   DeleteAllDataResult,
   EmdBeneficiaryReportRow,
+  ExcelRowsParseResult,
+  HoaClosingBalance,
   HoaMaster,
   ManualAllotmentInput,
   ParsedAllotmentRow,
   PbaBeneficiaryReportRow,
   PdfParsePreview,
   SanctionPdfResult,
+  TypstStatus,
   UpdateAllotmentRequest,
   WbjitMgnregaReport,
   UpdateBillRequest,
@@ -39,8 +42,12 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function downloadFile(url: string, fallbackName: string): Promise<string> {
-  const res = await fetch(url);
+async function downloadFile(
+  url: string,
+  fallbackName: string,
+  init?: RequestInit
+): Promise<string> {
+  const res = await fetch(url, init);
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(errText || `HTTP ${res.status}`);
@@ -59,6 +66,18 @@ async function downloadFile(url: string, fallbackName: string): Promise<string> 
   link.remove();
   setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
   return filename;
+}
+
+function downloadPostedExcel(
+  url: string,
+  fallbackName: string,
+  payload: unknown
+): Promise<string> {
+  return downloadFile(url, fallbackName, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export const api = {
@@ -195,6 +214,21 @@ export const api = {
       }),
     }),
 
+  assignAllotmentToBills: (
+    billIds: number[],
+    allotmentKey: string,
+    allowOverdraft = false
+  ) =>
+    requestJson<{ updated_count: number }>("/api/bills/assign-allotment", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bill_ids: billIds,
+        allotment_key: allotmentKey,
+        allow_overdraft: allowOverdraft,
+      }),
+    }),
+
   generateSanctionPdf: (billId: number) =>
     requestJson<SanctionPdfResult>(
       `/api/bills/sanction-pdf?bill_id=${encodeURIComponent(billId)}`,
@@ -251,11 +285,36 @@ export const api = {
     );
   },
 
+  downloadFilteredClosingBalanceExcel: (
+    financialYear: string,
+    hoaBalances: HoaClosingBalance[],
+    allotments: AllotmentRecord[]
+  ) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/filtered/closing-balance",
+      `Closing_Balance_${safeFy}_Filtered.xlsx`,
+      { financial_year: financialYear, hoa_balances: hoaBalances, allotments }
+    );
+  },
+
   downloadBillRegisterExcel: (financialYear: string) => {
     const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
     return downloadFile(
       `/api/export/bill-register?fy=${encodeURIComponent(financialYear)}`,
       `Bill_Register_${safeFy}.xlsx`
+    );
+  },
+
+  downloadFilteredBillRegisterExcel: (
+    financialYear: string,
+    bills: BillSummary[]
+  ) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/filtered/bill-register",
+      `Bill_Register_${safeFy}_Filtered.xlsx`,
+      { financial_year: financialYear, bills }
     );
   },
 
@@ -287,11 +346,35 @@ export const api = {
     );
   },
 
+  downloadFilteredEmdBeneficiariesExcel: (
+    financialYear: string,
+    rows: EmdBeneficiaryReportRow[]
+  ) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/filtered/emd-beneficiaries",
+      `EMD_Beneficiaries_Report_${safeFy}_Filtered.xlsx`,
+      { financial_year: financialYear, rows }
+    );
+  },
+
   downloadPbaBeneficiariesExcel: (financialYear: string) => {
     const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
     return downloadFile(
       `/api/export/pba-beneficiaries?fy=${encodeURIComponent(financialYear)}`,
       `PBA_Beneficiaries_Report_${safeFy}.xlsx`
+    );
+  },
+
+  downloadFilteredPbaBeneficiariesExcel: (
+    financialYear: string,
+    rows: PbaBeneficiaryReportRow[]
+  ) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/filtered/pba-beneficiaries",
+      `PBA_Beneficiaries_Report_${safeFy}_Filtered.xlsx`,
+      { financial_year: financialYear, rows }
     );
   },
 
@@ -303,6 +386,18 @@ export const api = {
     );
   },
 
+  downloadFilteredBillDeductionsExcel: (
+    financialYear: string,
+    rows: BillDeductionsReportRow[]
+  ) => {
+    const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/filtered/bill-deductions",
+      `Bill_Deductions_Report_${safeFy}_Filtered.xlsx`,
+      { financial_year: financialYear, rows }
+    );
+  },
+
   downloadWbjitMgnregaExcel: (financialYear: string) => {
     const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
     return downloadFile(
@@ -311,7 +406,18 @@ export const api = {
     );
   },
 
+  downloadFilteredWbjitMgnregaExcel: (report: WbjitMgnregaReport) => {
+    const safeFy = report.financial_year.replace(/[^0-9A-Za-z-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/filtered/wbjit-mgnrega",
+      `WBJIT_MGNREGA_Report_${safeFy}_Filtered.xlsx`,
+      report
+    );
+  },
+
   getSettings: () => requestJson<AppSettings>("/api/settings"),
+
+  getTypstStatus: () => requestJson<TypstStatus>("/api/settings/typst-status"),
 
   saveSettings: (settings: AppSettings) =>
     requestJson<void>("/api/settings", {
@@ -437,7 +543,7 @@ export const api = {
   uploadEmdExcelRows: (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return requestJson<BeneficiaryInput[]>("/api/bills/parse-emd-excel", {
+    return requestJson<ExcelRowsParseResult>("/api/bills/parse-emd-excel", {
       method: "POST",
       body: form,
     });
@@ -446,7 +552,7 @@ export const api = {
   uploadPbaExcelRows: (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return requestJson<BeneficiaryInput[]>("/api/bills/parse-pba-excel", {
+    return requestJson<ExcelRowsParseResult>("/api/bills/parse-pba-excel", {
       method: "POST",
       body: form,
     });

@@ -778,6 +778,14 @@ mod tests {
             sanitize_hoa("00-8443-00-103-00-001-0-23-00"),
             "00-8443-00-103-00-001-0-23-00"
         );
+
+        let raw_fixtures = include_str!("../../scripts/parity_fixtures.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw_fixtures).unwrap();
+        for case in parsed["hoa_cases"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let expected = case["expected"].as_str().unwrap();
+            assert_eq!(sanitize_hoa(input), expected, "fixture input={:?}", input);
+        }
     }
 
     #[test]

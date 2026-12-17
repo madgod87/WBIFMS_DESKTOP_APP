@@ -1,14 +1,14 @@
 use crate::access_import::{infer_fy, parse_access_date, parse_csv_records};
 use crate::db::create_bill;
 use crate::models::{
-    BatchBillImportSummary, BeneficiaryInput, CreateBillRequest, ParsedAllotmentRow,
-    PdfParsePreview,
+    BatchBillImportSummary, BeneficiaryInput, BillAllotmentChargeInput, CreateBillRequest,
+    ExcelRowsParseResult, ParsedAllotmentRow, PdfParsePreview,
 };
 use crate::pdf_parser::sanitize_hoa;
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
 use chrono::{Duration, NaiveDate};
 use rusqlite::Connection;
-use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook};
+use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Formula, Workbook};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
@@ -223,10 +223,16 @@ fn build_sample_xlsx(
         let excel_row = (r_idx + 1) as u32;
         for (c_idx, val) in row.iter().enumerate() {
             if numeric_cols.contains(&c_idx) {
-                let n = val.parse::<f64>().unwrap_or(0.0);
-                sheet
-                    .write_number_with_format(excel_row, c_idx as u16, n, &num_fmt)
-                    .map_err(|e| e.to_string())?;
+                if val.starts_with('=') {
+                    sheet
+                        .write_formula_with_format(excel_row, c_idx as u16, Formula::new(*val), &num_fmt)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    let n = val.parse::<f64>().unwrap_or(0.0);
+                    sheet
+                        .write_number_with_format(excel_row, c_idx as u16, n, &num_fmt)
+                        .map_err(|e| e.to_string())?;
+                }
             } else {
                 sheet
                     .write_string_with_format(excel_row, c_idx as u16, *val, &text_fmt)
@@ -259,10 +265,81 @@ fn sanitize_excel_sheet_name(raw: &str) -> String {
     }
 }
 
+pub fn sample_pba_batch_excel(display_name: &str) -> Result<Vec<u8>, String> {
+    let raw_sheet = if display_name.trim().is_empty() {
+        "PBA Batch Bills".to_string()
+    } else {
+        format!("{} Batch", display_name.trim())
+    };
+    let sheet_name = sanitize_excel_sheet_name(&raw_sheet);
+
+    build_sample_xlsx(
+        &sheet_name,
+        &[
+            ("HOA", 28.0),
+            ("BILL NO", 22.0),
+            ("BILL DATE", 14.0),
+            ("SANCTION NO", 16.0),
+            ("SANCTION DATE", 15.0),
+            ("PURPOSE", 28.0),
+            ("PBA BENEFICIARY DETAILS", 54.0),
+            ("AMOUNT", 15.0),
+            ("IT", 12.0),
+            ("CESS", 12.0),
+            ("CGST", 12.0),
+            ("SGST", 12.0),
+            ("SD", 12.0),
+            ("NET AMOUNT", 16.0),
+        ],
+        &[
+            vec![
+                "40-2216-03-002-001-35-00-V",
+                "158-PBA/KGR-I/26-27",
+                "11/08/2026",
+                "4693",
+                "11/08/2026",
+                "Beneficiary disbursement (Optional)",
+                "PBA BENEFICIARY ID- WB120380903 NAME- SURENDRA NATHMANDAL",
+                "60000.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=H2-SUM(I2:M2)",
+            ],
+            vec![
+                "40-2216-03-002-001-35-00-V",
+                "158-PBA/KGR-I/26-27",
+                "11/08/2026",
+                "4693",
+                "11/08/2026",
+                "",
+                "PBA BENEFICIARY ID- WB119607455 NAME- SHANKAR MALLICK",
+                "60000.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=H3-SUM(I3:M3)",
+            ],
+        ],
+        &[7, 8, 9, 10, 11, 12, 13],
+    )
+}
+
 pub fn sample_batch_excel_for_bill_type(
     bill_type_code: &str,
     display_name: &str,
+    entry_mode: &str,
 ) -> Result<Vec<u8>, String> {
+    if entry_mode.trim().eq_ignore_ascii_case("BENEFICIARY")
+        || bill_type_code.trim().eq_ignore_ascii_case("BENEFICIARY")
+    {
+        return sample_pba_batch_excel(display_name);
+    }
+
     let raw_sheet = if bill_type_code.trim().eq_ignore_ascii_case("STANDARD")
         || bill_type_code.trim().is_empty()
     {
@@ -283,9 +360,16 @@ pub fn sample_batch_excel_for_bill_type(
             ("BILL DATE", 14.0),
             ("SANCTION NO", 16.0),
             ("SANCTION DATE", 15.0),
+            ("PURPOSE", 26.0),
             ("DESCRIPTION", 40.0),
             ("HOA", 28.0),
             ("AMOUNT", 15.0),
+            ("IT", 12.0),
+            ("CESS", 12.0),
+            ("CGST", 12.0),
+            ("SGST", 12.0),
+            ("SD", 12.0),
+            ("NET AMOUNT", 16.0),
         ],
         &[
             vec![
@@ -293,26 +377,40 @@ pub fn sample_batch_excel_for_bill_type(
                 "04/08/2026",
                 "4546",
                 "04/08/2026",
+                "",
                 "SD AND CESS TRANSFER TO HOLDING A/C",
                 "38-4225-04-277-021-53-00-V",
                 "10826.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=H2-SUM(I2:M2)",
             ],
             vec![
                 "01000252439/26-27",
                 "05/08/2026",
                 "4550",
                 "05/08/2026",
+                "Office contingency",
                 "OFFICE CONTINGENCY EXPENSES",
                 "07-2225-01-800-006-00-02-00-V",
                 "4500.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=H3-SUM(I3:M3)",
             ],
         ],
-        &[6],
+        &[7, 8, 9, 10, 11, 12, 13],
     )
 }
 
 pub fn sample_standard_batch_excel() -> Result<Vec<u8>, String> {
-    sample_batch_excel_for_bill_type("STANDARD", "Standard")
+    sample_batch_excel_for_bill_type("STANDARD", "Standard", "STANDARD")
 }
 
 pub fn sample_emd_rows_excel() -> Result<Vec<u8>, String> {
@@ -324,6 +422,12 @@ pub fn sample_emd_rows_excel() -> Result<Vec<u8>, String> {
             ("CHALLAN NO", 18.0),
             ("CHALLAN DATE", 15.0),
             ("AMOUNT", 15.0),
+            ("IT", 12.0),
+            ("CESS", 12.0),
+            ("CGST", 12.0),
+            ("SGST", 12.0),
+            ("SD", 12.0),
+            ("NET AMOUNT", 16.0),
         ],
         &[
             vec![
@@ -332,6 +436,12 @@ pub fn sample_emd_rows_excel() -> Result<Vec<u8>, String> {
                 "8443114167",
                 "29/07/2026",
                 "3885.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=E2-SUM(F2:J2)",
             ],
             vec![
                 "AMIT NATH",
@@ -339,6 +449,12 @@ pub fn sample_emd_rows_excel() -> Result<Vec<u8>, String> {
                 "8443114713",
                 "29/07/2026",
                 "6594.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=E3-SUM(F3:J3)",
             ],
             vec![
                 "AMIT NATH",
@@ -346,27 +462,54 @@ pub fn sample_emd_rows_excel() -> Result<Vec<u8>, String> {
                 "8443114714",
                 "29/07/2026",
                 "6410.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=E4-SUM(F4:J4)",
             ],
         ],
-        &[4],
+        &[4, 5, 6, 7, 8, 9, 10],
     )
 }
 
 pub fn sample_pba_rows_excel() -> Result<Vec<u8>, String> {
     build_sample_xlsx(
         "PBA Beneficiaries",
-        &[("PBA BENEFICIARY DETAILS", 58.0), ("AMOUNT", 15.0)],
+        &[
+            ("PBA BENEFICIARY DETAILS", 58.0),
+            ("AMOUNT", 15.0),
+            ("IT", 12.0),
+            ("CESS", 12.0),
+            ("CGST", 12.0),
+            ("SGST", 12.0),
+            ("SD", 12.0),
+            ("NET AMOUNT", 16.0),
+        ],
         &[
             vec![
                 "PBA BENEFICIARY ID- WB120380903 NAME- SURENDRA NATHMANDAL",
                 "60000.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=B2-SUM(C2:G2)",
             ],
             vec![
                 "PBA BENEFICIARY ID- WB119607455 NAME- SHANKAR MALLICK",
                 "60000.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "0.00",
+                "=B3-SUM(C3:G3)",
             ],
         ],
-        &[1],
+        &[1, 2, 3, 4, 5, 6, 7],
     )
 }
 
@@ -407,19 +550,46 @@ pub fn import_standard_batch_excel(
         sanction_date: String,
         hoa: String,
         fy: String,
+        purpose_text: String,
+        allotment_ref: String,
+        it_deduction: f64,
+        cess_deduction: f64,
+        cgst_deduction: f64,
+        sgst_deduction: f64,
+        sd_deduction: f64,
         beneficiaries: Vec<BeneficiaryInput>,
     }
 
     let mut grouped: BTreeMap<String, PendingBill> = BTreeMap::new();
     let mut insertion_order: Vec<String> = Vec::new();
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
 
     for (idx, row) in table.rows.iter().enumerate() {
         let bill_no = table.text(row, &["billno", "billnumber"]);
         let hoa = sanitize_hoa(&table.text(row, &["hoa", "headofaccount", "hoaaccounting"]));
-        let desc = table.text(
+        let mut desc = table.text(
             row,
-            &["description", "beneficiaryname", "particulars", "payee"],
+            &[
+                "description",
+                "pbabeneficiarydetails",
+                "beneficiarydetails",
+                "beneficiaryname",
+                "particulars",
+                "payee",
+                "details",
+                "agency",
+                "agencyname",
+            ],
         );
+        if desc.is_empty() {
+            let id = table.text(row, &["id", "beneficiaryid", "pbaid"]);
+            let name = table.text(row, &["name"]);
+            if !id.is_empty() && !name.is_empty() {
+                desc = format!("PBA BENEFICIARY ID- {} NAME- {}", id, name);
+            } else if !name.is_empty() {
+                desc = name;
+            }
+        }
         let amount = table.amount(row, &["amount", "amt"]);
 
         if bill_no.is_empty() {
@@ -436,7 +606,7 @@ pub fn import_standard_batch_excel(
         }
         if desc.is_empty() || amount <= 0.0 {
             warnings.push(format!(
-                "Row {} ({}) skipped: missing DESCRIPTION or Amount <= 0.",
+                "Row {} ({}) skipped: missing DESCRIPTION/BENEFICIARY or Amount <= 0.",
                 idx + 2,
                 bill_no
             ));
@@ -456,6 +626,8 @@ pub fn import_standard_batch_excel(
             sanc_date_raw
         };
         let sanction_no = table.text(row, &["sanctionno", "sanctionorderno", "memono"]);
+        let purpose = table.text(row, &["purpose", "purposetext"]);
+        let allot_ref = table.text(row, &["allotmentid", "allotmentkey", "wbifmsallotmentid"]);
 
         let fy = if sanc_d.is_some() || bill_d.is_some() {
             infer_fy(sanc_d, bill_d, &bill_no)
@@ -469,8 +641,25 @@ pub fn import_standard_batch_excel(
         let challan_no = table.text(row, &["challanno", "challan"]);
         let (challan_date, _) = table.date(row, &["challandate"]);
 
+        let it_val = table.amount(row, &["it", "itdeduction", "incometax", "tds"]).max(0.0);
+        let cess_val = table.amount(row, &["cess", "cessdeduction", "labourcess"]).max(0.0);
+        let cgst_val = table.amount(row, &["cgst", "cgstdeduction"]).max(0.0);
+        let sgst_val = table.amount(row, &["sgst", "sgstdeduction"]).max(0.0);
+        let sd_val = table.amount(row, &["sd", "sddeduction", "securitydeposit"]).max(0.0);
+
         rows_processed += 1;
         if let Some(existing) = grouped.get_mut(&bill_no) {
+            if existing.purpose_text.is_empty() && !purpose.is_empty() {
+                existing.purpose_text = purpose;
+            }
+            if existing.allotment_ref.is_empty() && !allot_ref.is_empty() {
+                existing.allotment_ref = allot_ref;
+            }
+            existing.it_deduction = round2(existing.it_deduction + it_val);
+            existing.cess_deduction = round2(existing.cess_deduction + cess_val);
+            existing.cgst_deduction = round2(existing.cgst_deduction + cgst_val);
+            existing.sgst_deduction = round2(existing.sgst_deduction + sgst_val);
+            existing.sd_deduction = round2(existing.sd_deduction + sd_val);
             existing.beneficiaries.push(BeneficiaryInput {
                 beneficiary_name: desc,
                 amount,
@@ -489,6 +678,13 @@ pub fn import_standard_batch_excel(
                     sanction_date,
                     hoa,
                     fy,
+                    purpose_text: purpose,
+                    allotment_ref: allot_ref,
+                    it_deduction: round2(it_val),
+                    cess_deduction: round2(cess_val),
+                    cgst_deduction: round2(cgst_val),
+                    sgst_deduction: round2(sgst_val),
+                    sd_deduction: round2(sd_val),
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: desc,
                         amount,
@@ -502,12 +698,32 @@ pub fn import_standard_batch_excel(
     }
 
     if grouped.is_empty() {
-        return Err("No valid bill rows found in the uploaded file. Check column headers: BILL NO, BILL DATE, SANCTION NO, SANCTION DATE, DESCRIPTION, HOA, AMOUNT.".to_string());
+        return Err("No valid bill rows found in the uploaded file. Check column headers and required fields (HOA, BILL NO, DESCRIPTION/BENEFICIARY DETAILS, AMOUNT).".to_string());
     }
 
     let mut created_bill_nos = Vec::new();
     for key in insertion_order {
         let item = grouped.remove(&key).unwrap();
+        let allotment_charges = if item.allotment_ref.is_empty() {
+            Vec::new()
+        } else {
+            let gross_total: f64 = item.beneficiaries.iter().map(|b| b.amount).sum();
+            match resolve_allotment_key_for_import(
+                conn,
+                &item.allotment_ref,
+                &item.hoa,
+                &item.fy,
+            ) {
+                Ok(resolved_key) => vec![BillAllotmentChargeInput {
+                    allotment_key: resolved_key,
+                    amount_charged: round2(gross_total),
+                }],
+                Err(msg) => {
+                    warnings.push(format!("Bill '{}': {}", item.bill_no, msg));
+                    continue;
+                }
+            }
+        };
         let req = CreateBillRequest {
             bill_no: item.bill_no.clone(),
             bill_date: item.bill_date,
@@ -516,14 +732,14 @@ pub fn import_standard_batch_excel(
             sanction_date: item.sanction_date,
             hoa_accounting: item.hoa,
             financial_year: item.fy,
-            purpose_text: String::new(),
-            it_deduction: 0.0,
-            cess_deduction: 0.0,
-            cgst_deduction: 0.0,
-            sgst_deduction: 0.0,
-            sd_deduction: 0.0,
+            purpose_text: item.purpose_text,
+            it_deduction: item.it_deduction,
+            cess_deduction: item.cess_deduction,
+            cgst_deduction: item.cgst_deduction,
+            sgst_deduction: item.sgst_deduction,
+            sd_deduction: item.sd_deduction,
             beneficiaries: item.beneficiaries,
-            allotment_charges: Vec::new(),
+            allotment_charges,
             allow_overdraft: false,
         };
         match create_bill(conn, &req) {
@@ -540,9 +756,18 @@ pub fn import_standard_batch_excel(
     })
 }
 
-pub fn parse_emd_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<BeneficiaryInput>, String> {
+pub fn parse_emd_excel_with_deductions(
+    bytes: &[u8],
+    filename: &str,
+) -> Result<ExcelRowsParseResult, String> {
     let table = SheetTable::from_bytes(bytes, filename)?;
     let mut rows = Vec::new();
+    let mut it = 0.0_f64;
+    let mut cess = 0.0_f64;
+    let mut cgst = 0.0_f64;
+    let mut sgst = 0.0_f64;
+    let mut sd = 0.0_f64;
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
 
     for row in &table.rows {
         let agency = table.text(row, &["agency", "agencyname", "beneficiaryname", "payee"]);
@@ -554,6 +779,11 @@ pub fn parse_emd_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<Benefici
         if agency.is_empty() || amount <= 0.0 {
             continue;
         }
+        it = round2(it + table.amount(row, &["it", "itdeduction", "incometax", "tds"]).max(0.0));
+        cess = round2(cess + table.amount(row, &["cess", "cessdeduction", "labourcess"]).max(0.0));
+        cgst = round2(cgst + table.amount(row, &["cgst", "cgstdeduction"]).max(0.0));
+        sgst = round2(sgst + table.amount(row, &["sgst", "sgstdeduction"]).max(0.0));
+        sd = round2(sd + table.amount(row, &["sd", "sddeduction", "securitydeposit"]).max(0.0));
         rows.push(BeneficiaryInput {
             beneficiary_name: agency,
             amount,
@@ -566,12 +796,32 @@ pub fn parse_emd_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<Benefici
     if rows.is_empty() {
         return Err("No valid EMD rows found. Expected columns: AGENCY, GRN NO, CHALLAN NO, CHALLAN DATE, AMOUNT.".to_string());
     }
-    Ok(rows)
+    Ok(ExcelRowsParseResult {
+        rows,
+        it_deduction: it,
+        cess_deduction: cess,
+        cgst_deduction: cgst,
+        sgst_deduction: sgst,
+        sd_deduction: sd,
+    })
 }
 
-pub fn parse_pba_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<BeneficiaryInput>, String> {
+pub fn parse_emd_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<BeneficiaryInput>, String> {
+    parse_emd_excel_with_deductions(bytes, filename).map(|res| res.rows)
+}
+
+pub fn parse_pba_excel_with_deductions(
+    bytes: &[u8],
+    filename: &str,
+) -> Result<ExcelRowsParseResult, String> {
     let table = SheetTable::from_bytes(bytes, filename)?;
     let mut rows = Vec::new();
+    let mut it = 0.0_f64;
+    let mut cess = 0.0_f64;
+    let mut cgst = 0.0_f64;
+    let mut sgst = 0.0_f64;
+    let mut sd = 0.0_f64;
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
 
     for row in &table.rows {
         let mut details = table.text(
@@ -598,6 +848,11 @@ pub fn parse_pba_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<Benefici
         if details.is_empty() || amount <= 0.0 {
             continue;
         }
+        it = round2(it + table.amount(row, &["it", "itdeduction", "incometax", "tds"]).max(0.0));
+        cess = round2(cess + table.amount(row, &["cess", "cessdeduction", "labourcess"]).max(0.0));
+        cgst = round2(cgst + table.amount(row, &["cgst", "cgstdeduction"]).max(0.0));
+        sgst = round2(sgst + table.amount(row, &["sgst", "sgstdeduction"]).max(0.0));
+        sd = round2(sd + table.amount(row, &["sd", "sddeduction", "securitydeposit"]).max(0.0));
         rows.push(BeneficiaryInput {
             beneficiary_name: details,
             amount,
@@ -610,7 +865,18 @@ pub fn parse_pba_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<Benefici
     if rows.is_empty() {
         return Err("No valid PBA beneficiary rows found. Expected columns: PBA BENEFICIARY DETAILS, AMOUNT.".to_string());
     }
-    Ok(rows)
+    Ok(ExcelRowsParseResult {
+        rows,
+        it_deduction: it,
+        cess_deduction: cess,
+        cgst_deduction: cgst,
+        sgst_deduction: sgst,
+        sd_deduction: sd,
+    })
+}
+
+pub fn parse_pba_excel_rows(bytes: &[u8], filename: &str) -> Result<Vec<BeneficiaryInput>, String> {
+    parse_pba_excel_with_deductions(bytes, filename).map(|res| res.rows)
 }
 
 fn parse_wbjit_fy(raw: &str, sanc_date: Option<NaiveDate>) -> String {
@@ -861,13 +1127,14 @@ mod tests {
             },
         )
         .unwrap();
-        let custom_sample_bytes = sample_batch_excel_for_bill_type("WORKS", "Works Bill").unwrap();
+        let custom_sample_bytes =
+            sample_batch_excel_for_bill_type("WORKS", "Works Bill", "STANDARD").unwrap();
         let custom_table =
             SheetTable::from_bytes(&custom_sample_bytes, "Sample_WORKS_Batch_Bills.xlsx").unwrap();
         assert_eq!(custom_table.rows.len(), 2);
 
-        let custom_csv = b"BILL NO,BILL DATE,SANCTION NO,SANCTION DATE,DESCRIPTION,HOA,AMOUNT\n\
-0100999/26-27,06/08/2026,4560,06/08/2026,ROAD REPAIR WORKS,38-4225-04-277-021-53-00-V,2500.00\n";
+        let custom_csv = b"BILL NO,BILL DATE,SANCTION NO,SANCTION DATE,PURPOSE,DESCRIPTION,HOA,AMOUNT,IT,CESS,CGST,SGST,SD\n\
+0100999/26-27,06/08/2026,4560,06/08/2026,Road maintenance,ROAD REPAIR WORKS,38-4225-04-277-021-53-00-V,2500.00,50.00,25.00,0,0,125.00\n";
         let custom_summary = import_standard_batch_excel(
             &mut conn,
             custom_csv,
@@ -878,9 +1145,37 @@ mod tests {
         .unwrap();
         assert_eq!(custom_summary.bills_created, 1);
         let updated_bills = crate::db::list_bills(&conn, Some("2026-2027")).unwrap();
-        assert!(updated_bills
+        let works_bill = updated_bills
             .iter()
-            .any(|b| b.bill_no == "0100999/26-27" && b.bill_type == "WORKS"));
+            .find(|b| b.bill_no == "0100999/26-27" && b.bill_type == "WORKS")
+            .unwrap();
+        assert_eq!(works_bill.purpose_text, "Road maintenance");
+        assert_eq!(works_bill.it_deduction, 50.0);
+        assert_eq!(works_bill.cess_deduction, 25.0);
+        assert_eq!(works_bill.sd_deduction, 125.0);
+        assert_eq!(works_bill.net_amount, 2300.0);
+
+        // 1c. Beneficiary (PBA) bulk bill sample template & batch import (with optional PURPOSE & deductions)
+        let pba_batch_bytes =
+            sample_batch_excel_for_bill_type("BENEFICIARY", "Beneficiary (PBA)", "BENEFICIARY")
+                .unwrap();
+        let pba_batch_summary = import_standard_batch_excel(
+            &mut conn,
+            &pba_batch_bytes,
+            "Sample_BENEFICIARY_Batch_Bills.xlsx",
+            Some("2026-2027"),
+            Some("BENEFICIARY"),
+        )
+        .unwrap();
+        assert_eq!(pba_batch_summary.bills_created, 1);
+        let pba_bill = crate::db::list_bills(&conn, Some("2026-2027"))
+            .unwrap()
+            .into_iter()
+            .find(|b| b.bill_no == "158-PBA/KGR-I/26-27" && b.bill_type == "BENEFICIARY")
+            .unwrap();
+        assert_eq!(pba_bill.beneficiary_count, 2);
+        assert_eq!(pba_bill.total_amount, 120000.0);
+        assert_eq!(pba_bill.purpose_text, "Beneficiary disbursement (Optional)");
 
         // 2. EMD sample roundtrip
         let emd_bytes = sample_emd_rows_excel().unwrap();
@@ -888,11 +1183,17 @@ mod tests {
         assert_eq!(emd_rows.len(), 3);
         assert_eq!(emd_rows[0].challan_date, "29/07/2026");
 
-        // 3. PBA sample roundtrip
+        // 3. PBA sample roundtrip & row-level deductions parsing
         let pba_bytes = sample_pba_rows_excel().unwrap();
         let pba_rows = parse_pba_excel_rows(&pba_bytes, "Sample_PBA_Beneficiaries.xlsx").unwrap();
         assert_eq!(pba_rows.len(), 2);
         assert_eq!(pba_rows[0].amount, 60000.0);
+        let pba_ded_csv = b"PBA BENEFICIARY DETAILS,AMOUNT,IT,CESS,CGST,SGST,SD\n\
+PBA BENEFICIARY ID- WB1 NAME- TEST,10000.00,100,50,0,0,500\n";
+        let pba_ded = parse_pba_excel_with_deductions(pba_ded_csv, "pba.csv").unwrap();
+        assert_eq!(pba_ded.it_deduction, 100.0);
+        assert_eq!(pba_ded.cess_deduction, 50.0);
+        assert_eq!(pba_ded.sd_deduction, 500.0);
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1037,5 +1338,119 @@ mod tests {
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_import_with_optional_allotment_id_charges_allotment_balance() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_batch_allotment_id_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let mut conn = crate::db::open_and_init_db(&db_path).unwrap();
+
+        let hoa = "2215-01-196-00-001-31-00-V";
+        let allot = crate::db::add_manual_allotment(
+            &mut conn,
+            &crate::models::ManualAllotmentInput {
+                wbifms_allotment_id: "ALLOT-EXCEL-77".into(),
+                hoa_raw_or_accounting: hoa.into(),
+                hoa_description: Some("Housing".into()),
+                financial_year: "2026-2027".into(),
+                allotment_date: "01/05/2026".into(),
+                memo_no: "M-77".into(),
+                agency_name: "GP Alpha".into(),
+                remarks: String::new(),
+                allotted_amount: 10000.0,
+                withdrawal: 0.0,
+            },
+        )
+        .unwrap();
+
+        let xlsx = build_sample_xlsx(
+            "Standard Bills",
+            &[
+                ("BILL NO", 16.0),
+                ("BILL DATE", 12.0),
+                ("SANCTION NO", 12.0),
+                ("SANCTION DATE", 12.0),
+                ("HOA", 26.0),
+                ("ALLOTMENT ID", 18.0),
+                ("DESCRIPTION", 24.0),
+                ("AMOUNT", 12.0),
+            ],
+            &[vec![
+                "B-XLS-101",
+                "10/05/2026",
+                "S-101",
+                "10/05/2026",
+                hoa,
+                "ALLOT-EXCEL-77",
+                "Solar Light",
+                "2500.00",
+            ]],
+            &[7],
+        )
+        .unwrap();
+
+        let summary = import_standard_batch_excel(
+            &mut conn,
+            &xlsx,
+            "batch_with_allotment.xlsx",
+            Some("2026-2027"),
+            Some("STANDARD"),
+        )
+        .unwrap();
+        assert_eq!(summary.bills_created, 1);
+
+        let updated = crate::db::list_allotments(&conn, Some("2026-2027"), Some(hoa)).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].allotment_key, allot.allotment_key);
+        assert_eq!(updated[0].total_billed, 2500.0);
+        assert_eq!(updated[0].remaining_balance, 7500.0);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn resolve_allotment_key_for_import(
+    conn: &Connection,
+    allot_ref: &str,
+    hoa: &str,
+    fy: &str,
+) -> Result<String, String> {
+    let trimmed = allot_ref.trim();
+    if let Ok(exact) = conn.query_row::<String, _, _>(
+        "SELECT allotment_key FROM allotments WHERE allotment_key = ?1",
+        [trimmed],
+        |r| r.get(0),
+    ) {
+        return Ok(exact);
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT allotment_key FROM allotments
+             WHERE wbifms_allotment_id = ?1 AND hoa_accounting = ?2 AND financial_year = ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let matches: Vec<String> = stmt
+        .query_map([trimmed, hoa, fy], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().unwrap()),
+        0 => Err(format!(
+            "allotment '{}' was not found for HOA {} ({}).",
+            trimmed, hoa, fy
+        )),
+        n => Err(format!(
+            "allotment '{}' matched {} allotments for HOA {} ({}); specify full allotment_key instead.",
+            trimmed, n, hoa, fy
+        )),
     }
 }

@@ -122,7 +122,10 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
   const { visibleRows: visibleAllotments } = paginateRows(filteredAllotments, page, pageSize);
 
+  const [editingTotalBilled, setEditingTotalBilled] = useState(0);
+
   const openEditAllotment = (a: AllotmentRecord) => {
+    setEditingTotalBilled(a.total_billed);
     setEditingAllot({
       original_allotment_key: a.allotment_key,
       wbifms_allotment_id: a.wbifms_allotment_id,
@@ -138,9 +141,22 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     });
   };
 
+  const projectedNetAllotted = editingAllot
+    ? Math.round((editingAllot.allotted_amount - editingAllot.withdrawal) * 100) / 100
+    : 0;
+  const projectedRemainingBalance = editingAllot
+    ? Math.round((projectedNetAllotted - editingTotalBilled) * 100) / 100
+    : 0;
+
   const handleSaveAllotmentEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAllot) return;
+    if (projectedRemainingBalance < 0) {
+      const ok = window.confirm(
+        `This change leaves Net Allotted (${formatINR(projectedNetAllotted)}) below already billed amount (${formatINR(editingTotalBilled)}), making Remaining Balance ${formatINR(projectedRemainingBalance)}. Save anyway?`
+      );
+      if (!ok) return;
+    }
     setSavingEdit(true);
     try {
       const updated = await api.updateAllotment(editingAllot);
@@ -905,6 +921,25 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                   className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </label>
+              <div className="md:col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-600">
+                  Net Allotted: <span className="font-mono font-semibold text-slate-900">{formatINR(projectedNetAllotted)}</span>
+                  {" · "}
+                  Billed: <span className="font-mono font-semibold text-slate-900">{formatINR(editingTotalBilled)}</span>
+                </span>
+                <span
+                  className={`font-mono font-bold ${
+                    projectedRemainingBalance < 0 ? "text-rose-700" : "text-emerald-700"
+                  }`}
+                >
+                  Projected Remaining: {formatINR(projectedRemainingBalance)}
+                </span>
+              </div>
+              {projectedRemainingBalance < 0 && (
+                <div className="md:col-span-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  Warning: Net allotted amount is lower than bills already linked to this allotment ({formatINR(editingTotalBilled)}). Saving will produce a negative remaining balance.
+                </div>
+              )}
             </div>
             <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
               <button

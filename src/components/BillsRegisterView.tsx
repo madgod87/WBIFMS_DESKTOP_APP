@@ -8,9 +8,16 @@ import {
   Pencil,
   History,
   ArrowRightLeft,
+  Link2,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { BillDetail, BillSummary, BillType, BillTypeConfig } from "../types/wbifms";
+import type {
+  AllotmentRecord,
+  BillDetail,
+  BillSummary,
+  BillType,
+  BillTypeConfig,
+} from "../types/wbifms";
 import { formatINR } from "../utils/format";
 import { BillEditModal } from "./BillEditModal";
 import { BillAuditHistoryModal } from "./BillAuditHistoryModal";
@@ -41,6 +48,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [search, setSearch] = useState("");
   const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
+  const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
   const [editingBill, setEditingBill] = useState<BillDetail | null>(null);
   const [historyBill, setHistoryBill] = useState<BillSummary | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
@@ -48,6 +56,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [batchBusy, setBatchBusy] = useState(false);
   const [billNumbersToSelect, setBillNumbersToSelect] = useState("");
   const [bulkTargetType, setBulkTargetType] = useState("");
+  const [bulkAllotmentKey, setBulkAllotmentKey] = useState("");
   const [colFilters, setColFilters] = useState({
     bill: "",
     type: "",
@@ -67,10 +76,19 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
+  const loadAllotments = () => {
+    api
+      .listAllotments(financialYear)
+      .then(setAllotments)
+      .catch(() => {});
+  };
+
   useEffect(() => {
     setSelectedBillIds(new Set());
+    setBulkAllotmentKey("");
     setPage(1);
     loadBills();
+    loadAllotments();
     api.listBillTypes().then(setBillTypes).catch((err) => onNotify(`Failed loading bill types: ${String(err)}`, "error"));
   }, [financialYear]);
 
@@ -130,6 +148,15 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
+  const handleExportFilteredRegister = async () => {
+    try {
+      const saved = await api.downloadFilteredBillRegisterExcel(financialYear, filtered);
+      onNotify(`Downloaded filtered view (${filtered.length} bills): ${saved}`, "success");
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
+  };
+
   const filtered = bills.filter((b) => {
     if (billTypeFilter !== "ALL" && b.bill_type !== billTypeFilter) {
       return false;
@@ -155,6 +182,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   });
 
   const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
+  const hasActiveFilters =
+    search.trim() !== "" || billTypeFilter !== "ALL" || activeColFilterCount > 0;
   const { visibleRows: visibleBills } = paginateRows(filtered, page, pageSize);
 
   const selectedOrdered = bills
@@ -238,6 +267,57 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
+  const handleBulkAssignAllotment = async () => {
+    if (selectedOrdered.length === 0) return;
+    if (!bulkAllotmentKey) {
+      onNotify("Choose an allotment to link to the selected bills.", "error");
+      return;
+    }
+    const targetAllot = allotments.find((a) => a.allotment_key === bulkAllotmentKey);
+    const label = targetAllot
+      ? `${targetAllot.wbifms_allotment_id}${targetAllot.agency_name ? ` (${targetAllot.agency_name})` : ""}`
+      : bulkAllotmentKey;
+    if (
+      !window.confirm(
+        `Link allotment ${label} to all ${selectedOrdered.length} selected bill(s) for their full gross amounts? Existing allotment links on those bills will be replaced.`
+      )
+    ) {
+      return;
+    }
+
+    setBatchBusy(true);
+    try {
+      let result: { updated_count: number };
+      try {
+        result = await api.assignAllotmentToBills(selectedOrdered, bulkAllotmentKey, false);
+      } catch (err) {
+        const msg = String(err);
+        if (msg.includes("OVERDRAFT BLOCKED")) {
+          if (
+            !window.confirm(
+              `${msg.replace(/^Error:\s*/, "")}\n\nProceed and allow negative remaining balance (overdraft) on this allotment?`
+            )
+          ) {
+            return;
+          }
+          result = await api.assignAllotmentToBills(selectedOrdered, bulkAllotmentKey, true);
+        } else {
+          throw err;
+        }
+      }
+      setSelectedBillIds(new Set());
+      setBulkAllotmentKey("");
+      await loadBills();
+      loadAllotments();
+      onDataChanged();
+      onNotify(`Linked ${result.updated_count} bill(s) to allotment ${label}.`, "success");
+    } catch (error) {
+      onNotify(`Bulk allotment link failed: ${String(error)}`, "error");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const toggleSelectOne = (billId: number) => {
     setSelectedBillIds((prev) => {
       const next = new Set(prev);
@@ -314,13 +394,24 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             Select one or multiple bills to print or download a combined Sanction Order PDF. Deleting a bill releases allotment balances.
           </p>
         </div>
-        <button
-          onClick={handleExportRegister}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          Export Bill Register (.xlsx)
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleExportRegister}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Export Bill Register (.xlsx)
+          </button>
+          {hasActiveFilters && (
+            <button
+              onClick={handleExportFilteredRegister}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              Export Filtered ({filtered.length})
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -371,6 +462,29 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
                   Change Type ({selectedOrdered.length})
+                </button>
+                <select
+                  value={bulkAllotmentKey}
+                  onChange={(event) => setBulkAllotmentKey(event.target.value)}
+                  aria-label="Allotment to link for selected bills"
+                  className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white max-w-[240px]"
+                >
+                  <option value="">Link allotment to...</option>
+                  {allotments.map((a) => (
+                    <option key={a.allotment_key} value={a.allotment_key}>
+                      {a.wbifms_allotment_id} · {a.hoa_accounting}
+                      {a.agency_name ? ` · ${a.agency_name}` : ""} (Bal: {formatINR(a.remaining_balance)})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={batchBusy || !bulkAllotmentKey}
+                  onClick={() => void handleBulkAssignAllotment()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-indigo-700 text-white rounded-lg hover:bg-indigo-800 disabled:opacity-50"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Link Allotment ({selectedOrdered.length})
                 </button>
                 <button
                   type="button"

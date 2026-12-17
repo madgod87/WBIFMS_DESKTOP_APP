@@ -172,6 +172,14 @@ mod tests {
             rupees_to_words(10000000.0),
             "Rupees One Crore Only"
         );
+
+        let raw_fixtures = include_str!("../../scripts/parity_fixtures.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw_fixtures).unwrap();
+        for case in parsed["rupees_to_words_cases"].as_array().unwrap() {
+            let amount = case["amount"].as_f64().unwrap();
+            let expected = case["expected"].as_str().unwrap();
+            assert_eq!(rupees_to_words(amount), expected, "amount={}", amount);
+        }
     }
 
     #[test]

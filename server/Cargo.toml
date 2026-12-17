@@ -55,3 +55,6 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
