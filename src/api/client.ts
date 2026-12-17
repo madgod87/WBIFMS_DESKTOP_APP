@@ -98,6 +98,22 @@ export const api = {
       body: JSON.stringify({ financial_year: financialYear }),
     }),
 
+  updateFinancialYear: (oldFinancialYear: string, newFinancialYear: string) =>
+    requestJson<string>("/api/financial-years", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        old_financial_year: oldFinancialYear,
+        new_financial_year: newFinancialYear,
+      }),
+    }),
+
+  deleteFinancialYear: (financialYear: string) =>
+    requestJson<void>(
+      `/api/financial-years?fy=${encodeURIComponent(financialYear)}`,
+      { method: "DELETE" }
+    ),
+
   listHoas: () => requestJson<HoaMaster[]>("/api/hoas"),
 
   upsertHoa: (hoa: HoaMaster) =>

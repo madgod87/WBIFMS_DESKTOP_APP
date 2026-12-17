@@ -1210,7 +1210,7 @@ pub fn delete_all_data_with_backup(
     })
 }
 
-pub fn create_financial_year(conn: &Connection, raw_fy: &str) -> Result<String, String> {
+fn canonicalize_financial_year(raw_fy: &str) -> Result<String, String> {
     let trimmed = raw_fy.trim();
     let parts: Vec<&str> = trimmed.split('-').collect();
     if parts.len() != 2 || parts[0].len() != 4 || parts[1].len() != 4 {
@@ -1229,13 +1229,183 @@ pub fn create_financial_year(conn: &Connection, raw_fy: &str) -> Result<String, 
             y1 + 1
         ));
     }
-    let canonical = format!("{}-{}", y1, y2);
+    Ok(format!("{}-{}", y1, y2))
+}
+
+pub fn create_financial_year(conn: &Connection, raw_fy: &str) -> Result<String, String> {
+    let canonical = canonicalize_financial_year(raw_fy)?;
     conn.execute(
         "INSERT OR IGNORE INTO financial_years (financial_year) VALUES (?1)",
         params![canonical],
     )
     .map_err(|e| format!("Failed creating financial year '{}': {}", canonical, e))?;
     Ok(canonical)
+}
+
+/// Renames a financial year across `financial_years`, `bills`, `allotments`,
+/// `bill_audit_history`, and `app_settings.default_fy`.
+pub fn update_financial_year(
+    conn: &mut Connection,
+    old_fy: &str,
+    new_fy: &str,
+) -> Result<String, String> {
+    let old_trimmed = old_fy.trim();
+    if old_trimmed.is_empty() || old_trimmed.eq_ignore_ascii_case("ALL") {
+        return Err("Select a valid financial year to edit.".into());
+    }
+    let new_canonical = canonicalize_financial_year(new_fy)?;
+    if old_trimmed == new_canonical {
+        conn.execute(
+            "INSERT OR IGNORE INTO financial_years (financial_year) VALUES (?1)",
+            params![new_canonical],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(new_canonical);
+    }
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let collision_bill: Option<String> = tx
+        .query_row(
+            "SELECT b1.bill_no
+             FROM bills b1
+             JOIN bills b2 ON b1.bill_no = b2.bill_no
+             WHERE b1.financial_year = ?1 AND b2.financial_year = ?2
+             LIMIT 1",
+            params![old_trimmed, new_canonical],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(bill_no) = collision_bill {
+        return Err(format!(
+            "Cannot rename FY '{}' to '{}': bill number '{}' already exists in {}.",
+            old_trimmed, new_canonical, bill_no, new_canonical
+        ));
+    }
+
+    tx.execute(
+        "INSERT OR IGNORE INTO financial_years (financial_year) VALUES (?1)",
+        params![new_canonical],
+    )
+    .map_err(|e| format!("Failed creating target financial year '{}': {}", new_canonical, e))?;
+
+    tx.execute(
+        "DELETE FROM financial_years WHERE financial_year = ?1",
+        params![old_trimmed],
+    )
+    .map_err(|e| format!("Failed removing old financial year '{}': {}", old_trimmed, e))?;
+
+    let moved_bills = tx
+        .execute(
+            "UPDATE bills SET financial_year = ?1 WHERE financial_year = ?2",
+            params![new_canonical, old_trimmed],
+        )
+        .map_err(|e| format!("Failed updating bills financial year: {}", e))?;
+
+    let moved_allotments = tx
+        .execute(
+            "UPDATE allotments SET financial_year = ?1 WHERE financial_year = ?2",
+            params![new_canonical, old_trimmed],
+        )
+        .map_err(|e| format!("Failed updating allotments financial year: {}", e))?;
+
+    tx.execute(
+        "UPDATE bill_audit_history SET financial_year = ?1 WHERE financial_year = ?2",
+        params![new_canonical, old_trimmed],
+    )
+    .map_err(|e| format!("Failed updating bill audit history financial year: {}", e))?;
+
+    tx.execute(
+        "UPDATE app_settings SET value = ?1 WHERE key = 'default_fy' AND value = ?2",
+        params![new_canonical, old_trimmed],
+    )
+    .map_err(|e| format!("Failed updating default financial year setting: {}", e))?;
+
+    tx.execute(
+        "INSERT INTO audit_events (event_type, entity_key, details)
+         VALUES ('financial_year_updated', ?1, ?2)",
+        params![
+            new_canonical,
+            format!(
+                "Renamed FY '{}' to '{}' ({} bill(s), {} allotment(s))",
+                old_trimmed, new_canonical, moved_bills, moved_allotments
+            )
+        ],
+    )
+    .map_err(|e| format!("Failed logging financial year edit: {}", e))?;
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(new_canonical)
+}
+
+/// Deletes a financial year only if it contains no bills (and no allotments or current system FY).
+pub fn delete_financial_year(conn: &mut Connection, raw_fy: &str) -> Result<(), String> {
+    let target = raw_fy.trim();
+    if target.is_empty() || target.eq_ignore_ascii_case("ALL") {
+        return Err("Select a valid financial year to delete.".into());
+    }
+    if target == current_indian_fy() {
+        return Err(format!(
+            "Cannot delete the active system Financial Year '{}'.",
+            target
+        ));
+    }
+
+    let bill_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM bills WHERE financial_year = ?1",
+            params![target],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if bill_count > 0 {
+        return Err(format!(
+            "Cannot delete Financial Year '{}': {} bill(s) exist in it. Financial years with bill data can only be edited.",
+            target, bill_count
+        ));
+    }
+
+    let allotment_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM allotments WHERE financial_year = ?1",
+            params![target],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if allotment_count > 0 {
+        return Err(format!(
+            "Cannot delete Financial Year '{}': {} allotment record(s) still reference it. Edit it instead or clear those allotments first.",
+            target, allotment_count
+        ));
+    }
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let affected = tx
+        .execute(
+            "DELETE FROM financial_years WHERE financial_year = ?1",
+            params![target],
+        )
+        .map_err(|e| format!("Failed deleting financial year '{}': {}", target, e))?;
+    if affected == 0 {
+        return Err(format!("Financial Year '{}' was not found.", target));
+    }
+
+    let fallback_fy = current_indian_fy();
+    tx.execute(
+        "UPDATE app_settings SET value = ?1 WHERE key = 'default_fy' AND value = ?2",
+        params![fallback_fy, target],
+    )
+    .map_err(|e| format!("Failed resetting default_fy setting: {}", e))?;
+
+    tx.execute(
+        "INSERT INTO audit_events (event_type, entity_key, details)
+         VALUES ('financial_year_deleted', ?1, 'Deleted unused financial year (0 bills)')",
+        params![target],
+    )
+    .map_err(|e| format!("Failed logging financial year deletion: {}", e))?;
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn list_financial_years(conn: &Connection) -> Result<Vec<String>, String> {
@@ -4340,6 +4510,67 @@ mod tests {
             )
             .unwrap();
         assert_eq!(event_count, 1);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn financial_year_edit_and_delete_guard_bill_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_fy_edit_delete_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        let fy_empty = create_financial_year(&conn, "2029-2030").unwrap();
+        assert_eq!(fy_empty, "2029-2030");
+        delete_financial_year(&mut conn, &fy_empty).unwrap();
+        assert!(!list_financial_years(&conn).unwrap().contains(&fy_empty));
+
+        let fy_src = create_financial_year(&conn, "2030-2031").unwrap();
+        let hoa = "2215-01-196-00-001-31-00-V";
+        let _bill = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "FY-BILL-1".into(),
+                bill_date: "01/06/2030".into(),
+                bill_type: "STANDARD".into(),
+                sanction_order_no: "SO-30".into(),
+                sanction_date: "01/06/2030".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: fy_src.clone(),
+                purpose_text: "FY Move".into(),
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "Vendor".into(),
+                    amount: 1000.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+
+        // Deleting an FY with bill data must be blocked
+        let del_err = delete_financial_year(&mut conn, &fy_src).unwrap_err();
+        assert!(del_err.contains("1 bill(s) exist"));
+
+        // Editing/renaming that FY moves the bill & audit records cleanly
+        let renamed = update_financial_year(&mut conn, &fy_src, "2031-2032").unwrap();
+        assert_eq!(renamed, "2031-2032");
+        assert!(list_bills(&conn, Some("2030-2031")).unwrap().is_empty());
+        assert_eq!(list_bills(&conn, Some("2031-2032")).unwrap().len(), 1);
+        assert!(delete_financial_year(&mut conn, "2031-2032").is_err());
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

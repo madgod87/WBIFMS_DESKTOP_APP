@@ -130,6 +130,38 @@ export default function App() {
     }
   };
 
+  const handleUpdateFinancialYear = async (oldFy: string, newFy: string) => {
+    try {
+      const updated = await api.updateFinancialYear(oldFy, newFy);
+      const [fys, cfg] = await Promise.all([
+        api.listFinancialYears(),
+        api.getSettings().catch(() => null),
+      ]);
+      if (fys.length > 0) setAvailableFYs(fys);
+      if (cfg) setSettings(cfg);
+      setFinancialYear(updated);
+      setRefreshTick((v) => v + 1);
+      notify(`Financial Year ${oldFy} updated to ${updated}.`, "success");
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
+  const handleDeleteFinancialYear = async (targetFy: string) => {
+    try {
+      await api.deleteFinancialYear(targetFy);
+      const fys = await api.listFinancialYears();
+      const sysFy = currentIndianFY();
+      const mergedFys = fys.includes(sysFy) ? fys : [sysFy, ...fys];
+      setAvailableFYs(mergedFys);
+      setFinancialYear((prev) => (prev === targetFy ? sysFy : prev));
+      setRefreshTick((v) => v + 1);
+      notify(`Financial Year ${targetFy} deleted.`, "success");
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-gradient-to-br from-slate-100 via-indigo-50/35 to-emerald-50/30 print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden">
@@ -143,6 +175,8 @@ export default function App() {
         availableFYs={availableFYs}
         onChangeFY={setFinancialYear}
         onCreateFY={handleCreateFinancialYear}
+        onUpdateFY={handleUpdateFinancialYear}
+        onDeleteFY={handleDeleteFinancialYear}
         backedUpToday={backedUpToday}
         onQuickBackup={handleQuickBackup}
       />

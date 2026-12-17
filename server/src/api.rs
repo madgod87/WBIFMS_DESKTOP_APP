@@ -155,7 +155,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/dashboard", get(get_dashboard_stats))
         .route(
             "/api/financial-years",
-            get(list_financial_years).post(create_financial_year),
+            get(list_financial_years)
+                .post(create_financial_year)
+                .put(update_financial_year)
+                .delete(delete_financial_year),
         )
         .route(
             "/api/hoas",
@@ -331,6 +334,12 @@ struct CreateFinancialYearPayload {
     financial_year: String,
 }
 
+#[derive(Deserialize)]
+struct UpdateFinancialYearPayload {
+    old_financial_year: String,
+    new_financial_year: String,
+}
+
 async fn create_financial_year(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateFinancialYearPayload>,
@@ -339,6 +348,34 @@ async fn create_financial_year(
         db::create_financial_year(conn, &payload.financial_year)
             .map(Json)
             .map_err(db_err)
+    })
+    .await
+}
+
+async fn update_financial_year(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<UpdateFinancialYearPayload>,
+) -> ApiResult<String> {
+    run_db(state, move |conn, _| {
+        db::update_financial_year(
+            conn,
+            &payload.old_financial_year,
+            &payload.new_financial_year,
+        )
+        .map(Json)
+        .map_err(db_err)
+    })
+    .await
+}
+
+async fn delete_financial_year(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let fy = q.fy.unwrap_or_default();
+    run_db(state, move |conn, _| {
+        db::delete_financial_year(conn, &fy).map_err(db_err)?;
+        Ok(StatusCode::NO_CONTENT)
     })
     .await
 }
@@ -1942,6 +1979,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         let fy_resp = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/financial-years")
@@ -1952,6 +1990,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fy_resp.status(), StatusCode::OK);
+
+        // Create, rename, and delete empty FY via HTTP
+        let create_fy = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/financial-years")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"financial_year":"2033-2034"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_fy.status(), StatusCode::OK);
+
+        let rename_fy = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/financial-years")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"old_financial_year":"2033-2034","new_financial_year":"2034-2035"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rename_fy.status(), StatusCode::OK);
+
+        let del_fy = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/financial-years?fy=2034-2035")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_fy.status(), StatusCode::NO_CONTENT);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

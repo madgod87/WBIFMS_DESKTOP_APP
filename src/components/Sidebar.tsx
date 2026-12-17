@@ -11,6 +11,8 @@ import {
   DatabaseBackup,
   CheckCircle2,
   Plus,
+  Pencil,
+  Trash2,
   Github,
   GitBranch,
   MessageCircle,
@@ -25,6 +27,8 @@ interface SidebarProps {
   availableFYs: string[];
   onChangeFY: (fy: string) => void;
   onCreateFY: (fy: string) => Promise<void>;
+  onUpdateFY: (oldFy: string, newFy: string) => Promise<void>;
+  onDeleteFY: (fy: string) => Promise<void>;
   backedUpToday?: boolean;
   onQuickBackup?: () => void;
 }
@@ -46,12 +50,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   availableFYs,
   onChangeFY,
   onCreateFY,
+  onUpdateFY,
+  onDeleteFY,
   backedUpToday,
   onQuickBackup,
 }) => {
   const [addingFy, setAddingFy] = useState(false);
   const [newFyInput, setNewFyInput] = useState("");
   const [creatingFy, setCreatingFy] = useState(false);
+  const [editingFy, setEditingFy] = useState(false);
+  const [editFyInput, setEditFyInput] = useState("");
+  const [updatingFy, setUpdatingFy] = useState(false);
 
   const submitNewFy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,6 +72,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setAddingFy(false);
     } finally {
       setCreatingFy(false);
+    }
+  };
+
+  const submitEditFy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editFyInput.trim() || financialYear === "ALL") return;
+    setUpdatingFy(true);
+    try {
+      await onUpdateFY(financialYear, editFyInput.trim());
+      setEditingFy(false);
+    } finally {
+      setUpdatingFy(false);
+    }
+  };
+
+  const handleDeleteFyClick = async () => {
+    if (financialYear === "ALL") return;
+    if (
+      !window.confirm(
+        `Delete Financial Year ${financialYear}?\n\nNote: Financial years containing bill or allotment records cannot be deleted — only edited.`
+      )
+    ) {
+      return;
+    }
+    setUpdatingFy(true);
+    try {
+      await onDeleteFY(financialYear);
+    } finally {
+      setUpdatingFy(false);
     }
   };
 
@@ -81,23 +119,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="px-4 py-3 border-b border-white/10 space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-1">
           <label className="block text-[11px] uppercase tracking-wider text-indigo-200/75">
             Financial Year
           </label>
-          <button
-            type="button"
-            onClick={() => setAddingFy((v) => !v)}
-            className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/30 hover:bg-indigo-500/40"
-            title="Create a new Financial Year"
-          >
-            <Plus className="w-3 h-3" />
-            New FY
-          </button>
+          <div className="flex items-center gap-1">
+            {financialYear !== "ALL" && (
+              <>
+                <button
+                  type="button"
+                  disabled={updatingFy}
+                  onClick={() => {
+                    setEditFyInput(financialYear);
+                    setAddingFy(false);
+                    setEditingFy((v) => !v);
+                  }}
+                  className="inline-flex items-center justify-center p-1 rounded bg-white/10 text-indigo-200 border border-indigo-400/25 hover:bg-white/20 disabled:opacity-40"
+                  title={`Edit / Rename FY ${financialYear}`}
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={updatingFy}
+                  onClick={() => void handleDeleteFyClick()}
+                  className="inline-flex items-center justify-center p-1 rounded bg-rose-500/20 text-rose-200 border border-rose-400/30 hover:bg-rose-500/35 disabled:opacity-40"
+                  title={`Delete FY ${financialYear} (blocked if it has bills)`}
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setEditingFy(false);
+                setAddingFy((v) => !v);
+              }}
+              className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/30 hover:bg-indigo-500/40"
+              title="Create a new Financial Year"
+            >
+              <Plus className="w-3 h-3" />
+              New FY
+            </button>
+          </div>
         </div>
         <select
           value={financialYear}
-          onChange={(e) => onChangeFY(e.target.value)}
+          onChange={(e) => {
+            setEditingFy(false);
+            onChangeFY(e.target.value);
+          }}
           className="w-full bg-slate-950/80 border border-indigo-400/25 rounded-lg px-2.5 py-1.5 text-sm text-white"
         >
           <option value="ALL">All Financial Years</option>
@@ -121,6 +193,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-50"
             >
               Add
+            </button>
+          </form>
+        )}
+        {editingFy && financialYear !== "ALL" && (
+          <form onSubmit={submitEditFy} className="flex items-center gap-1.5 pt-1">
+            <input
+              value={editFyInput}
+              onChange={(e) => setEditFyInput(e.target.value)}
+              placeholder="YYYY-YYYY"
+              className="flex-1 min-w-0 bg-slate-950 border border-amber-400/50 rounded-md px-2 py-1 text-xs font-mono text-white placeholder:text-slate-500"
+            />
+            <button
+              type="submit"
+              disabled={updatingFy}
+              className="px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold disabled:opacity-50"
+            >
+              Save
             </button>
           </form>
         )}

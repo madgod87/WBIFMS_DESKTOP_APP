@@ -281,6 +281,7 @@ pub fn sample_pba_batch_excel(display_name: &str) -> Result<Vec<u8>, String> {
             ("BILL DATE", 14.0),
             ("SANCTION NO", 16.0),
             ("SANCTION DATE", 15.0),
+            ("ALLOTMENT ID", 22.0),
             ("PURPOSE", 28.0),
             ("PBA BENEFICIARY DETAILS", 54.0),
             ("AMOUNT", 15.0),
@@ -298,6 +299,7 @@ pub fn sample_pba_batch_excel(display_name: &str) -> Result<Vec<u8>, String> {
                 "11/08/2026",
                 "4693",
                 "11/08/2026",
+                "",
                 "Beneficiary disbursement (Optional)",
                 "PBA BENEFICIARY ID- WB120380903 NAME- SURENDRA NATHMANDAL",
                 "60000.00",
@@ -306,7 +308,7 @@ pub fn sample_pba_batch_excel(display_name: &str) -> Result<Vec<u8>, String> {
                 "0.00",
                 "0.00",
                 "0.00",
-                "=H2-SUM(I2:M2)",
+                "=I2-SUM(J2:N2)",
             ],
             vec![
                 "40-2216-03-002-001-35-00-V",
@@ -315,6 +317,7 @@ pub fn sample_pba_batch_excel(display_name: &str) -> Result<Vec<u8>, String> {
                 "4693",
                 "11/08/2026",
                 "",
+                "",
                 "PBA BENEFICIARY ID- WB119607455 NAME- SHANKAR MALLICK",
                 "60000.00",
                 "0.00",
@@ -322,10 +325,10 @@ pub fn sample_pba_batch_excel(display_name: &str) -> Result<Vec<u8>, String> {
                 "0.00",
                 "0.00",
                 "0.00",
-                "=H3-SUM(I3:M3)",
+                "=I3-SUM(J3:N3)",
             ],
         ],
-        &[7, 8, 9, 10, 11, 12, 13],
+        &[8, 9, 10, 11, 12, 13, 14],
     )
 }
 
@@ -363,6 +366,7 @@ pub fn sample_batch_excel_for_bill_type(
             ("PURPOSE", 26.0),
             ("DESCRIPTION", 40.0),
             ("HOA", 28.0),
+            ("ALLOTMENT ID", 22.0),
             ("AMOUNT", 15.0),
             ("IT", 12.0),
             ("CESS", 12.0),
@@ -380,13 +384,14 @@ pub fn sample_batch_excel_for_bill_type(
                 "",
                 "SD AND CESS TRANSFER TO HOLDING A/C",
                 "38-4225-04-277-021-53-00-V",
+                "",
                 "10826.00",
                 "0.00",
                 "0.00",
                 "0.00",
                 "0.00",
                 "0.00",
-                "=H2-SUM(I2:M2)",
+                "=I2-SUM(J2:N2)",
             ],
             vec![
                 "01000252439/26-27",
@@ -396,16 +401,17 @@ pub fn sample_batch_excel_for_bill_type(
                 "Office contingency",
                 "OFFICE CONTINGENCY EXPENSES",
                 "07-2225-01-800-006-00-02-00-V",
+                "",
                 "4500.00",
                 "0.00",
                 "0.00",
                 "0.00",
                 "0.00",
                 "0.00",
-                "=H3-SUM(I3:M3)",
+                "=I3-SUM(J3:N3)",
             ],
         ],
-        &[7, 8, 9, 10, 11, 12, 13],
+        &[8, 9, 10, 11, 12, 13, 14],
     )
 }
 
@@ -1132,6 +1138,7 @@ mod tests {
         let custom_table =
             SheetTable::from_bytes(&custom_sample_bytes, "Sample_WORKS_Batch_Bills.xlsx").unwrap();
         assert_eq!(custom_table.rows.len(), 2);
+        assert!(custom_table.headers.contains_key("allotmentid"));
 
         let custom_csv = b"BILL NO,BILL DATE,SANCTION NO,SANCTION DATE,PURPOSE,DESCRIPTION,HOA,AMOUNT,IT,CESS,CGST,SGST,SD\n\
 0100999/26-27,06/08/2026,4560,06/08/2026,Road maintenance,ROAD REPAIR WORKS,38-4225-04-277-021-53-00-V,2500.00,50.00,25.00,0,0,125.00\n";

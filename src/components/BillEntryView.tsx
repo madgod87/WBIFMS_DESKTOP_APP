@@ -484,12 +484,12 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
               <p className="text-xs text-slate-500 mt-0.5">
                 {entryMode === "BENEFICIARY" ? (
                   <>
-                    Columns: <span className="font-mono">HOA · BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · PURPOSE (Optional) · PBA BENEFICIARY DETAILS · AMOUNT</span> · Optional Deductions:{" "}
+                    Columns: <span className="font-mono">HOA · BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · ALLOTMENT ID (Optional) · PURPOSE (Optional) · PBA BENEFICIARY DETAILS · AMOUNT</span> · Optional Deductions:{" "}
                     <span className="font-mono">IT · CESS · CGST · SGST · SD · NET AMOUNT</span>
                   </>
                 ) : (
                   <>
-                    Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · PURPOSE (Optional) · DESCRIPTION · HOA · AMOUNT</span> · Optional Deductions:{" "}
+                    Columns: <span className="font-mono">BILL NO · BILL DATE · SANCTION NO · SANCTION DATE · PURPOSE (Optional) · DESCRIPTION · HOA · ALLOTMENT ID (Optional) · AMOUNT</span> · Optional Deductions:{" "}
                     <span className="font-mono">IT · CESS · CGST · SGST · SD · NET AMOUNT</span>
                   </>
                 )}{" "}
