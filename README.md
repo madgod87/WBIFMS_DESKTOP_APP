@@ -1,65 +1,268 @@
-# WBIFMS Bill & Allotment Manager (Offline Local Server + Browser + System Tray)
+# WBIFMS Bill & Allotment Manager (`wbifms-desktop`)
 
-Cross-platform (**Windows & Linux**), zero-runtime-dependency offline application for managing West Bengal IFMS (`ddoWiseAllotment.pdf`) allotments, Head of Account closing balances, Standard & EMD Refund bills, Typst A4 Sanction Order PDFs, and styled Excel reports.
+Cross-platform (**Windows & Linux**), offline desktop application for West Bengal IFMS (`ddoWiseAllotment.pdf` / WBJIT Excel) allotment tracking, Head of Account (HOA) closing balances, Standard / Beneficiary (PBA) / EMD Refund / WBJIT / VB-G RAM-G / custom bill entry, A4 Sanction Order PDF generation, and styled Excel reporting.
 
-When launched, the executable starts a local HTTP server on `127.0.0.1:18475`, automatically opens your default web browser, and sits in the system tray with:
-- **Status** (`Running` / `Stopped` + URL)
-- **Open in Browser**
-- **Copy Local IP** (`http://127.0.0.1:18475` copied to clipboard)
-- **Stop Server / Start Server**
-- **Restart Server**
-- **Quit**
+> Built with **Rust (`axum` + `tokio` + `rusqlite`)** and **React + TypeScript + Tailwind CSS**, compiled into a single standalone executable (`wbifms-desktop.exe` on Windows, `wbifms-desktop` on Linux) with the entire web UI and built-in Govt. of India emblem embedded directly inside the binary.
 
-## Architecture Overview
-- **Backend & Embedded Web Server**: Pure Rust (`axum` 0.8 + `tokio` + `rust-embed`) compiling the React frontend directly into a single standalone binary (`wbifms-desktop` / `wbifms-desktop.exe`).
-- **Cross-Platform System Tray**:
-  - **Windows**: `tray-icon` + native Win32 message loop (`windows-sys`), zero external DLLs.
-  - **Linux**: `ksni` pure-Rust D-Bus StatusNotifierItem (zero GTK/AppIndicator C library dependencies; gracefully falls back to terminal Ctrl+C on headless sessions).
-- **Database**: Embedded SQLite (`rusqlite` with `bundled` feature, WAL mode, strict `PRAGMA foreign_keys = ON`).
-  - Core tables: `hoa_master`, `allotments`, `bills`, `beneficiaries` (`ON DELETE CASCADE`), `bill_allotment_map` (`ON DELETE CASCADE`), `bill_types`, `bill_audit_history`, `audit_events`, and `app_settings`.
-  - Live SQL views: `v_allotment_balances`, `v_hoa_closing_balance`.
-- **WBIFMS PDF Parser**: Native Rust (`pdf-extract` + `regex`) with layout-aware column extraction, line-wrap repair for split HOAs & dates, multipart browser upload, CSV fallback, and a standalone CLI tester (`server/src/bin/test_pdf_parser.rs`).
-- **Sanction Order PDFs**: Typst A4 templates (`templates/sanction_standard.typ`, `templates/sanction_emd.typ`) with Indian `RupeesToWords`, Indian comma formatting, non-splitting DDO signature block, and auto-created bill folders (`~/Documents/WBIFMS_Bills/[FY]/[SafeBillNo]/` by default). Includes browser Print-to-PDF preview fallback if `typst` is not installed.
-- **Excel Reports**: `rust_xlsxwriter` styled `.xlsx` downloads for Closing Balance (with `SUM` formulas and Indian `₹` formatting) and Bill Register.
+---
 
-## Bill Types, Templates, and Bill Corrections
+## Table of Contents
+1. [Key Features](#key-features)
+2. [How to Install or Run the `.exe` (End Users)](#how-to-install-or-run-the-exe-end-users)
+3. [How to Build the `.exe` from Source (Developers)](#how-to-build-the-exe-from-source-developers)
+4. [Step-by-Step Guide for New Users (From Start)](#step-by-step-guide-for-new-users-from-start)
+5. [Data Storage, Security & Backups](#data-storage-security--backups)
+6. [Keyboard Shortcuts](#keyboard-shortcuts)
+7. [Architecture & Tech Stack](#architecture--tech-stack)
+8. [Testing & Verification](#testing--verification)
+9. [Author & Support](#author--support)
 
-The **Settings → Bill Types & Sanction Templates** section lets users create and rename bill types, choose a Standard / Beneficiary / EMD-style entry form, and assign a `.typ` file (up to 2 MB). Template source is stored in SQLite and included in database backups. When Typst is available, saving a custom template compiles it against sample data and rejects compilation errors; the **Preview PDF** action renders the saved template (or the matching built-in layout) with sample bill data. If Typst is unavailable, the source can still be saved, but it cannot be validated or previewed until Typst is installed and configured. Leave the template source blank to use a built-in template.
+---
 
-Install Typst from the [official instructions](https://github.com/typst/typst#installation) (for example, `winget install --id Typst.Typst` on Windows), then set its executable path in **Settings** or ensure it is available in `PATH`. Custom Typst templates require the compiler; the browser Print / Save PDF fallback uses the built-in HTML layout.
+## Key Features
 
-Bill types can be deactivated only by selecting another active type. The replacement choice applies only to the source type on that row; deactivation reassigns all bills of that source type. A deactivated type remains archived and cannot be reactivated. Use **Create New From** on an inactive type to create a fresh active type with a new code, carrying over its entry mode and template; archived bills remain assigned to the replacement type. To change only specific bills, use **Bills Register**: paste bill numbers to match them in the selected financial year, select the target type, then confirm **Change Type**. The app requires every pasted number to match, checks the current source type, and records each change in bill history without deactivating either bill type. The register also supports editing bill details, beneficiary rows, allotment charges, and bill numbers; allotment balances are recomputed transactionally. Bill edits and type reassignments keep before/after snapshots and the local OS username in `bill_audit_history`; use **History** to review changes or restore a bill to the previous snapshot. Restore changes are rejected if the bill has newer edits or the restored allotment charges would overdraw a balance.
+### Allotment & Closing Balance Tracking
+- **WBIFMS Allotment PDF & Excel Parser**: Upload official `ddoWiseAllotment.pdf`, WBJIT `AllotmentList.xlsx` / `.xls` / `.csv` files directly in the browser. Automatically normalizes split HOAs and `DD/MM/YYYY` dates.
+- **Insert-Only Daily Uploads**: Re-uploading daily WBIFMS/WBJIT allotment files adds only new sanctions without overwriting your manually edited amounts or remarks.
+- **Editable Allotments & Remarks**: Add manual allotments or edit existing allotments (sanction ID, HOA, agency name, allotted amount, withdrawal, memo no, remarks) with a live projected **Remaining Balance** warning if reducing net allotment below already-billed expenditure.
+- **Live SQLite Closing Balance Views (`F1`)**: Real-time HOA closing balance dashboard (`Net Allotted − Expenditure = Closing Balance`), expandable to individual sanction ledgers, with **Export Closing Balance (.xlsx)** (multi-sheet with live `SUM(...)` formulas and Indian `₹` formatting).
 
-Bill numbers are unique within a financial year and may be reused in another financial year. Bill details, edits, deletions, imports, and PDF operations use an internal bill ID so matching bill numbers do not collide.
+### Bill Entry, Bulk Excel Upload & Deductions
+- **5 Built-In Bill Types + Custom Bill Types**:
+  - `STANDARD` (**Standard**)
+  - `BENEFICIARY` (**Beneficiary (PBA)**)
+  - `EMD` (**EMD Refund**)
+  - `WBJIT_BILLS` (**WBJIT**)
+  - `MGNREGA` (**VB-G RAM-G**)
+  - Create additional custom bill types in **Settings → Bill Types & Sanction Templates**, choosing Standard, Beneficiary, or EMD entry forms and optional custom Typst templates.
+- **No Forced Prefixes**: Bill numbers (including `0100*` / `01000*`) strictly preserve the bill type selected by the user.
+- **Optional Statutory Deductions in All Modes**: Enter `IT`, `CESS`, `CGST`, `SGST`, and `SD` (Security Deposit). Gross Amount, Total Deductions, and **Net Payable** (`Gross − Deductions`) are calculated automatically, and deductions cannot exceed the gross amount.
+- **Bulk Excel Upload & Ready-Made `.xlsx` Templates**:
+  - Download sample Excel templates directly from **New Bill Entry (`F3`)** for Standard, WBJIT, VB-G RAM-G, Beneficiary (PBA), or any custom bill type.
+  - Templates include `PURPOSE (Optional)`, `ALLOTMENT ID (Optional)`, `IT`, `CESS`, `CGST`, `SGST`, `SD`, and formula-driven `NET AMOUNT`.
+  - Filling `ALLOTMENT ID` links uploaded bills automatically to matching allotments; leaving it blank creates unlinked bills safely.
+- **Per-FY Bill Uniqueness & Overdraft Protection**: Bill numbers are unique per Financial Year (`UNIQUE(bill_no, financial_year)`). Linking allotments checks live remaining balances unless overdraft override is explicitly confirmed.
 
-All bill entry types include optional IT, CESS, CGST, SGST, and SD deduction amounts. Net payable is calculated as gross less the deductions, and deduction totals cannot exceed the gross bill amount. Custom Typst templates can read the generated `sanction_data.json`, including `it_deduction_inr`, `cess_deduction_inr`, `cgst_deduction_inr`, `sgst_deduction_inr`, `sd_deduction_inr`, and `net_amount_inr`.
+### Bills Register, Audit History & Bulk Actions
+- **Multi-Select Register (`F4`)**:
+  - Print multiple selected bills together or download a single **Combined Batch Sanction Order PDF**.
+  - Paste a list of bill numbers to select multiple bills at once.
+  - **Bulk Change Bill Type**: Reassign selected bills to another active bill type cleanly without deactivating the source type.
+  - **Bulk Link Allotment**: Charge multiple selected bills against a chosen allotment in one step (with overdraft guard/confirmation).
+- **Bill Edit, History & Atomic Deletion**:
+  - Edit bill headers, beneficiaries, deductions, and allotment charges at any time.
+  - Every bill creation, edit, type reassignment, allotment link, and **deletion** records before/after JSON snapshots and the local OS username in `bill_audit_history` (plus `audit_events`), with **Undo / Restore** for edits.
+  - Deleting a bill automatically releases its charged allotment balances via `ON DELETE CASCADE`.
 
-## Quick Start (Development)
-1. Build or run the frontend:
-   ```bash
-   npm install
-   npm run build
+### Sanction Order PDF Generation (Typst + Browser HTML Fallback)
+- High-contrast **Typst A4 Sanction Orders** (`templates/sanction_standard.typ`, `templates/sanction_beneficiary.typ`, `templates/sanction_emd.typ`, `templates/sanction_VBGRAMG.typ`) featuring the Govt. of India National Emblem (`templates/emblem.png`), Indian comma formatting, amount in words (`RupeesToWords`), deductions table, and keep-together DDO signature block.
+- **Auto-Detection + Fallback**: Detects `typst.exe` beside the app, in system `PATH`, WinGet packages, or a custom configured path (shown live in **Settings**). If Typst is not installed, the built-in browser **Print / Save PDF** modal works immediately.
+
+### Reports Center, Column Filters & Pagination
+- **Reports Center (`F5`)**:
+  1. **EMD Beneficiaries** (with GRN, Challan No, Challan Date)
+  2. **PBA Beneficiaries** (with Purpose & Beneficiary details)
+  3. **Bill Deductions** (Gross, IT, CESS, CGST, SGST, SD, Net totals)
+  4. **WBJIT MGNREGA** (GP-wise, HOA Head-wise, and Bill-wise breakdown)
+- **Full-Database Filtering & Pagination**:
+  - Search box and **per-column filters** across Closing Balance, Allotment Register, Bills Register, all Reports Center tabs, and HOA Master (`50`, `100`, or `All` rows/page; supports text search and numeric comparisons like `>5000`, `>=0`, `<0`, `=0`).
+  - **Export Full Report (.xlsx)** always downloads the full dataset; when filters/search are active, a secondary **Export Filtered** button lets you export just the matching rows.
+
+### Financial Year Lifecycle & Database Safety
+- **Auto-Detected Active FY**: Opens on the current Indian Financial Year (`April–March`, e.g. `2026-2027`) by default.
+- **Create, Edit & Safe Delete FYs**: Create new Financial Years (`+ New FY`), rename/edit existing Financial Years across all bills/allotments/audit logs, and delete unused Financial Years. **Financial years containing bill data cannot be deleted—only edited.**
+- **Backup, Restore, Access Import & Safe Reset**:
+  - Blank office database out of the box (no pre-filled office details; each office sets its own profile locally).
+  - One-click `.db` backup download, configurable **Auto-Backup Folder** (runs daily on startup), `.db` restore (with automatic pre-restore safety snapshot), MS Access (`.accdb` / `.mdb` / CSV) importer, and **Delete All Data** (automatically creates a full `.db` backup before clearing records while keeping office settings).
+
+---
+
+## How to Install or Run the `.exe` (End Users)
+
+No runtime installers, Python, Node.js, or database servers are needed to run the compiled application.
+
+### Step 1: Place the Executable in a Permanent Folder
+1. Create a folder on your Windows PC, for example:
+   ```text
+   C:\WBIFMS_Desktop\
    ```
-2. Run the Rust server + tray app:
-   ```bash
-   cd server
-   cargo run
-   ```
-   For live frontend hot-reload during development, run `npm run dev` (port `1420`, which proxies `/api` to `127.0.0.1:18475`) alongside `cargo run` in `server/`.
+2. Copy **`wbifms-desktop.exe`** into `C:\WBIFMS_Desktop\` (built from source at `server\target\release\wbifms-desktop.exe`, or obtained from your build/release package).
+3. *(Optional Desktop Shortcut)*: Right-click `wbifms-desktop.exe` → **Send to → Desktop (create shortcut)**.
 
-## Test Your Real WBIFMS PDF First
-Before importing production PDFs, test the Rust extractor directly on one real `ddoWiseAllotment.pdf`:
-```bash
+### Step 2: *(Optional)* Install Typst for One-Click PDF Generation
+The app works without Typst (using browser Print / Save PDF), but installing Typst enables instant multi-bill combined PDFs and custom `.typ` template validation.
+- **Quick install on Windows** (PowerShell or Command Prompt):
+  ```powershell
+  winget install --id Typst.Typst
+  ```
+- **Or portable setup**: Download `typst.exe` from [Typst Releases](https://github.com/typst/typst/releases) and place `typst.exe` in the same folder as `wbifms-desktop.exe` (`C:\WBIFMS_Desktop\typst.exe`).
+
+### Step 3: Launch the App
+1. Double-click **`wbifms-desktop.exe`**.
+   - On Windows Defender SmartScreen (first run of a local unsigned binary), click **More info → Run anyway**.
+2. The app automatically:
+   - Initializes your personal SQLite database (`wbifms.db`),
+   - Starts the local offline server on `http://127.0.0.1:18475` (automatically selecting `18476..18495` if busy),
+   - Opens the interface in your default web browser,
+   - Adds a **System Tray** icon near the Windows clock with **Status**, **Open in Browser**, **Copy Local IP**, **Stop/Start/Restart Server**, and **Quit**.
+
+---
+
+## How to Build the `.exe` from Source (Developers)
+
+For detailed cross-platform notes, also see [`BUILD_TO_EXE_GUIDE.md`](BUILD_TO_EXE_GUIDE.md).
+
+### Prerequisites
+1. **Git**: https://git-scm.com/
+2. **Node.js (v20 LTS or v22 LTS)**: https://nodejs.org/
+3. **Rust Toolchain (`rustup` + `cargo`)**: https://rustup.rs/
+   - **Windows**: Install **Microsoft Visual Studio C++ Build Tools** (*Desktop development with C++* workload).
+   - **Linux**: Install C build essentials (`sudo apt install build-essential` or equivalent). No GTK/WebKit dev libraries are required.
+
+### Build Steps (Windows PowerShell / CMD)
+```powershell
+git clone https://github.com/madgod87/WBIFMS_DESKTOP_APP.git
+cd WBIFMS_DESKTOP_APP
+
+# 1. Install frontend dependencies and build embedded dist/ assets
+npm install
+npm run build
+
+# 2. Compile the standalone release executable
 cd server
-cargo run --bin test_pdf_parser -- "/path/to/ddoWiseAllotment.pdf"
+cargo build --release
 ```
 
-## Migrating Existing MS Access Data
-1. Launch the app once so it creates `wbifms.db` (check exact path in **Settings & Backup**).
-2. Export your Access tables to CSV (`hoa_master.csv`, `allotments.csv`, `bills.csv`, `beneficiaries.csv`, `bill_allotment_map.csv`).
-3. Run:
-   ```bash
-   python3 scripts/migrate_access_to_sqlite.py --sqlite "<path-to-wbifms.db>" --csv-dir "./access_exports"
-   ```
+### Compiled Executable Locations
+- **Windows**: `server\target\release\wbifms-desktop.exe`
+- **Linux**: `server/target/release/wbifms-desktop`
 
-See **`BUILD_TO_EXE_GUIDE.md`** for step-by-step Windows and Linux standalone binary build instructions.
+> Note: Every time you modify React/TypeScript files in `src/` or `templates/`, run `npm run build` in the project root **before** running `cargo build --release` in `server/`, because `dist/` and `templates/` are embedded into the Rust executable at compile time.
+
+### Development Mode (Hot Reload)
+Run the backend and Vite dev server in two terminals:
+- Terminal 1: `cd server; cargo run`
+- Terminal 2: `npm run dev` (opens `http://localhost:1420` and proxies `/api` requests to `127.0.0.1:18475`)
+
+---
+
+## Step-by-Step Guide for New Users (From Start)
+
+### 1. Configure Your Office Profile First (`F7` → Settings & Backup)
+When you open the app on a fresh installation, the database is completely blank so every office starts clean:
+1. Press **`F7`** (or click **Settings & Backup** in the sidebar).
+2. Fill in your **Office Details**:
+   - **Office Name**, **Office Address**, **Official Email**
+   - **DDO Designation**, **Signature Block Office Name**, **DDO Code**
+   - **Treasury Name** & **Treasury Address**
+   - **Bill Output Base Directory** (defaults to `Documents\WBIFMS_Bills`)
+   - **Auto-Backup Folder** *(recommended)*: choose a separate drive or synced folder (e.g. `D:\WBIFMS_Backups`) for automatic daily `.db` backups.
+3. *(Optional)* Upload a custom **National Emblem** (`.png` / `.svg` / `.jpg`), or keep the built-in Govt. of India emblem.
+4. Check the green/amber **Typst detection badge** below *Typst Executable Path*.
+5. Click **Save Settings**.
+
+### 2. Verify or Manage Financial Years (Left Sidebar)
+- The sidebar opens on the **current Indian Financial Year** automatically.
+- Use **`+ New FY`** to add a future/past year (`YYYY-YYYY`).
+- When a specific FY is selected (not `All Financial Years`), use the **Pencil icon** to rename/edit the FY across all records, or the **Trash icon** to delete an unused FY *(blocked automatically if any bills exist in that FY)*.
+
+### 3. Import Your Allotments (`F2` → Allotment Importer)
+1. Download `ddoWiseAllotment.pdf` from the WBIFMS portal (or export WBJIT `AllotmentList.xlsx`).
+2. Open **Allotment Importer (`F2`)**, drop or choose the file, and review the parsed rows.
+3. Choose **Insert New Only** (safe for daily re-uploads) or **Upsert** and click **Commit Allotments**.
+   - HOA entries missing from `HOA Master` are registered automatically.
+   - To enter a manual allotment, use **Add Manual Allotment**.
+   - To adjust allotment/withdrawal amounts or add **Remarks**, click **Edit** on any row in the Allotment Register.
+
+### 4. Enter Bills Single or in Bulk (`F3` → New Bill Entry)
+1. Select the **Bill Type** (`Standard`, `Beneficiary (PBA)`, `EMD Refund`, `WBJIT`, `VB-G RAM-G`, or any custom type you created).
+2. **Option A — Single Bill Form**:
+   - Enter Bill No, Bill Date (`DD/MM/YYYY`), Sanction Order No & Date, Head of Account (HOA), optional Purpose, and optional Deductions (`IT`, `CESS`, `CGST`, `SGST`, `SD`).
+   - Add beneficiary/payee rows (or upload EMD/PBA row spreadsheets for that bill).
+   - Charge against one or more WBIFMS Allotments in the **Charge Against Allotment** section.
+   - Click **Save & Generate Sanction Order PDF**.
+3. **Option B — Bulk Excel Upload**:
+   - Click **Download Sample Excel** under the Bulk Upload panel to get the exact `.xlsx` template for the selected bill type.
+   - Fill your rows in Excel (multiple rows sharing the same `BILL NO` automatically group under one bill; `PURPOSE`, `ALLOTMENT ID`, and `IT`/`CESS`/`CGST`/`SGST`/`SD` are optional; `NET AMOUNT` updates automatically).
+   - Upload the `.xlsx` / `.csv` file to create all bills in one batch.
+
+### 5. Search, Print, Edit & Link Bills (`F4` → Bills Register)
+- Filter any column cleanly (type text, or numeric filters such as `>10000`, `<=5000`, `<0`).
+- Use checkboxes to select one or multiple bills to:
+  - **Print Selected** or **Download Combined PDF**,
+  - **Change Type** (move selected bills to another active bill type),
+  - **Link Allotment** (charge selected bills' gross amounts against an allotment).
+- Use **Edit**, **History** (inspect/undo edits), or **Delete** (records a permanent audit snapshot before deleting and frees the linked allotment balance).
+
+### 6. Review Closing Balances & Reports (`F1` & `F5`)
+- **`F1` Closing Balance**: Inspect net allotted, total expenditure, and closing balance per HOA; click any HOA row to inspect its sanction-level balances.
+- **`F5` Reports Center**: Switch across **EMD Beneficiaries**, **PBA Beneficiaries**, **Bill Deductions**, and **WBJIT MGNREGA**.
+- Click **Export Full Report (.xlsx)** for the complete register, or **Export Filtered** when search/column filters are active.
+
+### 7. Create Custom Bill Types or Restore Backups (`F7` → Settings & Backup)
+- **Bill Types & Sanction Templates**: Add custom bill types, edit or copy existing `.typ` templates, click **Preview PDF**, **Deactivate & Reassign**, or delete inactive unused types.
+- **MS Access Migration**: Import legacy `.accdb` / `.mdb` files (via Windows Access ODBC driver) or exported CSVs (`tblBills.csv`, `tblBeneficiaries.csv`, `tblHOA.csv`).
+- **Backup & Safe Reset**: Click **Download Daily Backup** in the sidebar at close of work. Before wiping records with **Delete All Data**, the app saves a validated backup `.db` copy automatically.
+
+---
+
+## Data Storage, Security & Backups
+
+- **SQLite Database Path**:
+  - **Windows**: `%LOCALAPPDATA%\gov.wb\wbifms-desktop\data\wbifms.db`
+  - **Linux**: `~/.local/share/wbifms-desktop/wbifms.db`
+- **Bill Output Folders** *(default)*: `Documents\WBIFMS_Bills\<FY>\<SafeBillNo>\` (`sanction_data.json` + compiled `.pdf`).
+- **Localhost Protection**: The Axum server binds strictly to `127.0.0.1` and enforces `local_origin_guard` middleware rejecting non-local `Host` headers (DNS rebinding protection) and cross-site mutations (`Origin` / `Sec-Fetch-Site: cross-site`).
+- **Non-Blocking Async Worker Pool**: Synchronous SQLite, PDF parsing, Excel read/write, ODBC import, and Typst calls execute inside `tokio::task::spawn_blocking`.
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Screen |
+| --- | --- |
+| `F1` | Closing Balance Dashboard |
+| `F2` | Allotment Importer & Register |
+| `F3` | New Bill Entry |
+| `F4` | Bills Register |
+| `F5` | Reports Center |
+| `F6` | HOA Master |
+| `F7` | Settings & Backup |
+
+---
+
+## Architecture & Tech Stack
+
+- **Backend**: Rust 2021, `axum` 0.8 (`multipart`), `tokio`, `rust-embed` 8.5, `rusqlite` 0.32 (`bundled` SQLite in WAL mode with foreign keys enforced).
+- **Document & Spreadsheet Engines**: `pdf-extract`, `calamine` 0.40 (`dates`), `rust_xlsxwriter` 0.89, `typst` CLI.
+- **Desktop Integration**: `windows-sys` native Win32 system tray (Windows) / `ksni` StatusNotifierItem (Linux), `open`, `arboard`.
+- **Frontend**: React 18, TypeScript 5.7, Vite 6, Tailwind CSS 3.4, `lucide-react`.
+
+---
+
+## Testing & Verification
+
+Shared Rust/TypeScript parity test cases for HOA canonicalization (`sanitize_hoa`) and `rupees_to_words` live in [`scripts/parity_fixtures.json`](scripts/parity_fixtures.json).
+
+```powershell
+# Frontend unit tests (Vitest) + TypeScript & Vite production build
+npm test
+npm run build
+
+# Backend Rust unit tests & Axum HTTP integration tests
+cd server
+cargo test
+
+# Optional CLI check on a real WBIFMS PDF
+cargo run --bin test_pdf_parser -- "C:\path\to\ddoWiseAllotment.pdf"
+```
+
+---
+
+## Author & Support
+
+- **Created by**: `madgod87`
+- **GitHub Profile**: https://github.com/madgod87
+- **Repository**: https://github.com/madgod87/WBIFMS_DESKTOP_APP
+- **WhatsApp**: `+91 7908181474`
+- **Facebook**: https://www.facebook.com/
