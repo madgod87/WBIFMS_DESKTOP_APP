@@ -3,8 +3,21 @@ use crate::rupees_to_words::{format_inr_compact, rupees_to_words};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Creates a subprocess command that hides console windows on Windows (`CREATE_NO_WINDOW`).
+fn silent_command<S: AsRef<OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 const STANDARD_TEMPLATE: &str = include_str!("../../templates/sanction_standard.typ");
 const BENEFICIARY_TEMPLATE: &str = include_str!("../../templates/sanction_beneficiary.typ");
@@ -189,7 +202,7 @@ fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
     } else {
         "typst"
     };
-    let status = Command::new(bin_name).arg("--version").output();
+    let status = silent_command(bin_name).arg("--version").output();
     if status.map(|o| o.status.success()).unwrap_or(false) {
         return Some(PathBuf::from(bin_name));
     }
@@ -223,7 +236,7 @@ fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
 pub fn detect_typst_status(configured_path: &str) -> crate::models::TypstStatus {
     match resolve_typst_binary(configured_path) {
         Some(bin) => {
-            let version = Command::new(&bin)
+            let version = silent_command(&bin)
                 .arg("--version")
                 .output()
                 .ok()
@@ -567,18 +580,11 @@ fn run_typst_compile(
     pdf_path: &Path,
     typst_bin: &Path,
 ) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new(typst_bin);
+    let mut cmd = silent_command(typst_bin);
     cmd.arg("compile")
         .arg(typ_path)
         .arg(pdf_path)
         .current_dir(folder);
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let output = cmd
         .output()
