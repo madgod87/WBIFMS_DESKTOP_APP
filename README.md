@@ -77,34 +77,36 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
 
 ---
 
-## How to Install or Run the `.exe` (End Users)
+## How to Install or Run the `.exe` (End Users — No Coding Required)
 
-No runtime installers, Python, Node.js, or database servers are needed to run the compiled application.
+Pre-compiled Windows executables — **both [`wbifms-desktop.exe`](portable/windows/wbifms-desktop.exe) and [`typst.exe`](portable/windows/typst.exe)** — are included directly in this repository inside [`portable/windows/`](portable/windows/). No Rust, Node.js, Python, or database installers are required.
 
-### Step 1: Place the Executable in a Permanent Folder
-1. Create a folder on your Windows PC, for example:
+### Option 1: Ready-to-Run Portable Package (Recommended)
+1. **Download from GitHub**:
+   - Click the green **`<> Code` button → `Download ZIP`** on GitHub (or run `git clone https://github.com/madgod87/WBIFMS_DESKTOP_APP.git`), and extract the ZIP file.
+   - *(Or download [`wbifms-desktop.exe`](portable/windows/wbifms-desktop.exe) and [`typst.exe`](portable/windows/typst.exe) directly from [`portable/windows/`](portable/windows/) into the same folder.)*
+2. **Keep Both `.exe` Files Together**:
+   Copy the **`portable\windows\`** folder to a permanent location such as:
    ```text
    C:\WBIFMS_Desktop\
+     ├── wbifms-desktop.exe
+     ├── typst.exe
+     ├── TYPST_LICENSE.txt
+     └── TYPST_NOTICE.txt
    ```
-2. Copy **`wbifms-desktop.exe`** into `C:\WBIFMS_Desktop\` (built from source at `server\target\release\wbifms-desktop.exe`, or obtained from your build/release package).
+   > Keeping `typst.exe` right beside `wbifms-desktop.exe` allows the app to auto-detect Typst automatically for one-click single and batch Sanction Order PDF generation—even on PCs where Typst is not installed system-wide.
 3. *(Optional Desktop Shortcut)*: Right-click `wbifms-desktop.exe` → **Send to → Desktop (create shortcut)**.
 
-### Step 2: *(Optional)* Install Typst for One-Click PDF Generation
-The app works without Typst (using browser Print / Save PDF), but installing Typst enables instant multi-bill combined PDFs and custom `.typ` template validation.
-- **Quick install on Windows** (PowerShell or Command Prompt):
-  ```powershell
-  winget install --id Typst.Typst
-  ```
-- **Or portable setup**: Download `typst.exe` from [Typst Releases](https://github.com/typst/typst/releases) and place `typst.exe` in the same folder as `wbifms-desktop.exe` (`C:\WBIFMS_Desktop\typst.exe`).
-
-### Step 3: Launch the App
+### Option 2: Launch & First-Run Setup
 1. Double-click **`wbifms-desktop.exe`**.
    - On Windows Defender SmartScreen (first run of a local unsigned binary), click **More info → Run anyway**.
 2. The app automatically:
-   - Initializes your personal SQLite database (`wbifms.db`),
+   - Initializes a blank personal SQLite database (`%LOCALAPPDATA%\gov.wb\wbifms-desktop\data\wbifms.db`),
    - Starts the local offline server on `http://127.0.0.1:18475` (automatically selecting `18476..18495` if busy),
    - Opens the interface in your default web browser,
    - Adds a **System Tray** icon near the Windows clock with **Status**, **Open in Browser**, **Copy Local IP**, **Stop/Start/Restart Server**, and **Quit**.
+
+*(Even if `typst.exe` is removed, the built-in browser **Print / Save PDF** preview works out of the box. Alternatively, Windows users can install Typst system-wide via `winget install --id Typst.Typst`.)*
 
 ---
 
