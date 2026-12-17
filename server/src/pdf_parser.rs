@@ -619,6 +619,7 @@ pub fn parse_wbifms_extracted_text(
             allotment_date,
             memo_no,
             agency_name: String::new(),
+            remarks: String::new(),
             allotted_amount,
             withdrawal,
         });
@@ -702,6 +703,7 @@ pub fn parse_allotment_csv(
             allotment_date: date,
             memo_no: memo,
             agency_name: String::new(),
+            remarks: String::new(),
             allotted_amount: allotted,
             withdrawal,
         });

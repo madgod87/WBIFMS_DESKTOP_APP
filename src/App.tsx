@@ -48,13 +48,13 @@ export default function App() {
         api.getSettings(),
         api.getDatabaseStatus().catch(() => null),
       ]);
+      const sysFy = currentIndianFY();
       setServerOnline(true);
-      if (fys.length > 0) setAvailableFYs(fys);
+      const mergedFys = fys.includes(sysFy) ? fys : [sysFy, ...fys];
+      if (mergedFys.length > 0) setAvailableFYs(mergedFys);
       setSettings(cfg);
       if (dbStatus) setBackedUpToday(dbStatus.is_backed_up_today);
-      if (cfg.default_fy && fys.includes(cfg.default_fy)) {
-        setFinancialYear(cfg.default_fy);
-      }
+      setFinancialYear((prev) => (prev === "ALL" || mergedFys.includes(prev) ? prev : sysFy));
     } catch (err) {
       setServerOnline(false);
       notify(`Server connection error: ${String(err)}`, "error");
@@ -118,8 +118,20 @@ export default function App() {
     }
   };
 
+  const handleCreateFinancialYear = async (newFy: string) => {
+    try {
+      const created = await api.createFinancialYear(newFy);
+      const fys = await api.listFinancialYears();
+      if (fys.length > 0) setAvailableFYs(fys);
+      setFinancialYear(created);
+      notify(`Financial Year ${created} added and selected.`, "success");
+    } catch (err) {
+      notify(String(err), "error");
+    }
+  };
+
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-slate-50 print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
+    <div className="h-screen w-screen flex overflow-hidden bg-gradient-to-br from-slate-100 via-indigo-50/35 to-emerald-50/30 print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden">
         <Sidebar
         activeTab={activeTab}
@@ -130,6 +142,7 @@ export default function App() {
         financialYear={financialYear}
         availableFYs={availableFYs}
         onChangeFY={setFinancialYear}
+        onCreateFY={handleCreateFinancialYear}
         backedUpToday={backedUpToday}
         onQuickBackup={handleQuickBackup}
       />

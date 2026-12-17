@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   LayoutDashboard,
   FileUp,
@@ -10,6 +10,11 @@ import {
   Landmark,
   DatabaseBackup,
   CheckCircle2,
+  Plus,
+  Github,
+  GitBranch,
+  MessageCircle,
+  Globe,
 } from "lucide-react";
 import type { NavTab } from "../types/wbifms";
 
@@ -19,6 +24,7 @@ interface SidebarProps {
   financialYear: string;
   availableFYs: string[];
   onChangeFY: (fy: string) => void;
+  onCreateFY: (fy: string) => Promise<void>;
   backedUpToday?: boolean;
   onQuickBackup?: () => void;
 }
@@ -39,31 +45,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
   financialYear,
   availableFYs,
   onChangeFY,
+  onCreateFY,
   backedUpToday,
   onQuickBackup,
 }) => {
+  const [addingFy, setAddingFy] = useState(false);
+  const [newFyInput, setNewFyInput] = useState("");
+  const [creatingFy, setCreatingFy] = useState(false);
+
+  const submitNewFy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFyInput.trim()) return;
+    setCreatingFy(true);
+    try {
+      await onCreateFY(newFyInput.trim());
+      setNewFyInput("");
+      setAddingFy(false);
+    } finally {
+      setCreatingFy(false);
+    }
+  };
+
   return (
-    <aside className="w-64 bg-navy-900 text-slate-100 flex flex-col shrink-0 select-none border-r border-navy-950">
+    <aside className="w-64 bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 text-slate-100 flex flex-col shrink-0 select-none border-r border-indigo-900/60 shadow-xl">
       <div className="px-5 py-4 border-b border-white/10 flex items-center gap-3">
-        <div className="w-9 h-9 rounded-lg bg-teal-600/20 border border-teal-400/40 flex items-center justify-center text-teal-300">
+        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500/30 to-indigo-500/30 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shadow-inner">
           <Landmark className="w-5 h-5" />
         </div>
         <div>
           <h1 className="font-bold text-sm tracking-wide text-white leading-tight">
             WBIFMS Desktop
           </h1>
-          <p className="text-[11px] text-teal-300/80">Offline Browser + Tray</p>
+          <p className="text-[11px] text-emerald-300/85">Offline Browser + Tray</p>
         </div>
       </div>
 
-      <div className="px-4 py-3 border-b border-white/10">
-        <label className="block text-[11px] uppercase tracking-wider text-slate-400 mb-1">
-          Financial Year
-        </label>
+      <div className="px-4 py-3 border-b border-white/10 space-y-2">
+        <div className="flex items-center justify-between">
+          <label className="block text-[11px] uppercase tracking-wider text-indigo-200/75">
+            Financial Year
+          </label>
+          <button
+            type="button"
+            onClick={() => setAddingFy((v) => !v)}
+            className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/30 hover:bg-indigo-500/40"
+            title="Create a new Financial Year"
+          >
+            <Plus className="w-3 h-3" />
+            New FY
+          </button>
+        </div>
         <select
           value={financialYear}
           onChange={(e) => onChangeFY(e.target.value)}
-          className="w-full bg-navy-950 border border-white/15 rounded-md px-2.5 py-1.5 text-sm text-white"
+          className="w-full bg-slate-950/80 border border-indigo-400/25 rounded-lg px-2.5 py-1.5 text-sm text-white"
         >
           <option value="ALL">All Financial Years</option>
           {availableFYs.map((fy) => (
@@ -72,19 +107,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </option>
           ))}
         </select>
+        {addingFy && (
+          <form onSubmit={submitNewFy} className="flex items-center gap-1.5 pt-1">
+            <input
+              value={newFyInput}
+              onChange={(e) => setNewFyInput(e.target.value)}
+              placeholder="e.g. 2027-2028"
+              className="flex-1 min-w-0 bg-slate-950 border border-indigo-400/40 rounded-md px-2 py-1 text-xs font-mono text-white placeholder:text-slate-500"
+            />
+            <button
+              type="submit"
+              disabled={creatingFy}
+              className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-50"
+            >
+              Add
+            </button>
+          </form>
+        )}
       </div>
 
-      <nav className="flex-1 px-3 py-3 space-y-1">
+      <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               onClick={() => onSelect(item.id)}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm transition-colors ${
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-all ${
                 active
-                  ? "bg-teal-600 text-white font-medium shadow-sm"
-                  : "text-slate-300 hover:bg-white/5 hover:text-white"
+                  ? "bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-semibold shadow-md shadow-emerald-950/40"
+                  : "text-slate-300 hover:bg-white/10 hover:text-white"
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -93,7 +145,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
               <span
                 className={`text-[10px] px-1.5 py-0.5 rounded ${
-                  active ? "bg-teal-700/80 text-teal-100" : "bg-white/5 text-slate-400"
+                  active ? "bg-black/20 text-emerald-50" : "bg-white/5 text-slate-400"
                 }`}
               >
                 {item.shortcut}
@@ -103,15 +155,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      <div className="px-4 py-3 border-t border-white/10 space-y-2 text-[11px] text-slate-400">
+      <div className="px-4 py-3 border-t border-white/10 space-y-2.5 text-[11px] text-slate-400">
         {onQuickBackup && (
           <button
             type="button"
             onClick={onQuickBackup}
-            className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+            className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
               backedUpToday
-                ? "bg-emerald-900/50 text-emerald-300 border border-emerald-700/50 hover:bg-emerald-900"
-                : "bg-amber-600/20 text-amber-200 border border-amber-500/40 hover:bg-amber-600/30"
+                ? "bg-emerald-900/50 text-emerald-300 border border-emerald-600/40 hover:bg-emerald-900/80"
+                : "bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30"
             }`}
           >
             {backedUpToday ? (
@@ -122,9 +174,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {backedUpToday ? "Backed up today (.db)" : "Download Daily Backup"}
           </button>
         )}
-        <div className="flex items-center justify-between">
-          <span>Engine</span>
-          <span className="text-teal-300 font-mono">Axum · SQLite WAL</span>
+
+        <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-400">Crafted by</span>
+            <span className="font-mono font-semibold text-emerald-300">madgod87</span>
+          </div>
+          <div className="flex items-center justify-between gap-1 text-[10px]">
+            <a
+              href="https://github.com/madgod87"
+              target="_blank"
+              rel="noreferrer"
+              title="GitHub Profile (madgod87)"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-white/5 hover:bg-white/15 text-slate-200 transition-colors"
+            >
+              <Github className="w-3 h-3" />
+              GitHub
+            </a>
+            <a
+              href="https://github.com/madgod87/WBIFMS_DESKTOP_APP"
+              target="_blank"
+              rel="noreferrer"
+              title="Git Repository"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-white/5 hover:bg-white/15 text-slate-200 transition-colors"
+            >
+              <GitBranch className="w-3 h-3" />
+              Repo
+            </a>
+            <a
+              href="https://www.facebook.com/"
+              target="_blank"
+              rel="noreferrer"
+              title="Facebook Profile"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-white/5 hover:bg-white/15 text-slate-200 transition-colors"
+            >
+              <Globe className="w-3 h-3" />
+              FB
+            </a>
+            <a
+              href="https://wa.me/917908181474"
+              target="_blank"
+              rel="noreferrer"
+              title="WhatsApp: 7908181474"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 transition-colors"
+            >
+              <MessageCircle className="w-3 h-3" />
+              WA
+            </a>
+          </div>
         </div>
       </div>
     </aside>

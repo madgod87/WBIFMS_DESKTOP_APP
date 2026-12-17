@@ -13,6 +13,7 @@ import {
 import { api } from "../api/client";
 import type { AllotmentRecord, DashboardStats } from "../types/wbifms";
 import { formatINR } from "../utils/format";
+import { ColumnFilterInput, matchesColumnFilter } from "./TableControls";
 
 interface DashboardViewProps {
   financialYear: string;
@@ -27,6 +28,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [search, setSearch] = useState("");
+  const [colFilters, setColFilters] = useState({
+    hoa: "",
+    desc: "",
+    net: "",
+    exp: "",
+    closing: "",
+  });
   const [loading, setLoading] = useState(false);
   const [expandedHoa, setExpandedHoa] = useState<string | null>(null);
   const [hoaAllotments, setHoaAllotments] = useState<AllotmentRecord[]>([]);
@@ -71,11 +79,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  const filtered = (stats?.hoa_balances ?? []).filter(
-    (h) =>
-      h.hoa_accounting.toLowerCase().includes(search.toLowerCase()) ||
-      h.hoa_description.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = (stats?.hoa_balances ?? []).filter((h) => {
+    const q = search.trim().toLowerCase();
+    const globalMatch =
+      !q ||
+      h.hoa_accounting.toLowerCase().includes(q) ||
+      h.hoa_description.toLowerCase().includes(q);
+    return (
+      globalMatch &&
+      matchesColumnFilter(h.hoa_accounting, colFilters.hoa) &&
+      matchesColumnFilter(h.hoa_description, colFilters.desc) &&
+      matchesColumnFilter(h.total_net_allotted, colFilters.net) &&
+      matchesColumnFilter(h.total_expenditure, colFilters.exp) &&
+      matchesColumnFilter(h.closing_balance, colFilters.closing)
+    );
+  });
+
+  const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
 
   return (
     <div className="space-y-6">
@@ -175,9 +195,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* HOA Closing Balance Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-semibold text-slate-800">
-            Head of Account Wise Closing Balance
-          </h3>
+          <div className="flex items-center gap-3">
+            <h3 className="font-semibold text-slate-800">
+              Head of Account Wise Closing Balance ({filtered.length})
+            </h3>
+            {activeColFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setColFilters({ hoa: "", desc: "", net: "", exp: "", closing: "" })}
+                className="text-xs px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100"
+              >
+                Clear {activeColFilterCount} filter(s)
+              </button>
+            )}
+          </div>
           <div className="relative w-72">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
@@ -201,6 +232,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <th className="py-2.5 px-3 text-right">Expenditure</th>
                 <th className="py-2.5 px-3 text-right">Closing Balance</th>
                 <th className="py-2.5 px-3 text-right">Action</th>
+              </tr>
+              <tr className="bg-slate-100/80 border-t border-slate-200">
+                <th className="py-1.5 px-3"></th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.hoa}
+                    onChange={(v) => setColFilters((c) => ({ ...c, hoa: v }))}
+                    placeholder="Filter HOA..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.desc}
+                    onChange={(v) => setColFilters((c) => ({ ...c, desc: v }))}
+                    placeholder="Filter description..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.net}
+                    onChange={(v) => setColFilters((c) => ({ ...c, net: v }))}
+                    placeholder="e.g. >0"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.exp}
+                    onChange={(v) => setColFilters((c) => ({ ...c, exp: v }))}
+                    placeholder="e.g. >0"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.closing}
+                    onChange={(v) => setColFilters((c) => ({ ...c, closing: v }))}
+                    placeholder="e.g. <0 or >0"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

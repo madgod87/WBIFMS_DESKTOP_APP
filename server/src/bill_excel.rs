@@ -744,6 +744,7 @@ pub fn parse_wbjit_allotment_excel(
             allotment_date: sanc_date_str,
             memo_no: String::new(),
             agency_name,
+            remarks: String::new(),
             allotted_amount,
             withdrawal,
         });
@@ -803,6 +804,7 @@ mod tests {
                 allotment_date: "01/04/2026".into(),
                 memo_no: "M-1".into(),
                 agency_name: String::new(),
+                remarks: String::new(),
                 allotted_amount: 50000.0,
                 withdrawal: 0.0,
             },

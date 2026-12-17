@@ -14,6 +14,13 @@ import type { BillDetail, BillSummary, BillType, BillTypeConfig } from "../types
 import { formatINR } from "../utils/format";
 import { BillEditModal } from "./BillEditModal";
 import { BillAuditHistoryModal } from "./BillAuditHistoryModal";
+import {
+  ColumnFilterInput,
+  matchesColumnFilter,
+  PageSizeOption,
+  paginateRows,
+  TablePagination,
+} from "./TableControls";
 
 interface BillsRegisterViewProps {
   financialYear: string;
@@ -41,6 +48,15 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [batchBusy, setBatchBusy] = useState(false);
   const [billNumbersToSelect, setBillNumbersToSelect] = useState("");
   const [bulkTargetType, setBulkTargetType] = useState("");
+  const [colFilters, setColFilters] = useState({
+    bill: "",
+    type: "",
+    sanction: "",
+    hoa: "",
+    amount: "",
+  });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(50);
 
   const loadBills = async () => {
     try {
@@ -53,6 +69,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 
   useEffect(() => {
     setSelectedBillIds(new Set());
+    setPage(1);
     loadBills();
     api.listBillTypes().then(setBillTypes).catch((err) => onNotify(`Failed loading bill types: ${String(err)}`, "error"));
   }, [financialYear]);
@@ -118,16 +135,27 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
       return false;
     }
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
+    const globalMatch =
+      !q ||
       b.bill_no.toLowerCase().includes(q) ||
       b.bill_type.toLowerCase().includes(q) ||
       b.sanction_order_no.toLowerCase().includes(q) ||
       b.hoa_accounting.toLowerCase().includes(q) ||
       b.purpose_text.toLowerCase().includes(q) ||
-      b.allotment_keys_csv.toLowerCase().includes(q)
+      b.allotment_keys_csv.toLowerCase().includes(q);
+    const typeDisplay = billTypes.find((t) => t.code === b.bill_type)?.display_name ?? b.bill_type;
+    return (
+      globalMatch &&
+      matchesColumnFilter(`${b.bill_no} ${b.bill_date} ${b.financial_year}`, colFilters.bill) &&
+      matchesColumnFilter(`${b.bill_type} ${typeDisplay}`, colFilters.type) &&
+      matchesColumnFilter(`${b.sanction_order_no} ${b.sanction_date}`, colFilters.sanction) &&
+      matchesColumnFilter(`${b.hoa_accounting} ${b.allotment_keys_csv}`, colFilters.hoa) &&
+      matchesColumnFilter(b.total_amount, colFilters.amount)
     );
   });
+
+  const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
+  const { visibleRows: visibleBills } = paginateRows(filtered, page, pageSize);
 
   const selectedOrdered = bills
     .filter((b) => selectedBillIds.has(b.bill_id))
@@ -166,20 +194,11 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
       return;
     }
 
-    const nonWbjit = bills.filter(
-      (bill) => matchedIds.includes(bill.bill_id) && bill.bill_type !== "WBJIT"
-    );
-    if (nonWbjit.length > 0) {
-      onNotify(
-        `No bills selected. These numbers are not currently WBJIT: ${nonWbjit.map((bill) => bill.bill_no).join(", ")}`,
-        "error"
-      );
-      return;
-    }
     setSelectedBillIds(new Set(matchedIds));
     setBillTypeFilter("ALL");
     setSearch("");
-    onNotify(`Matched all ${matchedIds.length} WBJIT bill(s) in FY ${financialYear}.`, "success");
+    setPage(1);
+    onNotify(`Matched all ${matchedIds.length} bill(s) in FY ${financialYear}.`, "success");
   };
 
   const handleBulkBillTypeChange = async () => {
@@ -366,7 +385,10 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={billTypeFilter}
-              onChange={(e) => setBillTypeFilter(e.target.value as "ALL" | BillType)}
+              onChange={(e) => {
+                setBillTypeFilter(e.target.value as "ALL" | BillType);
+                setPage(1);
+              }}
               aria-label="Filter by Bill Type"
               className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
             >
@@ -380,7 +402,10 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               <input
                 placeholder="Search Bill No, Type, Sanction No, HOA..."
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -461,16 +486,56 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 <th className="py-2.5 px-3 text-right">Amount</th>
                 <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
+              <tr className="bg-slate-100/80 border-t border-slate-200">
+                <th className="py-1.5 pl-3 pr-2"></th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.bill}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, bill: v })); setPage(1); }}
+                    placeholder="Bill / Date..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.type}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, type: v })); setPage(1); }}
+                    placeholder="Type..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.sanction}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, sanction: v })); setPage(1); }}
+                    placeholder="Sanction..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.hoa}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, hoa: v })); setPage(1); }}
+                    placeholder="HOA / ID..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.amount}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, amount: v })); setPage(1); }}
+                    placeholder="e.g. >1000"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-3"></th>
+              </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.length === 0 ? (
+              {visibleBills.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-400">
-                    No bills recorded for this Financial Year.
+                    {bills.length === 0 ? "No bills recorded for this Financial Year." : "No bills match your search/column filters."}
                   </td>
                 </tr>
               ) : (
-                filtered.map((b) => (
+                visibleBills.map((b) => (
                   <tr
                     key={b.bill_id}
                     className={`hover:bg-slate-50 ${
@@ -501,8 +566,10 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                             ? "bg-teal-100 text-teal-800"
                             : b.bill_type === "BENEFICIARY"
                             ? "bg-indigo-100 text-indigo-800"
-                            : b.bill_type === "WBJIT"
+                            : b.bill_type === "WBJIT" || b.bill_type === "WBJIT_BILLS"
                             ? "bg-amber-100 text-amber-800"
+                            : b.bill_type === "MGNREGA"
+                            ? "bg-emerald-100 text-emerald-800"
                             : "bg-slate-100 text-slate-700"
                         }`}
                       >
@@ -590,6 +657,18 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             </tbody>
           </table>
         </div>
+        <TablePagination
+          totalRows={filtered.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          activeFilterCount={activeColFilterCount}
+          onClearFilters={() => {
+            setColFilters({ bill: "", type: "", sanction: "", hoa: "", amount: "" });
+            setPage(1);
+          }}
+        />
       </div>
     </div>
   );

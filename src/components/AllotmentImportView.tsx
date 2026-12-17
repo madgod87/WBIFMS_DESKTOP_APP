@@ -6,12 +6,16 @@ import {
   Plus,
   Terminal,
   UploadCloud,
+  Pencil,
+  Search,
+  X,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
   AllotmentImportSummary,
   AllotmentRecord,
   PdfParsePreview,
+  UpdateAllotmentRequest,
 } from "../types/wbifms";
 import {
   currentIndianFY,
@@ -19,6 +23,13 @@ import {
   sanitizeHoaClient,
   todayDDMMYYYY,
 } from "../utils/format";
+import {
+  ColumnFilterInput,
+  matchesColumnFilter,
+  PageSizeOption,
+  paginateRows,
+  TablePagination,
+} from "./TableControls";
 
 interface AllotmentImportViewProps {
   financialYear: string;
@@ -48,8 +59,28 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const [mDesc, setMDesc] = useState("");
   const [mDate, setMDate] = useState(todayDDMMYYYY());
   const [mMemo, setMMemo] = useState("");
+  const [mAgency, setMAgency] = useState("");
+  const [mRemarks, setMRemarks] = useState("");
   const [mAmt, setMAmt] = useState("");
   const [mWd, setMWd] = useState("0");
+
+  // Allotment Register search, column filters, pagination & editing
+  const [search, setSearch] = useState("");
+  const [colFilters, setColFilters] = useState({
+    id: "",
+    agency: "",
+    hoa: "",
+    date: "",
+    memo: "",
+    net: "",
+    billed: "",
+    remaining: "",
+    remarks: "",
+  });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<PageSizeOption>(50);
+  const [editingAllot, setEditingAllot] = useState<UpdateAllotmentRequest | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadAllotments = async () => {
     try {
@@ -62,7 +93,67 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
   useEffect(() => {
     loadAllotments();
+    setPage(1);
   }, [financialYear]);
+
+  const filteredAllotments = allotments.filter((a) => {
+    const q = search.trim().toLowerCase();
+    const globalMatch =
+      !q ||
+      a.wbifms_allotment_id.toLowerCase().includes(q) ||
+      a.agency_name.toLowerCase().includes(q) ||
+      a.hoa_accounting.toLowerCase().includes(q) ||
+      a.memo_no.toLowerCase().includes(q) ||
+      (a.remarks || "").toLowerCase().includes(q);
+    return (
+      globalMatch &&
+      matchesColumnFilter(a.wbifms_allotment_id, colFilters.id) &&
+      matchesColumnFilter(a.agency_name, colFilters.agency) &&
+      matchesColumnFilter(a.hoa_accounting, colFilters.hoa) &&
+      matchesColumnFilter(a.allotment_date, colFilters.date) &&
+      matchesColumnFilter(a.memo_no, colFilters.memo) &&
+      matchesColumnFilter(a.net_allotted, colFilters.net) &&
+      matchesColumnFilter(a.total_billed, colFilters.billed) &&
+      matchesColumnFilter(a.remaining_balance, colFilters.remaining) &&
+      matchesColumnFilter(a.remarks, colFilters.remarks)
+    );
+  });
+
+  const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
+  const { visibleRows: visibleAllotments } = paginateRows(filteredAllotments, page, pageSize);
+
+  const openEditAllotment = (a: AllotmentRecord) => {
+    setEditingAllot({
+      original_allotment_key: a.allotment_key,
+      wbifms_allotment_id: a.wbifms_allotment_id,
+      hoa_accounting: a.hoa_accounting,
+      hoa_description: a.hoa_description,
+      financial_year: a.financial_year,
+      allotment_date: a.allotment_date,
+      memo_no: a.memo_no,
+      agency_name: a.agency_name,
+      remarks: a.remarks || "",
+      allotted_amount: a.allotted_amount,
+      withdrawal: a.withdrawal,
+    });
+  };
+
+  const handleSaveAllotmentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAllot) return;
+    setSavingEdit(true);
+    try {
+      const updated = await api.updateAllotment(editingAllot);
+      setEditingAllot(null);
+      onNotify(`Updated allotment '${updated.wbifms_allotment_id}'.`, "success");
+      await loadAllotments();
+      onDataChanged();
+    } catch (err) {
+      onNotify(`Allotment update failed: ${String(err)}`, "error");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleParseFile = async (file: File) => {
     setSelectedFile(file.name);
@@ -151,12 +242,16 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
         financial_year: overrideFy.trim() || currentIndianFY(),
         allotment_date: mDate.trim(),
         memo_no: mMemo.trim(),
+        agency_name: mAgency.trim(),
+        remarks: mRemarks.trim(),
         allotted_amount: parseFloat(mAmt) || 0,
         withdrawal: parseFloat(mWd) || 0,
       });
       onNotify("Manual allotment saved.", "success");
       setMId("");
       setMMemo("");
+      setMAgency("");
+      setMRemarks("");
       setMAmt("");
       setMWd("0");
       setShowManual(false);
@@ -317,6 +412,24 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">Agency Name (Optional)</label>
+              <input
+                value={mAgency}
+                onChange={(e) => setMAgency(e.target.value)}
+                placeholder="e.g. Agency / GP Name"
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs text-slate-600 mb-1">Remarks (Optional)</label>
+              <input
+                value={mRemarks}
+                onChange={(e) => setMRemarks(e.target.value)}
+                placeholder="Notes / Reference remarks"
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs text-slate-600 mb-1">Allotted (₹) *</label>
@@ -469,10 +582,24 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
       {/* Existing Allotments Ledger */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-semibold text-slate-800">
-            Allotment Register ({allotments.length})
+            Allotment Register ({filteredAllotments.length}
+            {filteredAllotments.length !== allotments.length ? ` of ${allotments.length}` : ""})
           </h3>
+          <div className="relative w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search ID, Agency, HOA, Memo, Remarks..."
+              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -486,17 +613,88 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 <th className="py-2.5 px-3 text-right">Net Allotted</th>
                 <th className="py-2.5 px-3 text-right">Billed</th>
                 <th className="py-2.5 px-3 text-right">Remaining</th>
+                <th className="py-2.5 px-3 text-left">Remarks</th>
+                <th className="py-2.5 px-3 text-right">Edit</th>
+              </tr>
+              <tr className="bg-slate-100/80 border-t border-slate-200">
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.id}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, id: v })); setPage(1); }}
+                    placeholder="Filter ID..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.agency}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, agency: v })); setPage(1); }}
+                    placeholder="Filter agency..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.hoa}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, hoa: v })); setPage(1); }}
+                    placeholder="Filter HOA..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.date}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, date: v })); setPage(1); }}
+                    placeholder="Date..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.memo}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, memo: v })); setPage(1); }}
+                    placeholder="Memo..."
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.net}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, net: v })); setPage(1); }}
+                    placeholder="e.g. >0"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.billed}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, billed: v })); setPage(1); }}
+                    placeholder="e.g. >0"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.remaining}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, remaining: v })); setPage(1); }}
+                    placeholder="e.g. >0"
+                    alignRight
+                  />
+                </th>
+                <th className="py-1.5 px-2">
+                  <ColumnFilterInput
+                    value={colFilters.remarks}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, remarks: v })); setPage(1); }}
+                    placeholder="Remarks..."
+                  />
+                </th>
+                <th className="py-1.5 px-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {allotments.length === 0 ? (
+              {visibleAllotments.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
-                    No allotments stored yet.
+                  <td colSpan={10} className="py-8 text-center text-slate-400">
+                    {allotments.length === 0 ? "No allotments stored yet." : "No allotments match your search/column filters."}
                   </td>
                 </tr>
               ) : (
-                allotments.map((a) => (
+                visibleAllotments.map((a) => (
                   <tr key={a.allotment_key} className="hover:bg-slate-50">
                     <td className="py-2 px-3 font-mono font-semibold text-navy-900">
                       {a.wbifms_allotment_id}
@@ -520,13 +718,213 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                     >
                       {formatINR(a.remaining_balance)}
                     </td>
+                    <td className="py-2 px-3 text-xs text-slate-600 max-w-[200px]">
+                      {a.remarks || <span className="text-slate-300">—</span>}
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => openEditAllotment(a)}
+                        title="Edit allotment & remarks"
+                        className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
         </div>
+        <TablePagination
+          totalRows={filteredAllotments.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          activeFilterCount={activeColFilterCount}
+          onClearFilters={() => {
+            setColFilters({
+              id: "",
+              agency: "",
+              hoa: "",
+              date: "",
+              memo: "",
+              net: "",
+              billed: "",
+              remaining: "",
+              remarks: "",
+            });
+            setPage(1);
+          }}
+        />
       </div>
+
+      {editingAllot && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 p-4 flex items-center justify-center overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit allotment"
+        >
+          <form
+            onSubmit={handleSaveAllotmentEdit}
+            className="w-full max-w-2xl bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="font-bold text-navy-900">Edit Allotment</h3>
+                <p className="text-xs text-slate-500">
+                  Updates allotment details, amounts, and remarks transactionally.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAllot(null)}
+                className="p-1 rounded hover:bg-slate-200 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <label className="font-medium text-slate-700">
+                Allotment / Sanction ID *
+                <input
+                  required
+                  value={editingAllot.wbifms_allotment_id}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, wbifms_allotment_id: e.target.value })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="font-medium text-slate-700">
+                Financial Year *
+                <input
+                  required
+                  value={editingAllot.financial_year}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, financial_year: e.target.value })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="font-medium text-slate-700 md:col-span-2">
+                Head of Account *
+                <input
+                  required
+                  value={editingAllot.hoa_accounting}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, hoa_accounting: e.target.value })
+                  }
+                  onBlur={() =>
+                    setEditingAllot({
+                      ...editingAllot,
+                      hoa_accounting: sanitizeHoaClient(editingAllot.hoa_accounting),
+                    })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="font-medium text-slate-700">
+                Agency Name
+                <input
+                  value={editingAllot.agency_name}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, agency_name: e.target.value })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="font-medium text-slate-700">
+                Allotment Date *
+                <input
+                  required
+                  value={editingAllot.allotment_date}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, allotment_date: e.target.value })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="font-medium text-slate-700">
+                Memo / G.O. No
+                <input
+                  value={editingAllot.memo_no}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, memo_no: e.target.value })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="font-medium text-slate-700">
+                  Allotted (₹) *
+                  <input
+                    required
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editingAllot.allotted_amount}
+                    onChange={(e) =>
+                      setEditingAllot({
+                        ...editingAllot,
+                        allotted_amount: parseFloat(e.target.value) || 0,
+                      })
+                    }
+                    className="mt-1 w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </label>
+                <label className="font-medium text-slate-700">
+                  Withdrawal (₹)
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editingAllot.withdrawal}
+                    onChange={(e) =>
+                      setEditingAllot({
+                        ...editingAllot,
+                        withdrawal: parseFloat(e.target.value) || 0,
+                      })
+                    }
+                    className="mt-1 w-full px-2.5 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </label>
+              </div>
+              <label className="font-medium text-slate-700 md:col-span-2">
+                Remarks
+                <textarea
+                  rows={2}
+                  value={editingAllot.remarks}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, remarks: e.target.value })
+                  }
+                  placeholder="Enter remarks for this allotment..."
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </label>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingAllot(null)}
+                className="px-3.5 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {savingEdit ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -334,14 +334,14 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       {pages.length}
                     </div>
                     <div
-                      className={`a4-sheet mx-auto bg-white text-black w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13px] leading-[1.45] ${
+                      className={`a4-sheet mx-auto bg-white text-black font-medium w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13.5px] leading-[1.45] ${
                         !isAbsoluteLast ? "a4-sheet-break" : ""
                       }`}
                     >
                   {page.isFirst && (
                     <>
                       {/* Header: Top-left Bill No + Centered Emblem & Office */}
-                      <div className="relative pb-2 border-b border-slate-400">
+                      <div className="relative pb-2 border-b border-black">
                         <div className="sm:absolute sm:left-0 sm:top-0 max-w-[145pt] text-[11px] leading-snug mb-2 sm:mb-0">
                           Bill Number: {bill.bill_no}
                         </div>
@@ -382,8 +382,12 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       </div>
 
                       {/* Subject */}
-                      <h2 className="text-center font-bold underline my-3 text-[13.5px]">
-                        Subject: SANCTION ORDER.
+                      <h2 className="text-center font-bold underline my-3 text-[14px]">
+                        {bill.bill_type === "MGNREGA" || bill.bill_type === "VBGRAMG"
+                          ? "Subject: SANCTION ORDER OF VB-G RAM-G."
+                          : isBeneficiary
+                          ? "Subject: SANCTION ORDER FOR PBA BENEFICIARY PAYMENT."
+                          : "Subject: SANCTION ORDER."}
                       </h2>
 
                       {/* Opening Paragraph */}
@@ -429,7 +433,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       </colgroup>
                       {page.isFirst && (
                         <thead>
-                          <tr className="border-y border-slate-400">
+                          <tr className="border-y border-black">
                             <th className="py-1.5 px-2 text-right font-bold w-16 whitespace-nowrap">
                               SL. NO
                             </th>
@@ -516,7 +520,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                               <span>{formatINRCompact(deduction.amount)}</span>
                             </div>
                           ))}
-                          <div className="flex justify-between border-t border-slate-400 pt-1 font-bold"><span>Net Payable</span><span>{formatINRCompact(bill.net_amount)}</span></div>
+                          <div className="flex justify-between border-t border-black pt-1 font-bold"><span>Net Payable</span><span>{formatINRCompact(bill.net_amount)}</span></div>
                         </div>
                       )}
                       <div className="mb-8">

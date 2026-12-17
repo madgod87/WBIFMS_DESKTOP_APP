@@ -22,12 +22,27 @@ export interface AllotmentRecord {
   allotment_date: string;
   memo_no: string;
   agency_name: string;
+  remarks: string;
   allotted_amount: number;
   withdrawal: number;
   net_allotted: number;
   total_billed: number;
   remaining_balance: number;
   imported_at: string;
+}
+
+export interface UpdateAllotmentRequest {
+  original_allotment_key: string;
+  wbifms_allotment_id: string;
+  hoa_accounting: string;
+  hoa_description?: string;
+  financial_year: string;
+  allotment_date: string;
+  memo_no: string;
+  agency_name: string;
+  remarks: string;
+  allotted_amount: number;
+  withdrawal: number;
 }
 
 export interface ManualAllotmentInput {
@@ -38,6 +53,7 @@ export interface ManualAllotmentInput {
   allotment_date: string;
   memo_no: string;
   agency_name?: string;
+  remarks?: string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -51,6 +67,7 @@ export interface ParsedAllotmentRow {
   allotment_date: string;
   memo_no: string;
   agency_name: string;
+  remarks?: string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -265,6 +282,11 @@ export interface DatabaseRestoreSummary {
   hoas_count: number;
   allotments_count: number;
   bills_count: number;
+  message: string;
+}
+
+export interface DeleteAllDataResult {
+  backup_path: string;
   message: string;
 }
 

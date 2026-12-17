@@ -5,7 +5,7 @@
   margin: (top: 15mm, bottom: 18mm, left: 16mm, right: 16mm),
 )
 
-#set text(font: ("Georgia", "Times New Roman", "Liberation Serif"), size: 10pt)
+#set text(font: ("Georgia", "Times New Roman", "Liberation Serif", "Libertinus Serif"), size: 10.5pt, fill: black, stroke: 0.18pt + black)
 #set par(justify: true, leading: 0.55em)
 #show table: set par(justify: false)
 
@@ -32,7 +32,7 @@
 ]
 
 #v(2pt)
-#line(length: 100%, stroke: 0.6pt + luma(140))
+#line(length: 100%, stroke: 0.85pt + black)
 #v(2pt)
 
 // Memo & Date
@@ -74,11 +74,11 @@
   align: (right, left, right),
   stroke: none,
   inset: (x: 5pt, y: 4.5pt),
-  table.hline(stroke: 0.6pt + luma(140)),
+  table.hline(stroke: 0.85pt + black),
   table.header(
     repeat: false,
     [*SL. NO*], [*DESCRIPTION*], [*AMOUNT*],
-    table.hline(stroke: 0.6pt + luma(140)),
+    table.hline(stroke: 0.85pt + black),
   ),
   ..data.beneficiaries.map(b => (
     [#b.sl_no],
@@ -99,7 +99,7 @@
       [#d.label],
       [#d.amount_inr],
     )).flatten(),
-    table.hline(stroke: 0.6pt + luma(140)),
+    table.hline(stroke: 0.85pt + black),
     [*Net Payable*], [*#data.net_amount_inr*],
   )
   #v(2pt)

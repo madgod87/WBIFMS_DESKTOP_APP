@@ -12,9 +12,9 @@ use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
     BatchBillImportSummary, BeneficiaryInput, BillAuditEvent, BillDeductionsReportRow, BillDetail,
     BillSummary, BillTypeConfig, CreateBillRequest, DashboardStats, DatabaseRestoreSummary,
-    DatabaseStatus, DeactivateBillTypeRequest, EmdBeneficiaryReportRow, HoaMaster,
-    ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview,
-    SanctionPdfResult, UpdateBillRequest, WbjitMgnregaReport,
+    DatabaseStatus, DeactivateBillTypeRequest, DeleteAllDataResult, EmdBeneficiaryReportRow,
+    HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview,
+    SanctionPdfResult, UpdateAllotmentRequest, UpdateBillRequest, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
@@ -28,7 +28,7 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health_check))
         .route("/api/dashboard", get(get_dashboard_stats))
-        .route("/api/financial-years", get(list_financial_years))
+        .route(
+            "/api/financial-years",
+            get(list_financial_years).post(create_financial_year),
+        )
         .route(
             "/api/hoas",
             get(list_hoas).post(upsert_hoa).delete(delete_hoa),
@@ -64,7 +67,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/allotments/preview", post(preview_allotment_upload))
         .route("/api/allotments/commit", post(commit_parsed_allotments))
         .route("/api/allotments/manual", post(add_manual_allotment))
-        .route("/api/allotments", get(list_allotments))
+        .route("/api/allotments", get(list_allotments).put(update_allotment))
         .route(
             "/api/bills",
             get(list_bills)
@@ -140,12 +143,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/bill-types/{code}/deactivate",
             post(deactivate_bill_type),
         )
+        .route("/api/bill-types/{code}", delete(delete_bill_type))
         .route("/api/settings/emblem", get(get_emblem).post(upload_emblem))
         .route("/api/database/path", get(get_database_path))
         .route("/api/database/status", get(get_database_status))
         .route("/api/database/backup", get(backup_database))
         .route("/api/database/backup-now", post(run_backup_now))
         .route("/api/database/restore", post(restore_database))
+        .route("/api/database/delete-all", post(delete_all_data))
         .route("/api/database/import-access", post(import_access_database))
         .route(
             "/api/database/import-access-file",
@@ -188,6 +193,21 @@ async fn get_dashboard_stats(
 async fn list_financial_years(State(state): State<Arc<AppState>>) -> ApiResult<Vec<String>> {
     let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
     db::list_financial_years(&conn).map(Json).map_err(db_err)
+}
+
+#[derive(Deserialize)]
+struct CreateFinancialYearPayload {
+    financial_year: String,
+}
+
+async fn create_financial_year(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<CreateFinancialYearPayload>,
+) -> ApiResult<String> {
+    let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::create_financial_year(&conn, &payload.financial_year)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn list_hoas(State(state): State<Arc<AppState>>) -> ApiResult<Vec<HoaMaster>> {
@@ -330,6 +350,16 @@ async fn add_manual_allotment(
 ) -> ApiResult<AllotmentRecord> {
     let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
     db::add_manual_allotment(&mut conn, &input)
+        .map(Json)
+        .map_err(db_err)
+}
+
+async fn update_allotment(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpdateAllotmentRequest>,
+) -> ApiResult<AllotmentRecord> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::update_allotment(&mut conn, &req)
         .map(Json)
         .map_err(db_err)
 }
@@ -990,6 +1020,15 @@ async fn deactivate_bill_type(
         .map_err(db_err)
 }
 
+async fn delete_bill_type(
+    State(state): State<Arc<AppState>>,
+    Path(code): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::delete_inactive_bill_type(&mut conn, &code).map_err(db_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn get_emblem(State(state): State<Arc<AppState>>) -> Result<Response, (StatusCode, String)> {
     let settings = {
         let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
@@ -1209,6 +1248,13 @@ async fn restore_database(
             hoas_count, allotments_count, bills_count
         ),
     }))
+}
+
+async fn delete_all_data(State(state): State<Arc<AppState>>) -> ApiResult<DeleteAllDataResult> {
+    let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    db::delete_all_data_with_backup(&mut conn, &state.db_path)
+        .map(Json)
+        .map_err(db_err)
 }
 
 async fn import_access_database(

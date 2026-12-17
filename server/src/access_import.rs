@@ -397,7 +397,7 @@ fn import_normalized_tables(
 
         let bt_upper = raw_bill_type.to_ascii_uppercase();
         let bill_type = if bt_upper.contains("WBJIT") {
-            "WBJIT"
+            "WBJIT_BILLS"
         } else if bt_upper == "EMD"
             || bt_upper.contains("EMD")
             || (bt_upper.contains("REFUND") && has_emd_details)
@@ -760,7 +760,7 @@ WBJIT-901/26-27,2026-08-05 00:00:00,WBJIT BILL,4547,2026-08-05 00:00:00,38-4225-
             .any(|b| b.bill_no == "01000252438/26-27" && b.bill_type == "STANDARD"));
         assert!(bills
             .iter()
-            .any(|b| b.bill_no == "WBJIT-901/26-27" && b.bill_type == "WBJIT"));
+            .any(|b| b.bill_no == "WBJIT-901/26-27" && b.bill_type == "WBJIT_BILLS"));
 
         let summary2 = import_access_csvs(&mut conn, Some(hoa_csv), bills_csv, ben_csv).unwrap();
         assert_eq!(summary2.bills_updated, 4);

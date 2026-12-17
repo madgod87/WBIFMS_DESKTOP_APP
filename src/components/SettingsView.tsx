@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw, Eye } from "lucide-react";
+import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw, Eye, Trash2, AlertTriangle, Github, GitBranch, Globe, MessageCircle } from "lucide-react";
 import { api } from "../api/client";
 import type {
   AccessImportSummary,
@@ -7,6 +7,7 @@ import type {
   DatabaseRestoreSummary,
   DatabaseStatus,
   BillTypeConfig,
+  DeleteAllDataResult,
 } from "../types/wbifms";
 
 interface SettingsViewProps {
@@ -28,6 +29,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [restoringDb, setRestoringDb] = useState(false);
   const [restoreSummary, setRestoreSummary] = useState<DatabaseRestoreSummary | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [deleteAllResult, setDeleteAllResult] = useState<DeleteAllDataResult | null>(null);
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
   const [editingBillTypeCode, setEditingBillTypeCode] = useState<string | null>(null);
   const [copyingBillTypeFrom, setCopyingBillTypeFrom] = useState<string | null>(null);
@@ -201,6 +204,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleBillTypeDelete = async (type: BillTypeConfig) => {
+    if (
+      !window.confirm(
+        `Permanently delete inactive bill type '${type.display_name}' (${type.code})? This removes its configuration and custom template from the database.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.deleteBillType(type.code);
+      setBillTypes(await api.listBillTypes());
+      if (editingBillTypeCode === type.code) {
+        startNewBillType();
+      }
+      onNotify(`Deleted inactive bill type '${type.display_name}' (${type.code}).`, "success");
+    } catch (err) {
+      onNotify(`Could not delete bill type: ${String(err)}`, "error");
+    }
+  };
+
+  const handleDeleteAllData = async () => {
+    if (
+      !window.confirm(
+        "Delete ALL allotments, bills, beneficiaries, HOAs, and custom financial years?\n\nA full SQLite backup file (.db) will be created automatically before deleting."
+      )
+    ) {
+      return;
+    }
+    setDeletingAll(true);
+    setDeleteAllResult(null);
+    try {
+      try {
+        await api.downloadDatabaseBackup();
+      } catch {
+        // Backend also saves a pre-delete .db backup file on disk before wiping
+      }
+      const res = await api.deleteAllData();
+      setDeleteAllResult(res);
+      loadStatus();
+      onDataChanged();
+      onNotify(res.message, "success");
+    } catch (err) {
+      onNotify(`Delete all data failed: ${String(err)}`, "error");
+    } finally {
+      setDeletingAll(false);
+    }
+  };
+
   const handleEmblemUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -333,6 +384,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.office_name}
               onChange={(e) => update("office_name", e.target.value)}
+              placeholder="e.g. Office of the Block Development Officer"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -343,6 +395,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.office_address}
               onChange={(e) => update("office_address", e.target.value)}
+              placeholder="Enter office address"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -353,7 +406,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.office_email}
               onChange={(e) => update("office_email", e.target.value)}
-              placeholder="e.g. bdo.krishnagar1@gmail.com"
+              placeholder="Enter office email-id"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -364,6 +417,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.ddo_designation}
               onChange={(e) => update("ddo_designation", e.target.value)}
+              placeholder="e.g. Block Development Officer"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -374,7 +428,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.signature_office_name}
               onChange={(e) => update("signature_office_name", e.target.value)}
-              placeholder="e.g. Krishnagar-I Dev. Block,"
+              placeholder="Enter office signature line"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -385,6 +439,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.ddo_code}
               onChange={(e) => update("ddo_code", e.target.value)}
+              placeholder="Enter DDO code"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
           </div>
@@ -395,6 +450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.treasury_name}
               onChange={(e) => update("treasury_name", e.target.value)}
+              placeholder="Enter treasury name"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -405,7 +461,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={settings.treasury_address}
               onChange={(e) => update("treasury_address", e.target.value)}
-              placeholder="e.g. Krishnagar, Nadia"
+              placeholder="Enter treasury address"
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -557,13 +613,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Edit
                 </button>
                 {!type.active && (
-                  <button
-                    type="button"
-                    onClick={() => startNewBillTypeFrom(type)}
-                    className="px-3 py-1.5 text-xs font-medium border border-indigo-300 text-indigo-800 rounded-lg hover:bg-indigo-50"
-                  >
-                    Create New From
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => startNewBillTypeFrom(type)}
+                      className="px-3 py-1.5 text-xs font-medium border border-indigo-300 text-indigo-800 rounded-lg hover:bg-indigo-50"
+                    >
+                      Create New From
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBillTypeDelete(type)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium border border-red-300 text-red-700 rounded-lg hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -895,6 +961,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <strong>{restoreSummary.message}</strong>
           </div>
         )}
+
+        <div className="pt-3 border-t border-red-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-600 max-w-xl">
+            <strong className="text-red-700">Delete All Data (with Automatic Backup):</strong>{" "}
+            Saves a full portable <span className="font-mono">.db</span> backup file first, then clears all allotments, bills, beneficiaries, HOAs, and custom financial years while keeping your office settings.
+          </div>
+          <button
+            type="button"
+            disabled={deletingAll}
+            onClick={() => void handleDeleteAllData()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 shadow-sm"
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            {deletingAll ? "Backing up & Deleting..." : "Backup & Delete All Data"}
+          </button>
+        </div>
+
+        {deleteAllResult && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-950 break-all">
+            <strong>{deleteAllResult.message}</strong>
+          </div>
+        )}
+      </div>
+
+      {/* Developer & Author Signature Card */}
+      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-slate-100 rounded-xl p-5 shadow-md border border-indigo-800/60 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="text-xs uppercase tracking-wider text-emerald-300 font-semibold">
+            Developer &amp; Maintainer
+          </div>
+          <h3 className="text-lg font-bold font-mono text-white mt-0.5">madgod87</h3>
+          <p className="text-xs text-slate-300 mt-0.5">
+            WBIFMS Allotment, Bill &amp; Sanction Order Desktop App
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <a
+            href="https://github.com/madgod87"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors"
+          >
+            <Github className="w-3.5 h-3.5" />
+            github.com/madgod87
+          </a>
+          <a
+            href="https://github.com/madgod87/WBIFMS_DESKTOP_APP"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/30 text-indigo-100 font-medium transition-colors"
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            Git Repository
+          </a>
+          <a
+            href="https://www.facebook.com/"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-500/25 hover:bg-blue-500/40 border border-blue-400/30 text-blue-100 font-medium transition-colors"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            Facebook
+          </a>
+          <a
+            href="https://wa.me/917908181474"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/30 text-emerald-100 font-medium transition-colors"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            WhatsApp: 7908181474
+          </a>
+        </div>
       </div>
     </div>
   );

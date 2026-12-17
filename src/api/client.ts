@@ -14,6 +14,7 @@ import type {
   DashboardStats,
   DatabaseRestoreSummary,
   DatabaseStatus,
+  DeleteAllDataResult,
   EmdBeneficiaryReportRow,
   HoaMaster,
   ManualAllotmentInput,
@@ -21,6 +22,7 @@ import type {
   PbaBeneficiaryReportRow,
   PdfParsePreview,
   SanctionPdfResult,
+  UpdateAllotmentRequest,
   WbjitMgnregaReport,
   UpdateBillRequest,
 } from "../types/wbifms";
@@ -69,6 +71,13 @@ export const api = {
     ),
 
   listFinancialYears: () => requestJson<string[]>("/api/financial-years"),
+
+  createFinancialYear: (financialYear: string) =>
+    requestJson<string>("/api/financial-years", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ financial_year: financialYear }),
+    }),
 
   listHoas: () => requestJson<HoaMaster[]>("/api/hoas"),
 
@@ -121,6 +130,13 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
+    }),
+
+  updateAllotment: (req: UpdateAllotmentRequest) =>
+    requestJson<AllotmentRecord>("/api/allotments", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
     }),
 
   listAllotments: (financialYear?: string, hoaAccounting?: string) => {
@@ -329,6 +345,11 @@ export const api = {
       body: JSON.stringify({ replacement_code: replacementCode }),
     }),
 
+  deleteBillType: (code: string) =>
+    requestJson<void>(`/api/bill-types/${encodeURIComponent(code)}`, {
+      method: "DELETE",
+    }),
+
   uploadEmblem: async (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -366,6 +387,11 @@ export const api = {
       body: form,
     });
   },
+
+  deleteAllData: () =>
+    requestJson<DeleteAllDataResult>("/api/database/delete-all", {
+      method: "POST",
+    }),
 
   importAccessCsvs: (
     tblBills: File,

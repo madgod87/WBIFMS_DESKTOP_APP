@@ -1,10 +1,10 @@
 use crate::models::{
     AllotmentImportSummary, AllotmentRecord, AppSettings, BeneficiaryRow, BillAllotmentChargeRow,
     BillAuditEvent, BillDeductionsReportRow, BillDetail, BillSummary, BillTypeConfig,
-    CreateBillRequest, DashboardStats, DeactivateBillTypeRequest, EmdBeneficiaryReportRow,
-    HoaClosingBalance, HoaMaster, ManualAllotmentInput, ParsedAllotmentRow,
-    PbaBeneficiaryReportRow, UpdateBillRequest, WbjitMgnregaBillRow, WbjitMgnregaGpRow,
-    WbjitMgnregaHeadRow, WbjitMgnregaReport,
+    CreateBillRequest, DashboardStats, DeactivateBillTypeRequest, DeleteAllDataResult,
+    EmdBeneficiaryReportRow, HoaClosingBalance, HoaMaster, ManualAllotmentInput,
+    ParsedAllotmentRow, PbaBeneficiaryReportRow, UpdateAllotmentRequest, UpdateBillRequest,
+    WbjitMgnregaBillRow, WbjitMgnregaGpRow, WbjitMgnregaHeadRow, WbjitMgnregaReport,
 };
 use crate::pdf_parser::sanitize_hoa;
 use crate::rupees_to_words::rupees_to_words;
@@ -39,6 +39,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             allotment_date TEXT NOT NULL,
             memo_no TEXT NOT NULL DEFAULT '',
             agency_name TEXT NOT NULL DEFAULT '',
+            remarks TEXT NOT NULL DEFAULT '',
             allotted_amount REAL NOT NULL DEFAULT 0.0,
             withdrawal REAL NOT NULL DEFAULT 0.0,
             imported_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -102,6 +103,11 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             value TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS financial_years (
+            financial_year TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
         CREATE TABLE IF NOT EXISTS bill_types (
             code TEXT PRIMARY KEY,
             display_name TEXT NOT NULL,
@@ -156,6 +162,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             a.allotment_date,
             a.memo_no,
             a.agency_name,
+            a.remarks,
             ROUND(a.allotted_amount, 2) AS allotted_amount,
             ROUND(a.withdrawal, 2) AS withdrawal,
             ROUND(a.allotted_amount - a.withdrawal, 2) AS net_allotted,
@@ -379,6 +386,12 @@ fn migrate_allotments_table_if_needed(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("Failed adding agency_name column to allotments: {}", e))?;
     }
+    if !cols.iter().any(|c| c.eq_ignore_ascii_case("remarks")) {
+        conn.execute_batch(
+            "ALTER TABLE allotments ADD COLUMN remarks TEXT NOT NULL DEFAULT '';",
+        )
+        .map_err(|e| format!("Failed adding remarks column to allotments: {}", e))?;
+    }
     Ok(())
 }
 
@@ -601,7 +614,8 @@ fn seed_default_bill_types(conn: &Connection) -> Result<(), String> {
         ("STANDARD", "Standard", "STANDARD"),
         ("BENEFICIARY", "Beneficiary (PBA)", "BENEFICIARY"),
         ("EMD", "EMD Refund", "EMD"),
-        ("WBJIT", "WBJIT Bills", "STANDARD"),
+        ("WBJIT_BILLS", "WBJIT", "STANDARD"),
+        ("MGNREGA", "VB-G RAM-G", "STANDARD"),
     ] {
         conn.execute(
             "INSERT OR IGNORE INTO bill_types (code, display_name, entry_mode) VALUES (?1, ?2, ?3)",
@@ -609,6 +623,14 @@ fn seed_default_bill_types(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("Failed seeding bill type {}: {}", code, e))?;
     }
+    conn.execute(
+        "DELETE FROM bill_types
+         WHERE code = 'VBGRAMG'
+           AND TRIM(template_source) = ''
+           AND NOT EXISTS (SELECT 1 FROM bills WHERE bill_type = 'VBGRAMG')",
+        [],
+    )
+    .map_err(|e| format!("Failed cleaning unused VBGRAMG bill type: {}", e))?;
     Ok(())
 }
 
@@ -642,14 +664,14 @@ fn seed_default_settings(conn: &Connection) -> Result<(), String> {
     let default_dir = default_output_base_dir();
     let defaults = [
         ("output_base_dir", default_dir.as_str()),
-        ("office_name", "Office of the Block Development Officer"),
-        ("office_address", "Krishnagar-I Development Block, Nadia"),
-        ("office_email", "bdo.krishnagar1@gmail.com"),
-        ("ddo_designation", "Block Development Officer"),
-        ("signature_office_name", "Krishnagar-I Dev. Block,"),
-        ("ddo_code", "NADBDO001"),
-        ("treasury_name", "Krishnagar-I Treasury"),
-        ("treasury_address", "Krishnagar, Nadia"),
+        ("office_name", ""),
+        ("office_address", ""),
+        ("office_email", ""),
+        ("ddo_designation", ""),
+        ("signature_office_name", ""),
+        ("ddo_code", ""),
+        ("treasury_name", ""),
+        ("treasury_address", ""),
         ("emblem_path", ""),
         ("auto_backup_dir", ""),
         ("typst_binary_path", ""),
@@ -677,14 +699,14 @@ pub fn get_settings(conn: &Connection) -> Result<AppSettings, String> {
     let default_dir = default_output_base_dir();
     Ok(AppSettings {
         output_base_dir: fetch("output_base_dir", &default_dir),
-        office_name: fetch("office_name", "Office of the Block Development Officer"),
-        office_address: fetch("office_address", "Krishnagar-I Development Block, Nadia"),
-        office_email: fetch("office_email", "bdo.krishnagar1@gmail.com"),
-        ddo_designation: fetch("ddo_designation", "Block Development Officer"),
-        signature_office_name: fetch("signature_office_name", "Krishnagar-I Dev. Block,"),
+        office_name: fetch("office_name", ""),
+        office_address: fetch("office_address", ""),
+        office_email: fetch("office_email", ""),
+        ddo_designation: fetch("ddo_designation", ""),
+        signature_office_name: fetch("signature_office_name", ""),
         ddo_code: fetch("ddo_code", ""),
-        treasury_name: fetch("treasury_name", "Krishnagar-I Treasury"),
-        treasury_address: fetch("treasury_address", "Krishnagar, Nadia"),
+        treasury_name: fetch("treasury_name", ""),
+        treasury_address: fetch("treasury_address", ""),
         emblem_path: fetch("emblem_path", ""),
         auto_backup_dir: fetch("auto_backup_dir", ""),
         typst_binary_path: fetch("typst_binary_path", ""),
@@ -966,6 +988,54 @@ pub fn reassign_selected_bill_types(
     Ok(before_details.len())
 }
 
+pub fn delete_inactive_bill_type(conn: &mut Connection, code: &str) -> Result<(), String> {
+    let code = code.trim().to_ascii_uppercase();
+    if code.is_empty() {
+        return Err("Bill type code is required.".into());
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let active: Option<i64> = tx
+        .query_row(
+            "SELECT active FROM bill_types WHERE code = ?1",
+            params![code],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(active_flag) = active else {
+        return Err(format!("Bill type '{}' was not found.", code));
+    };
+    if active_flag != 0 {
+        return Err(format!(
+            "Bill type '{}' is still active. Deactivate & Reassign it before deleting.",
+            code
+        ));
+    }
+    let ref_bills: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM bills WHERE bill_type = ?1",
+            params![code],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if ref_bills > 0 {
+        return Err(format!(
+            "Cannot delete '{}': {} existing bill(s) still reference this type.",
+            code, ref_bills
+        ));
+    }
+    tx.execute("DELETE FROM bill_types WHERE code = ?1", params![code])
+        .map_err(|e| format!("Failed deleting bill type '{}': {}", code, e))?;
+    tx.execute(
+        "INSERT INTO audit_events (event_type, entity_key, details)
+         VALUES ('bill_type_deleted', ?1, 'Deleted inactive bill type permanently')",
+        params![code],
+    )
+    .map_err(|e| format!("Failed logging bill type deletion: {}", e))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn today_iso_date() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -1073,22 +1143,120 @@ pub fn validate_backup_sqlite(path: &Path) -> Result<(i64, i64, i64), String> {
     Ok((hoas, allotments, bills))
 }
 
+pub fn delete_all_data_with_backup(
+    conn: &mut Connection,
+    db_path: &Path,
+) -> Result<DeleteAllDataResult, String> {
+    let bytes = export_portable_backup_bytes(conn)?;
+    let settings = get_settings(conn)?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M%S");
+    let filename = format!("wbifms_pre_delete_{}.db", stamp);
+
+    let backup_dir = if !settings.auto_backup_dir.trim().is_empty() {
+        Path::new(settings.auto_backup_dir.trim()).to_path_buf()
+    } else if let Some(parent) = db_path.parent() {
+        parent.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    };
+    std::fs::create_dir_all(&backup_dir).map_err(|e| {
+        format!(
+            "Failed creating backup folder '{}': {}",
+            backup_dir.display(),
+            e
+        )
+    })?;
+    let backup_path = backup_dir.join(&filename);
+    std::fs::write(&backup_path, &bytes).map_err(|e| {
+        format!(
+            "Failed saving backup file '{}' before deleting data: {}",
+            backup_path.display(),
+            e
+        )
+    })?;
+
+    // If auto_backup_dir was used, also save a safety copy beside wbifms.db when possible
+    if !settings.auto_backup_dir.trim().is_empty() {
+        if let Some(parent) = db_path.parent() {
+            if parent != backup_dir {
+                let _ = std::fs::write(parent.join(&filename), &bytes);
+            }
+        }
+    }
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch(
+        "
+        DELETE FROM bill_audit_history;
+        DELETE FROM audit_events;
+        DELETE FROM bill_allotment_map;
+        DELETE FROM beneficiaries;
+        DELETE FROM bills;
+        DELETE FROM allotments;
+        DELETE FROM hoa_master;
+        DELETE FROM financial_years;
+        ",
+    )
+    .map_err(|e| format!("Failed clearing database records: {}", e))?;
+    tx.commit().map_err(|e| e.to_string())?;
+
+    let backup_str = backup_path.display().to_string();
+    Ok(DeleteAllDataResult {
+        backup_path: backup_str.clone(),
+        message: format!(
+            "All allotments, bills, beneficiaries, HOAs, and custom financial years were deleted. Backup saved at: {}",
+            backup_str
+        ),
+    })
+}
+
+pub fn create_financial_year(conn: &Connection, raw_fy: &str) -> Result<String, String> {
+    let trimmed = raw_fy.trim();
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() != 2 || parts[0].len() != 4 || parts[1].len() != 4 {
+        return Err("Financial year must be in YYYY-YYYY format (for example, 2027-2028).".into());
+    }
+    let y1: i32 = parts[0]
+        .parse()
+        .map_err(|_| "Financial year must start with a 4-digit year.".to_string())?;
+    let y2: i32 = parts[1]
+        .parse()
+        .map_err(|_| "Financial year must end with a 4-digit year.".to_string())?;
+    if y2 != y1 + 1 {
+        return Err(format!(
+            "Invalid financial year '{}': second year must be {}.",
+            trimmed,
+            y1 + 1
+        ));
+    }
+    let canonical = format!("{}-{}", y1, y2);
+    conn.execute(
+        "INSERT OR IGNORE INTO financial_years (financial_year) VALUES (?1)",
+        params![canonical],
+    )
+    .map_err(|e| format!("Failed creating financial year '{}': {}", canonical, e))?;
+    Ok(canonical)
+}
+
 pub fn list_financial_years(conn: &Connection) -> Result<Vec<String>, String> {
+    let current_fy = current_indian_fy();
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT financial_year FROM (
+                SELECT financial_year FROM financial_years
+                UNION
                 SELECT financial_year FROM allotments
                 UNION
                 SELECT financial_year FROM bills
                 UNION
-                SELECT value AS financial_year FROM app_settings WHERE key = 'default_fy'
+                SELECT ?1 AS financial_year
             ) WHERE TRIM(financial_year) != ''
             ORDER BY financial_year DESC",
         )
         .map_err(|e| e.to_string())?;
 
     let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map(params![current_fy], |row| row.get::<_, String>(0))
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -1202,9 +1370,9 @@ pub fn upsert_parsed_allotments(
                 tx.execute(
                     "INSERT INTO allotments (
                         allotment_key, wbifms_allotment_id, hoa_accounting,
-                        financial_year, allotment_date, memo_no, agency_name,
+                        financial_year, allotment_date, memo_no, agency_name, remarks,
                         allotted_amount, withdrawal
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         rec.allotment_key,
                         rec.wbifms_allotment_id,
@@ -1213,6 +1381,7 @@ pub fn upsert_parsed_allotments(
                         rec.allotment_date,
                         rec.memo_no,
                         rec.agency_name,
+                        rec.remarks.trim(),
                         rec.allotted_amount,
                         rec.withdrawal
                     ],
@@ -1313,9 +1482,9 @@ pub fn insert_new_allotments_only(
         tx.execute(
             "INSERT INTO allotments (
                 allotment_key, wbifms_allotment_id, hoa_accounting,
-                financial_year, allotment_date, memo_no, agency_name,
+                financial_year, allotment_date, memo_no, agency_name, remarks,
                 allotted_amount, withdrawal
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 rec.allotment_key,
                 rec.wbifms_allotment_id,
@@ -1324,6 +1493,7 @@ pub fn insert_new_allotments_only(
                 rec.allotment_date,
                 rec.memo_no,
                 rec.agency_name,
+                rec.remarks.trim(),
                 rec.allotted_amount,
                 rec.withdrawal
             ],
@@ -1381,14 +1551,15 @@ pub fn add_manual_allotment(
     tx.execute(
         "INSERT INTO allotments (
             allotment_key, wbifms_allotment_id, hoa_accounting,
-            financial_year, allotment_date, memo_no, agency_name,
+            financial_year, allotment_date, memo_no, agency_name, remarks,
             allotted_amount, withdrawal
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(allotment_key) DO UPDATE SET
             financial_year = excluded.financial_year,
             allotment_date = excluded.allotment_date,
             memo_no = excluded.memo_no,
             agency_name = CASE WHEN excluded.agency_name != '' THEN excluded.agency_name ELSE allotments.agency_name END,
+            remarks = CASE WHEN excluded.remarks != '' THEN excluded.remarks ELSE allotments.remarks END,
             allotted_amount = excluded.allotted_amount,
             withdrawal = excluded.withdrawal,
             imported_at = datetime('now', 'localtime')",
@@ -1400,6 +1571,7 @@ pub fn add_manual_allotment(
             input.allotment_date.trim(),
             input.memo_no.trim(),
             input.agency_name.trim(),
+            input.remarks.trim(),
             input.allotted_amount,
             input.withdrawal
         ],
@@ -1407,35 +1579,149 @@ pub fn add_manual_allotment(
     .map_err(|e| format!("Failed saving allotment: {}", e))?;
     tx.commit().map_err(|e| e.to_string())?;
 
-    let rec = conn
-        .query_row(
-            "SELECT allotment_key, wbifms_allotment_id, hoa_accounting, hoa_description,
-                    financial_year, allotment_date, memo_no, agency_name, allotted_amount, withdrawal,
-                    net_allotted, total_billed, remaining_balance, imported_at
-             FROM v_allotment_balances WHERE allotment_key = ?1",
-            params![key],
-            |row| {
-                Ok(AllotmentRecord {
-                    allotment_key: row.get(0)?,
-                    wbifms_allotment_id: row.get(1)?,
-                    hoa_accounting: row.get(2)?,
-                    hoa_description: row.get(3)?,
-                    financial_year: row.get(4)?,
-                    allotment_date: row.get(5)?,
-                    memo_no: row.get(6)?,
-                    agency_name: row.get(7)?,
-                    allotted_amount: row.get(8)?,
-                    withdrawal: row.get(9)?,
-                    net_allotted: row.get(10)?,
-                    total_billed: row.get(11)?,
-                    remaining_balance: row.get(12)?,
-                    imported_at: row.get(13)?,
-                })
-            },
-        )
+    get_allotment_by_key(conn, &key)
+}
+
+fn get_allotment_by_key(conn: &Connection, key: &str) -> Result<AllotmentRecord, String> {
+    conn.query_row(
+        "SELECT allotment_key, wbifms_allotment_id, hoa_accounting, hoa_description,
+                financial_year, allotment_date, memo_no, agency_name, remarks, allotted_amount, withdrawal,
+                net_allotted, total_billed, remaining_balance, imported_at
+         FROM v_allotment_balances WHERE allotment_key = ?1",
+        params![key],
+        |row| {
+            Ok(AllotmentRecord {
+                allotment_key: row.get(0)?,
+                wbifms_allotment_id: row.get(1)?,
+                hoa_accounting: row.get(2)?,
+                hoa_description: row.get(3)?,
+                financial_year: row.get(4)?,
+                allotment_date: row.get(5)?,
+                memo_no: row.get(6)?,
+                agency_name: row.get(7)?,
+                remarks: row.get(8)?,
+                allotted_amount: row.get(9)?,
+                withdrawal: row.get(10)?,
+                net_allotted: row.get(11)?,
+                total_billed: row.get(12)?,
+                remaining_balance: row.get(13)?,
+                imported_at: row.get(14)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn update_allotment(
+    conn: &mut Connection,
+    req: &UpdateAllotmentRequest,
+) -> Result<AllotmentRecord, String> {
+    let old_key = req.original_allotment_key.trim();
+    if old_key.is_empty() {
+        return Err("Original allotment key is required.".to_string());
+    }
+    let id = req.wbifms_allotment_id.trim();
+    if id.is_empty() {
+        return Err("Allotment / Sanction ID is required.".to_string());
+    }
+    let accounting = sanitize_hoa(&req.hoa_accounting);
+    if accounting.is_empty() {
+        return Err("Head of Account is required.".to_string());
+    }
+    let fy = req.financial_year.trim();
+    if fy.is_empty() {
+        return Err("Financial year is required.".to_string());
+    }
+    if !req.allotted_amount.is_finite()
+        || req.allotted_amount < 0.0
+        || !req.withdrawal.is_finite()
+        || req.withdrawal < 0.0
+    {
+        return Err("Allotted and withdrawal amounts must be finite and non-negative.".to_string());
+    }
+
+    let existing = get_allotment_by_key(conn, old_key)
+        .map_err(|_| format!("Allotment '{}' not found.", old_key))?;
+
+    let new_key = if existing.hoa_accounting == accounting
+        && existing.wbifms_allotment_id == id
+    {
+        old_key.to_string()
+    } else {
+        format!("{}|{}", accounting, id)
+    };
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON;")
         .map_err(|e| e.to_string())?;
 
-    Ok(rec)
+    if new_key != old_key {
+        let collision: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM allotments WHERE allotment_key = ?1",
+                params![new_key],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if collision > 0 {
+            return Err(format!(
+                "Another allotment already exists with key '{}'.",
+                new_key
+            ));
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO hoa_master (hoa_accounting, hoa_wbifms_raw, description)
+         VALUES (?1, ?1, ?2)
+         ON CONFLICT(hoa_accounting) DO UPDATE SET
+            description = CASE WHEN ?2 != '' THEN ?2 ELSE hoa_master.description END",
+        params![
+            accounting,
+            req.hoa_description.as_deref().unwrap_or("").trim()
+        ],
+    )
+    .map_err(|e| format!("Failed updating HOA master '{}': {}", accounting, e))?;
+
+    tx.execute(
+        "UPDATE allotments
+         SET allotment_key = ?1,
+             wbifms_allotment_id = ?2,
+             hoa_accounting = ?3,
+             financial_year = ?4,
+             allotment_date = ?5,
+             memo_no = ?6,
+             agency_name = ?7,
+             remarks = ?8,
+             allotted_amount = ?9,
+             withdrawal = ?10
+         WHERE allotment_key = ?11",
+        params![
+            new_key,
+            id,
+            accounting,
+            fy,
+            req.allotment_date.trim(),
+            req.memo_no.trim(),
+            req.agency_name.trim(),
+            req.remarks.trim(),
+            round_money(req.allotted_amount),
+            round_money(req.withdrawal),
+            old_key
+        ],
+    )
+    .map_err(|e| format!("Failed updating allotment '{}': {}", old_key, e))?;
+
+    if new_key != old_key {
+        tx.execute(
+            "UPDATE bill_allotment_map SET allotment_key = ?1 WHERE allotment_key = ?2",
+            params![new_key, old_key],
+        )
+        .map_err(|e| format!("Failed updating linked bill charges: {}", e))?;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    get_allotment_by_key(conn, &new_key)
 }
 
 pub fn list_allotments(
@@ -1445,7 +1731,7 @@ pub fn list_allotments(
 ) -> Result<Vec<AllotmentRecord>, String> {
     let mut sql = String::from(
         "SELECT allotment_key, wbifms_allotment_id, hoa_accounting, hoa_description,
-                financial_year, allotment_date, memo_no, agency_name, allotted_amount, withdrawal,
+                financial_year, allotment_date, memo_no, agency_name, remarks, allotted_amount, withdrawal,
                 net_allotted, total_billed, remaining_balance, imported_at
          FROM v_allotment_balances WHERE 1=1",
     );
@@ -1481,12 +1767,13 @@ pub fn list_allotments(
                 allotment_date: row.get(5)?,
                 memo_no: row.get(6)?,
                 agency_name: row.get(7)?,
-                allotted_amount: row.get(8)?,
-                withdrawal: row.get(9)?,
-                net_allotted: row.get(10)?,
-                total_billed: row.get(11)?,
-                remaining_balance: row.get(12)?,
-                imported_at: row.get(13)?,
+                remarks: row.get(8)?,
+                allotted_amount: row.get(9)?,
+                withdrawal: row.get(10)?,
+                net_allotted: row.get(11)?,
+                total_billed: row.get(12)?,
+                remaining_balance: row.get(13)?,
+                imported_at: row.get(14)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -3030,7 +3317,7 @@ mod tests {
         let make_bill = |financial_year: &str| CreateBillRequest {
             bill_no: "REUSED-BILL-1".into(),
             bill_date: "11/08/2026".into(),
-            bill_type: "WBJIT".into(),
+            bill_type: "WBJIT_BILLS".into(),
             sanction_order_no: "SANCTION-1".into(),
             sanction_date: "11/08/2026".into(),
             hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
@@ -3076,7 +3363,7 @@ mod tests {
         save_bill_type(
             &mut conn,
             &BillTypeConfig {
-                code: "VBGRAMG".into(),
+                code: "MGNREGA".into(),
                 display_name: "VB-G RAM-G".into(),
                 entry_mode: "STANDARD".into(),
                 active: true,
@@ -3085,22 +3372,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            reassign_selected_bill_types(&mut conn, &[first.bill_id], "WBJIT", "VBGRAMG").unwrap(),
+            reassign_selected_bill_types(&mut conn, &[first.bill_id], "WBJIT_BILLS", "MGNREGA").unwrap(),
             1
         );
         assert_eq!(
             get_bill_detail(&conn, first.bill_id).unwrap().bill_type,
-            "VBGRAMG"
+            "MGNREGA"
         );
         assert_eq!(
             get_bill_detail(&conn, second.bill_id).unwrap().bill_type,
-            "WBJIT"
+            "WBJIT_BILLS"
         );
         let fy_2025_report = report_bill_deductions(&conn, "2025-2026").unwrap();
         assert_eq!(fy_2025_report.len(), 1);
         let first_report_row = &fy_2025_report[0];
         assert_eq!(first_report_row.bill_id, first.bill_id);
-        assert_eq!(first_report_row.bill_type, "VBGRAMG");
+        assert_eq!(first_report_row.bill_type, "MGNREGA");
         assert_eq!(first_report_row.gross_amount, 100.0);
         assert_eq!(first_report_row.it_deduction, 5.0);
         assert_eq!(first_report_row.cess_deduction, 2.0);
@@ -3118,13 +3405,13 @@ mod tests {
         let fy_2026_report = report_bill_deductions(&conn, "2026-2027").unwrap();
         assert_eq!(fy_2026_report.len(), 1);
         assert_eq!(fy_2026_report[0].bill_id, second.bill_id);
-        assert_eq!(fy_2026_report[0].bill_type, "WBJIT");
+        assert_eq!(fy_2026_report[0].bill_type, "WBJIT_BILLS");
         assert!(report_bill_deductions(&conn, "2027-2028")
             .unwrap()
             .is_empty());
         assert_eq!(report_bill_deductions(&conn, "ALL").unwrap().len(), 2);
         assert!(
-            reassign_selected_bill_types(&mut conn, &[second.bill_id], "STANDARD", "VBGRAMG")
+            reassign_selected_bill_types(&mut conn, &[second.bill_id], "STANDARD", "MGNREGA")
                 .is_err()
         );
         assert!(list_bill_audit_history(&conn, first.bill_id)
@@ -3298,6 +3585,7 @@ mod tests {
                 allotment_date: "01/04/2026".into(),
                 memo_no: "M-1".into(),
                 agency_name: String::new(),
+                remarks: String::new(),
                 allotted_amount: 500000.0,
                 withdrawal: 0.0,
             },
@@ -3308,7 +3596,7 @@ mod tests {
             ("B-STD-1", "STANDARD"),
             ("B-BEN-1", "BENEFICIARY"),
             ("B-EMD-1", "EMD"),
-            ("0100999/26-27", "WBJIT"),
+            ("0100999/26-27", "WBJIT_BILLS"),
         ] {
             let detail = create_bill(
                 &mut conn,
@@ -3572,6 +3860,7 @@ mod tests {
                     allotment_date: "11/12/2026".into(),
                     memo_no: "".into(),
                     agency_name: "GPO DIGNAGAR 3201009008 MGNREGS".into(),
+                    remarks: String::new(),
                     allotted_amount: 100000.0,
                     withdrawal: 0.0,
                 },
@@ -3584,6 +3873,7 @@ mod tests {
                     allotment_date: "11/12/2026".into(),
                     memo_no: "".into(),
                     agency_name: "GPO CHAKDIGNAGAR 3201009006 MGNREGS".into(),
+                    remarks: String::new(),
                     allotted_amount: 250000.0,
                     withdrawal: 0.0,
                 },
@@ -3596,6 +3886,7 @@ mod tests {
                     allotment_date: "11/12/2026".into(),
                     memo_no: "".into(),
                     agency_name: "GPO DOGACHI 3201009009 MGNREGS".into(),
+                    remarks: String::new(),
                     allotted_amount: 150000.0,
                     withdrawal: 0.0,
                 },
@@ -3609,7 +3900,7 @@ mod tests {
             &CreateBillRequest {
                 bill_no: "010001".into(),
                 bill_date: "12/12/2026".into(),
-                bill_type: "WBJIT".into(),
+                bill_type: "WBJIT_BILLS".into(),
                 sanction_order_no: "501".into(),
                 sanction_date: "12/12/2026".into(),
                 hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
@@ -3639,7 +3930,7 @@ mod tests {
             &CreateBillRequest {
                 bill_no: "010002".into(),
                 bill_date: "12/12/2026".into(),
-                bill_type: "WBJIT".into(),
+                bill_type: "WBJIT_BILLS".into(),
                 sanction_order_no: "502".into(),
                 sanction_date: "12/12/2026".into(),
                 hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
@@ -3685,6 +3976,153 @@ mod tests {
         let dogachi = rep.gp_rows.iter().find(|r| r.gp_name == "DOGACHI").unwrap();
         assert_eq!(dogachi.total_billed, 40000.0);
         assert_eq!(dogachi.available_balance, 110000.0);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_new_features_db_operations() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_new_features_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("wbifms.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        // 1. Fresh DB has blank office details and includes MGNREGA (VB-G RAM-G) + WBJIT_BILLS (WBJIT) built-ins, without duplicate VBGRAMG
+        let settings = get_settings(&conn).unwrap();
+        assert_eq!(settings.office_name, "");
+        assert_eq!(settings.ddo_code, "");
+        let types = list_bill_types(&conn, true).unwrap();
+        assert!(types.iter().any(|t| t.code == "MGNREGA" && t.display_name == "VB-G RAM-G" && t.active));
+        assert!(types.iter().any(|t| t.code == "WBJIT_BILLS" && t.display_name == "WBJIT" && t.active));
+        assert!(!types.iter().any(|t| t.code == "VBGRAMG"));
+
+        // 2. Create custom financial year & verify list includes current FY + custom FY
+        let created_fy = create_financial_year(&conn, "2028-2029").unwrap();
+        assert_eq!(created_fy, "2028-2029");
+        assert!(create_financial_year(&conn, "2028-2030").is_err());
+        let fys = list_financial_years(&conn).unwrap();
+        assert!(fys.contains(&"2028-2029".to_string()));
+        assert!(fys.contains(&current_indian_fy()));
+
+        // 3. Inactive bill type deletion works only after deactivation and with 0 bills
+        save_bill_type(
+            &mut conn,
+            &BillTypeConfig {
+                code: "TEMP_TYPE".into(),
+                display_name: "Temp Type".into(),
+                entry_mode: "STANDARD".into(),
+                active: true,
+                template_source: String::new(),
+            },
+        )
+        .unwrap();
+        assert!(delete_inactive_bill_type(&mut conn, "TEMP_TYPE").is_err());
+        deactivate_bill_type(
+            &mut conn,
+            "TEMP_TYPE",
+            &DeactivateBillTypeRequest {
+                replacement_code: "STANDARD".into(),
+            },
+        )
+        .unwrap();
+        delete_inactive_bill_type(&mut conn, "TEMP_TYPE").unwrap();
+        assert!(!list_bill_types(&conn, true)
+            .unwrap()
+            .iter()
+            .any(|t| t.code == "TEMP_TYPE"));
+
+        // 4. Editable allotment + remarks column + linked bill_allotment_map update
+        let added = add_manual_allotment(
+            &mut conn,
+            &ManualAllotmentInput {
+                wbifms_allotment_id: "ALLOT-1".into(),
+                hoa_raw_or_accounting: "40-2216-03-002-001-35-00-V".into(),
+                hoa_description: Some("Housing".into()),
+                financial_year: "2026-2027".into(),
+                allotment_date: "01/05/2026".into(),
+                memo_no: "M-10".into(),
+                agency_name: "Test Agency".into(),
+                remarks: "Initial remark".into(),
+                allotted_amount: 10000.0,
+                withdrawal: 500.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(added.remarks, "Initial remark");
+
+        create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "B-ALLOT-1".into(),
+                bill_date: "02/05/2026".into(),
+                bill_type: "MGNREGA".into(),
+                sanction_order_no: "SO-1".into(),
+                sanction_date: "02/05/2026".into(),
+                hoa_accounting: added.hoa_accounting.clone(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "Test".into(),
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "Payee".into(),
+                    amount: 2000.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                allotment_charges: vec![BillAllotmentChargeInput {
+                    allotment_key: added.allotment_key.clone(),
+                    amount_charged: 2000.0,
+                }],
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+
+        let edited = update_allotment(
+            &mut conn,
+            &UpdateAllotmentRequest {
+                original_allotment_key: added.allotment_key.clone(),
+                wbifms_allotment_id: "ALLOT-1-REV".into(),
+                hoa_accounting: added.hoa_accounting.clone(),
+                hoa_description: Some("Housing Updated".into()),
+                financial_year: "2026-2027".into(),
+                allotment_date: "03/05/2026".into(),
+                memo_no: "M-11".into(),
+                agency_name: "Updated Agency".into(),
+                remarks: "Verified by DDO".into(),
+                allotted_amount: 12000.0,
+                withdrawal: 0.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.wbifms_allotment_id, "ALLOT-1-REV");
+        assert_eq!(edited.remarks, "Verified by DDO");
+        assert_eq!(edited.total_billed, 2000.0);
+        assert_eq!(edited.remaining_balance, 10000.0);
+
+        // 5. Save user office settings, then Delete All Data -> backup file exists & settings survive
+        let mut custom_settings = settings;
+        custom_settings.office_name = "Custom Block Office".into();
+        save_settings(&mut conn, &custom_settings).unwrap();
+
+        let wipe = delete_all_data_with_backup(&mut conn, &db_path).unwrap();
+        let backup_file = std::path::Path::new(&wipe.backup_path);
+        assert!(backup_file.is_file());
+        let (bak_hoas, bak_allots, bak_bills) = validate_backup_sqlite(backup_file).unwrap();
+        assert!(bak_hoas >= 1 && bak_allots == 1 && bak_bills == 1);
+
+        assert!(list_allotments(&conn, Some("ALL"), None).unwrap().is_empty());
+        assert!(list_bills(&conn, Some("ALL")).unwrap().is_empty());
+        assert!(list_hoas(&conn).unwrap().is_empty());
+        assert_eq!(get_settings(&conn).unwrap().office_name, "Custom Block Office");
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

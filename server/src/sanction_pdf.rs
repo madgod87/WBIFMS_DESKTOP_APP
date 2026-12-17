@@ -9,6 +9,7 @@ use std::process::Command;
 const STANDARD_TEMPLATE: &str = include_str!("../../templates/sanction_standard.typ");
 const BENEFICIARY_TEMPLATE: &str = include_str!("../../templates/sanction_beneficiary.typ");
 const EMD_TEMPLATE: &str = include_str!("../../templates/sanction_emd.typ");
+const VBGRAMG_TEMPLATE: &str = include_str!("../../templates/sanction_VBGRAMG.typ");
 
 include!(concat!(env!("OUT_DIR"), "/bundled_emblem.rs"));
 
@@ -221,6 +222,7 @@ fn template_for_bill_type(bill_type: &str) -> (&'static str, &'static str) {
     match bill_type {
         "EMD" => ("sanction_emd.typ", EMD_TEMPLATE),
         "BENEFICIARY" => ("sanction_beneficiary.typ", BENEFICIARY_TEMPLATE),
+        "MGNREGA" | "VBGRAMG" => ("sanction_VBGRAMG.typ", VBGRAMG_TEMPLATE),
         _ => ("sanction_standard.typ", STANDARD_TEMPLATE),
     }
 }
@@ -283,6 +285,8 @@ pub fn generate_bill_type_template_preview(
 ) -> Result<Vec<u8>, String> {
     let preview_source = if !source.trim().is_empty() {
         source
+    } else if bill_type.eq_ignore_ascii_case("MGNREGA") || bill_type.eq_ignore_ascii_case("VBGRAMG") {
+        VBGRAMG_TEMPLATE
     } else {
         match entry_mode {
             "EMD" => EMD_TEMPLATE,
@@ -730,7 +734,8 @@ mod tests {
         for (bill_no, btype) in [
             ("158-PBA/KGR-I/26-27", "BENEFICIARY"),
             ("114/26-27", "EMD"),
-            ("01000252438/26-27", "WBJIT"),
+            ("01000252438/26-27", "WBJIT_BILLS"),
+            ("VB-001/26-27", "MGNREGA"),
         ] {
             let it_deduction = if btype == "BENEFICIARY" { 100.0 } else { 0.0 };
             let bill = BillDetail {

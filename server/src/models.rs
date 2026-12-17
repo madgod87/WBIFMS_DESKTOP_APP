@@ -18,12 +18,31 @@ pub struct AllotmentRecord {
     pub memo_no: String,
     #[serde(default)]
     pub agency_name: String,
+    #[serde(default)]
+    pub remarks: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
     pub net_allotted: f64,
     pub total_billed: f64,
     pub remaining_balance: f64,
     pub imported_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateAllotmentRequest {
+    pub original_allotment_key: String,
+    pub wbifms_allotment_id: String,
+    pub hoa_accounting: String,
+    pub hoa_description: Option<String>,
+    pub financial_year: String,
+    pub allotment_date: String,
+    pub memo_no: String,
+    #[serde(default)]
+    pub agency_name: String,
+    #[serde(default)]
+    pub remarks: String,
+    pub allotted_amount: f64,
+    pub withdrawal: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +55,8 @@ pub struct ManualAllotmentInput {
     pub memo_no: String,
     #[serde(default)]
     pub agency_name: String,
+    #[serde(default)]
+    pub remarks: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -51,6 +72,8 @@ pub struct ParsedAllotmentRow {
     pub memo_no: String,
     #[serde(default)]
     pub agency_name: String,
+    #[serde(default)]
+    pub remarks: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -303,6 +326,12 @@ pub struct DatabaseRestoreSummary {
     pub hoas_count: i64,
     pub allotments_count: i64,
     pub bills_count: i64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteAllDataResult {
+    pub backup_path: String,
     pub message: String,
 }
 

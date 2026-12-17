@@ -3,6 +3,7 @@ import { Trash2, Save } from "lucide-react";
 import { api } from "../api/client";
 import type { HoaMaster } from "../types/wbifms";
 import { sanitizeHoaClient } from "../utils/format";
+import { ColumnFilterInput, matchesColumnFilter } from "./TableControls";
 
 interface HoaMasterViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
@@ -13,6 +14,7 @@ export const HoaMasterView: React.FC<HoaMasterViewProps> = ({ onNotify }) => {
   const [hoaAccounting, setHoaAccounting] = useState("");
   const [hoaRaw, setHoaRaw] = useState("");
   const [description, setDescription] = useState("");
+  const [colFilters, setColFilters] = useState({ acc: "", raw: "", desc: "" });
 
   const load = async () => {
     try {
@@ -59,6 +61,13 @@ export const HoaMasterView: React.FC<HoaMasterViewProps> = ({ onNotify }) => {
       onNotify(String(err), "error");
     }
   };
+
+  const filteredHoas = hoas.filter(
+    (h) =>
+      matchesColumnFilter(h.hoa_accounting, colFilters.acc) &&
+      matchesColumnFilter(h.hoa_wbifms_raw, colFilters.raw) &&
+      matchesColumnFilter(h.description, colFilters.desc)
+  );
 
   return (
     <div className="space-y-6">
@@ -128,16 +137,42 @@ export const HoaMasterView: React.FC<HoaMasterViewProps> = ({ onNotify }) => {
               <th className="py-2.5 px-4 text-left">Description</th>
               <th className="py-2.5 px-4 text-right">Actions</th>
             </tr>
+            <tr className="bg-slate-100/80 border-t border-slate-200">
+              <th className="py-1.5 px-3">
+                <ColumnFilterInput
+                  value={colFilters.acc}
+                  onChange={(v) => setColFilters((c) => ({ ...c, acc: v }))}
+                  placeholder="Filter HOA..."
+                />
+              </th>
+              <th className="py-1.5 px-3">
+                <ColumnFilterInput
+                  value={colFilters.raw}
+                  onChange={(v) => setColFilters((c) => ({ ...c, raw: v }))}
+                  placeholder="Filter raw..."
+                />
+              </th>
+              <th className="py-1.5 px-3">
+                <ColumnFilterInput
+                  value={colFilters.desc}
+                  onChange={(v) => setColFilters((c) => ({ ...c, desc: v }))}
+                  placeholder="Filter description..."
+                />
+              </th>
+              <th className="py-1.5 px-4"></th>
+            </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {hoas.length === 0 ? (
+            {filteredHoas.length === 0 ? (
               <tr>
                 <td colSpan={4} className="py-8 text-center text-slate-400">
-                  No HOAs registered yet. They are auto-created on PDF import or can be added above.
+                  {hoas.length === 0
+                    ? "No HOAs registered yet. They are auto-created on PDF import or can be added above."
+                    : "No HOA rows match your column filters."}
                 </td>
               </tr>
             ) : (
-              hoas.map((h) => (
+              filteredHoas.map((h) => (
                 <tr key={h.hoa_accounting} className="hover:bg-slate-50">
                   <td className="py-2.5 px-4 font-mono font-semibold text-navy-900">
                     {h.hoa_accounting}

@@ -200,6 +200,7 @@ pub fn export_closing_balance_bytes(
         "Net Allotted (₹)",
         "Billed (₹)",
         "Remaining Balance (₹)",
+        "Remarks",
     ];
     for (col, h) in headers2.iter().enumerate() {
         sheet2
@@ -241,9 +242,14 @@ pub fn export_closing_balance_bytes(
         sheet2
             .write_number_with_format(r2, 10, a.remaining_balance, &cell_num)
             .map_err(|e| e.to_string())?;
+        sheet2
+            .write_string_with_format(r2, 11, &a.remarks, &cell_text)
+            .map_err(|e| e.to_string())?;
     }
 
-    let widths2 = [26.0, 26.0, 28.0, 12.0, 14.0, 22.0, 18.0, 16.0, 18.0, 18.0, 20.0];
+    let widths2 = [
+        26.0, 26.0, 28.0, 12.0, 14.0, 22.0, 18.0, 16.0, 18.0, 18.0, 20.0, 30.0,
+    ];
     for (col, w) in widths2.iter().enumerate() {
         sheet2
             .set_column_width(col as u16, *w)
