@@ -9,6 +9,7 @@ import {
   History,
   ArrowRightLeft,
   Link2,
+  ArrowUpDown,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -18,7 +19,17 @@ import type {
   BillType,
   BillTypeConfig,
 } from "../types/wbifms";
-import { formatINR } from "../utils/format";
+import { formatDateDDMMYYYY, formatINR } from "../utils/format";
+import {
+  BILL_STATUS_OPTIONS,
+  billMatchesFtoTokens,
+  billMatchesGlobalSearch,
+  billMatchesStatusFilters,
+  FILE_PREP_STATUS_OPTIONS,
+  matchBillsByFtoNumbers,
+  splitFtoCsv,
+  supportsBillAndFileStatus,
+} from "../utils/vbgramg";
 import { BillEditModal } from "./BillEditModal";
 import { BillAuditHistoryModal } from "./BillAuditHistoryModal";
 import {
@@ -46,6 +57,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 }) => {
   const [bills, setBills] = useState<BillSummary[]>([]);
   const [search, setSearch] = useState("");
+  const [ftoSearch, setFtoSearch] = useState("");
   const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
   const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
@@ -57,6 +69,11 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [billNumbersToSelect, setBillNumbersToSelect] = useState("");
   const [bulkTargetType, setBulkTargetType] = useState("");
   const [bulkAllotmentKey, setBulkAllotmentKey] = useState("");
+  const [bulkBillStatus, setBulkBillStatus] = useState("");
+  const [bulkFileStatus, setBulkFileStatus] = useState("");
+  const [billStatusFilter, setBillStatusFilter] = useState("");
+  const [filePrepFilter, setFilePrepFilter] = useState("");
+  const [billDateSort, setBillDateSort] = useState<"desc" | "asc">("desc");
   const [colFilters, setColFilters] = useState({
     bill: "",
     type: "",
@@ -161,34 +178,44 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     if (billTypeFilter !== "ALL" && b.bill_type !== billTypeFilter) {
       return false;
     }
-    const q = search.trim().toLowerCase();
-    const globalMatch =
-      !q ||
-      b.bill_no.toLowerCase().includes(q) ||
-      b.bill_type.toLowerCase().includes(q) ||
-      b.sanction_order_no.toLowerCase().includes(q) ||
-      b.hoa_accounting.toLowerCase().includes(q) ||
-      b.purpose_text.toLowerCase().includes(q) ||
-      b.allotment_keys_csv.toLowerCase().includes(q);
+    const statusEnabled = supportsBillAndFileStatus(b.bill_type);
+    const globalMatch = billMatchesGlobalSearch(b, search, statusEnabled);
+    const ftoMatch = billMatchesFtoTokens(b.fto_numbers_csv, ftoSearch);
+    const statusMatch = billMatchesStatusFilters(b, billStatusFilter, filePrepFilter);
     const typeDisplay = billTypes.find((t) => t.code === b.bill_type)?.display_name ?? b.bill_type;
     return (
       globalMatch &&
+      ftoMatch &&
+      statusMatch &&
       matchesColumnFilter(`${b.bill_no} ${b.bill_date} ${b.financial_year}`, colFilters.bill) &&
-      matchesColumnFilter(`${b.bill_type} ${typeDisplay}`, colFilters.type) &&
+      matchesColumnFilter(`${b.bill_type} ${typeDisplay} ${b.vbgramg_bill_type || ""}`, colFilters.type) &&
       matchesColumnFilter(`${b.sanction_order_no} ${b.sanction_date}`, colFilters.sanction) &&
-      matchesColumnFilter(`${b.hoa_accounting} ${b.allotment_keys_csv}`, colFilters.hoa) &&
+      matchesColumnFilter(`${b.hoa_accounting} ${b.gp_name || ""} ${b.fto_numbers_csv || ""} ${b.allotment_keys_csv}`, colFilters.hoa) &&
       matchesColumnFilter(b.total_amount, colFilters.amount)
     );
   });
 
-  const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
-  const hasActiveFilters =
-    search.trim() !== "" || billTypeFilter !== "ALL" || activeColFilterCount > 0;
-  const { visibleRows: visibleBills } = paginateRows(filtered, page, pageSize);
+  const sortedFiltered =
+    billDateSort === "desc" ? filtered : [...filtered].reverse();
 
-  const selectedOrdered = bills
-    .filter((b) => selectedBillIds.has(b.bill_id))
-    .map((b) => b.bill_id);
+  const activeColFilterCount =
+    Object.values(colFilters).filter((v) => v.trim() !== "").length +
+    (billStatusFilter ? 1 : 0) +
+    (filePrepFilter ? 1 : 0);
+  const hasActiveFilters =
+    search.trim() !== "" ||
+    ftoSearch.trim() !== "" ||
+    billStatusFilter !== "" ||
+    filePrepFilter !== "" ||
+    billTypeFilter !== "ALL" ||
+    activeColFilterCount > 0;
+  const { visibleRows: visibleBills } = paginateRows(sortedFiltered, page, pageSize);
+
+  const selectedBills = bills.filter((b) => selectedBillIds.has(b.bill_id));
+  const selectedOrdered = selectedBills.map((b) => b.bill_id);
+  const selectedSupportsStatus =
+    selectedBills.length > 0 &&
+    selectedBills.every((b) => supportsBillAndFileStatus(b.bill_type));
   const allFilteredSelected =
     filtered.length > 0 && filtered.every((bill) => selectedBillIds.has(bill.bill_id));
 
@@ -226,8 +253,54 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     setSelectedBillIds(new Set(matchedIds));
     setBillTypeFilter("ALL");
     setSearch("");
+    setFtoSearch("");
     setPage(1);
     onNotify(`Matched all ${matchedIds.length} bill(s) in FY ${financialYear}.`, "success");
+  };
+
+  const handleMarkByFtoNumbers = (inputText: string, clearFilterAfter: boolean) => {
+    const { matchedBillIds, unmatchedTokens } = matchBillsByFtoNumbers(bills, inputText);
+    if (matchedBillIds.length === 0 && unmatchedTokens.length === 0) {
+      onNotify("Enter or paste at least one FTO number.", "error");
+      return;
+    }
+    if (matchedBillIds.length === 0) {
+      onNotify(
+        `No bills found matching FTO(s): ${unmatchedTokens.slice(0, 5).join(", ")}${
+          unmatchedTokens.length > 5 ? "..." : ""
+        }`,
+        "error"
+      );
+      return;
+    }
+    setSelectedBillIds((prev) => {
+      const next = new Set(prev);
+      matchedBillIds.forEach((id) => next.add(id));
+      return next;
+    });
+    if (clearFilterAfter) {
+      setFtoSearch("");
+    }
+    const warn =
+      unmatchedTokens.length > 0
+        ? ` (${unmatchedTokens.length} not found: ${unmatchedTokens.slice(0, 3).join(", ")}${
+            unmatchedTokens.length > 3 ? "..." : ""
+          })`
+        : "";
+    onNotify(
+      `Marked ${matchedBillIds.length} bill(s) by FTO number.${warn}`,
+      unmatchedTokens.length > 0 ? "info" : "success"
+    );
+  };
+
+  const handleMarkVisibleFiltered = () => {
+    if (filtered.length === 0) return;
+    setSelectedBillIds((prev) => {
+      const next = new Set(prev);
+      filtered.forEach((b) => next.add(b.bill_id));
+      return next;
+    });
+    onNotify(`Marked ${filtered.length} filtered bill(s).`, "success");
   };
 
   const handleBulkBillTypeChange = async () => {
@@ -313,6 +386,51 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
       onNotify(`Linked ${result.updated_count} bill(s) to allotment ${label}.`, "success");
     } catch (error) {
       onNotify(`Bulk allotment link failed: ${String(error)}`, "error");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBulkStatusUpdate = async (kind: "bill" | "file") => {
+    if (selectedOrdered.length === 0) return;
+    if (kind === "bill" && !bulkBillStatus) {
+      onNotify("Choose a Bill Status to apply.", "error");
+      return;
+    }
+    if (kind === "file" && !bulkFileStatus) {
+      onNotify("Choose a File Preparation Status to apply.", "error");
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const result = await api.bulkUpdateBillStatuses(
+        selectedOrdered,
+        kind === "bill" ? bulkBillStatus : undefined,
+        kind === "file" ? bulkFileStatus : undefined
+      );
+      if (kind === "bill") setBulkBillStatus("");
+      else setBulkFileStatus("");
+      await loadBills();
+      onDataChanged();
+      onNotify(
+        `Updated ${kind === "bill" ? "Bill Status" : "File Preparation Status"} for ${result.updated_count} bill(s).`,
+        "success"
+      );
+    } catch (error) {
+      onNotify(`Bulk status update failed: ${String(error)}`, "error");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleDownloadVbgramgExcel = async () => {
+    if (selectedOrdered.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const saved = await api.downloadVbgramgBillsExcel(selectedOrdered);
+      onNotify(`Downloaded ${saved} (${selectedOrdered.length} bill(s))`, "success");
+    } catch (error) {
+      onNotify(`VB-G RAM-G Excel export failed: ${String(error)}`, "error");
     } finally {
       setBatchBusy(false);
     }
@@ -486,6 +604,57 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                   <Link2 className="w-3.5 h-3.5" />
                   Link Allotment ({selectedOrdered.length})
                 </button>
+                {selectedSupportsStatus && (
+                  <>
+                    <select
+                      value={bulkBillStatus}
+                      onChange={(event) => setBulkBillStatus(event.target.value)}
+                      aria-label="Bulk Bill Status"
+                      className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">Bill Status...</option>
+                      {BILL_STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={batchBusy || !bulkBillStatus}
+                      onClick={() => void handleBulkStatusUpdate("bill")}
+                      className="px-2.5 py-1.5 text-xs font-medium bg-sky-700 text-white rounded-lg hover:bg-sky-800 disabled:opacity-50"
+                    >
+                      Set Status
+                    </button>
+                    <select
+                      value={bulkFileStatus}
+                      onChange={(event) => setBulkFileStatus(event.target.value)}
+                      aria-label="Bulk File Preparation Status"
+                      className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">File Prep...</option>
+                      {FILE_PREP_STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={batchBusy || !bulkFileStatus}
+                      onClick={() => void handleBulkStatusUpdate("file")}
+                      className="px-2.5 py-1.5 text-xs font-medium bg-violet-700 text-white rounded-lg hover:bg-violet-800 disabled:opacity-50"
+                    >
+                      Set File Prep
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void handleDownloadVbgramgExcel()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  VB-G RAM-G Excel ({selectedOrdered.length})
+                </button>
                 <button
                   type="button"
                   onClick={() => setSelectedBillIds(new Set())}
@@ -511,10 +680,10 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 <option key={type.code} value={type.code}>{type.display_name}</option>
               ))}
             </select>
-            <div className="relative w-80">
+            <div className="relative w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
-                placeholder="Search Bill No, Type, Sanction No, HOA..."
+                placeholder="Search Bill No, FTO No, GP, HOA..."
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
@@ -552,30 +721,112 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           </div>
         </div>
 
+        <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-navy-900 whitespace-nowrap">
+            Search / Mark by FTO No:
+          </span>
+          <div className="relative flex-1 min-w-[260px] max-w-xl">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+            <input
+              value={ftoSearch}
+              onChange={(e) => {
+                setFtoSearch(e.target.value);
+                setPage(1);
+              }}
+              onPaste={(e) => {
+                const pasted = e.clipboardData.getData("text");
+                if (/[\r\n\t]/.test(pasted)) {
+                  e.preventDefault();
+                  const normalized = pasted
+                    .split(/[\r\n\t,;]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .join(", ");
+                  setFtoSearch(normalized);
+                  setPage(1);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && ftoSearch.trim()) {
+                  e.preventDefault();
+                  handleMarkByFtoNumbers(ftoSearch, true);
+                }
+              }}
+              placeholder="Type or paste 1 or more FTO numbers (from Excel column)..."
+              className="w-full pl-8 pr-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={!ftoSearch.trim() || filtered.length === 0}
+            onClick={() => handleMarkByFtoNumbers(ftoSearch, true)}
+            className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-40"
+            title="Add all matching bills to selection and clear FTO search box so you can search the next FTO"
+          >
+            + Mark &amp; Next FTO
+          </button>
+          <button
+            type="button"
+            disabled={!ftoSearch.trim() || filtered.length === 0}
+            onClick={() => handleMarkByFtoNumbers(ftoSearch, false)}
+            className="px-3 py-1.5 text-xs font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 disabled:opacity-40"
+          >
+            Mark Shown ({ftoSearch.trim() ? filtered.length : 0})
+          </button>
+          {ftoSearch.trim() && (
+            <button
+              type="button"
+              onClick={() => {
+                setFtoSearch("");
+                setPage(1);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-800 underline"
+            >
+              Clear FTO
+            </button>
+          )}
+          {search.trim() && !ftoSearch.trim() && filtered.length > 0 && !allFilteredSelected && (
+            <button
+              type="button"
+              onClick={handleMarkVisibleFiltered}
+              className="px-2.5 py-1.5 text-xs font-medium bg-teal-50 text-teal-800 border border-teal-200 rounded-lg hover:bg-teal-100"
+            >
+              + Mark Search Results ({filtered.length})
+            </button>
+          )}
+        </div>
+
         <details className="border-b border-slate-200 px-4 py-3">
           <summary className="cursor-pointer text-xs font-semibold text-slate-700">
-            Select bills by pasted bill numbers
+            Select bills by pasted bill numbers or bulk FTO list
           </summary>
           <div className="mt-3 flex flex-wrap items-end gap-3">
             <label className="min-w-[280px] flex-1 text-xs font-medium text-slate-700">
-              Paste bill numbers (one per line or separated by commas)
+              Paste bill numbers or FTO numbers (one per line or separated by commas)
               <textarea
                 rows={3}
                 value={billNumbersToSelect}
                 onChange={(event) => setBillNumbersToSelect(event.target.value)}
-                placeholder={"01000361122\n01000361136\n01000361188"}
+                placeholder={"01000361122\n2026121817062814370226"}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
               />
             </label>
             <button
               type="button"
+              onClick={() => handleMarkByFtoNumbers(billNumbersToSelect, false)}
+              className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              Add Bills Matching FTO(s)
+            </button>
+            <button
+              type="button"
               onClick={handleSelectPastedBillNumbers}
               className="rounded-lg bg-navy-900 px-3 py-2 text-xs font-semibold text-white hover:bg-navy-800"
             >
-              Match in FY {financialYear}
+              Match Bill Nos in FY {financialYear}
             </button>
             <p className="max-w-md text-[11px] text-slate-500">
-              Requires every number to match exactly in the selected financial year. If you choose “ALL” and a number exists in multiple years, select a specific year first.
+              <strong>Add Bills Matching FTO(s)</strong> adds matching bills to your current selection so you can change their statuses in bulk. <strong>Match Bill Nos</strong> replaces the selection with exact bill numbers.
             </p>
           </div>
         </details>
@@ -593,10 +844,27 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                     className="rounded border-slate-300 accent-teal-600 cursor-pointer"
                   />
                 </th>
-                <th className="py-2.5 px-3 text-left">Bill No & Date</th>
+                <th className="py-2.5 px-3 text-left">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillDateSort((prev) => (prev === "desc" ? "asc" : "desc"));
+                      setPage(1);
+                    }}
+                    className="inline-flex items-center gap-1 hover:text-navy-900"
+                    title="Toggle sort by Bill Date"
+                  >
+                    Bill No &amp; Date
+                    <ArrowUpDown className="w-3 h-3" />
+                    <span className="text-[10px] font-normal">
+                      ({billDateSort === "desc" ? "Newest" : "Oldest"})
+                    </span>
+                  </button>
+                </th>
                 <th className="py-2.5 px-3 text-left">Type</th>
                 <th className="py-2.5 px-3 text-left">Sanction Order</th>
-                <th className="py-2.5 px-3 text-left">HOA / Allotment IDs</th>
+                <th className="py-2.5 px-3 text-left">HOA / GP / FTOs</th>
+                <th className="py-2.5 px-3 text-left">Bill &amp; File Status</th>
                 <th className="py-2.5 px-3 text-right">Amount</th>
                 <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
@@ -627,8 +895,44 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                   <ColumnFilterInput
                     value={colFilters.hoa}
                     onChange={(v) => { setColFilters((c) => ({ ...c, hoa: v })); setPage(1); }}
-                    placeholder="HOA / ID..."
+                    placeholder="HOA / GP / FTO..."
                   />
+                </th>
+                <th className="py-1.5 px-2">
+                  <div className="space-y-1">
+                    <select
+                      aria-label="Filter by Bill Status"
+                      value={billStatusFilter}
+                      onChange={(e) => {
+                        setBillStatusFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-700"
+                    >
+                      <option value="">Bill: All</option>
+                      {BILL_STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>
+                          Bill: {st}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Filter by File Preparation Status"
+                      value={filePrepFilter}
+                      onChange={(e) => {
+                        setFilePrepFilter(e.target.value);
+                        setPage(1);
+                      }}
+                      className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-700"
+                    >
+                      <option value="">File: All</option>
+                      {FILE_PREP_STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>
+                          File: {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </th>
                 <th className="py-1.5 px-2">
                   <ColumnFilterInput
@@ -644,7 +948,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {visibleBills.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
+                  <td colSpan={8} className="py-10 text-center text-slate-400">
                     {bills.length === 0 ? "No bills recorded for this Financial Year." : "No bills match your search/column filters."}
                   </td>
                 </tr>
@@ -689,6 +993,11 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                       >
                         {billTypes.find((type) => type.code === b.bill_type)?.display_name ?? b.bill_type}
                       </span>
+                      {b.vbgramg_bill_type && (
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          {b.vbgramg_bill_type}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-xs">
                       <div className="font-mono">{b.sanction_order_no || "—"}</div>
@@ -696,9 +1005,69 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-xs">
                       <div className="font-mono text-slate-800">{b.hoa_accounting}</div>
-                      <div className="text-slate-500 font-mono text-[11px]">
-                        IDs: {b.allotment_keys_csv || "—"} ({b.beneficiary_count} payee)
+                      <div className="text-slate-500 text-[11px]">
+                        {b.gp_name ? <span className="font-semibold text-slate-700">{b.gp_name} · </span> : null}
+                        <span className="font-mono">IDs: {b.allotment_keys_csv || "—"} ({b.beneficiary_count} payee)</span>
                       </div>
+                      {b.fto_count > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-semibold text-emerald-800">
+                            {b.fto_count} FTO(s):
+                          </span>
+                          {splitFtoCsv(b.fto_numbers_csv).map((fto, idx) => (
+                            <span
+                              key={`${b.bill_id}-fto-${idx}`}
+                              className="inline-block rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-900 border border-emerald-200"
+                            >
+                              {fto}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-xs space-y-1">
+                      {supportsBillAndFileStatus(b.bill_type) ? (
+                        <>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                b.bill_status === "Passed"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : b.bill_status === "Submitted"
+                                  ? "bg-sky-100 text-sky-800"
+                                  : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {b.bill_status || "Prepared"}
+                            </span>
+                            {b.bill_status_updated_at && (
+                              <span className="text-[10px] text-slate-400">
+                                {formatDateDDMMYYYY(b.bill_status_updated_at)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                b.file_prep_status === "Done"
+                                  ? "bg-teal-100 text-teal-800"
+                                  : b.file_prep_status === "Send Today"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-50 text-rose-700"
+                              }`}
+                            >
+                              File: {b.file_prep_status || "Pending"}
+                            </span>
+                            {b.file_prep_status_updated_at && (
+                              <span className="text-[10px] text-slate-400">
+                                {formatDateDDMMYYYY(b.file_prep_status_updated_at)}
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                       {formatINR(b.total_amount)}
@@ -780,6 +1149,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           activeFilterCount={activeColFilterCount}
           onClearFilters={() => {
             setColFilters({ bill: "", type: "", sanction: "", hoa: "", amount: "" });
+            setBillStatusFilter("");
+            setFilePrepFilter("");
             setPage(1);
           }}
         />

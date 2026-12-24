@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { BillAuditEvent, BillDetail } from "../types/wbifms";
 import { formatINR } from "../utils/format";
+import { supportsBillAndFileStatus } from "../utils/vbgramg";
 
 interface BillAuditHistoryModalProps {
   billId: number;
@@ -17,14 +18,33 @@ function Snapshot({ bill }: { bill: BillDetail | null }) {
   }
   return (
     <div className="space-y-1 text-xs text-slate-700">
-      <p><strong>{bill.bill_no}</strong> · {bill.financial_year} · {bill.bill_type}</p>
-      <p>Bill date: {bill.bill_date} · HOA: {bill.hoa_accounting}</p>
+      <p>
+        <strong>{bill.bill_no}</strong> · {bill.financial_year} · {bill.bill_type}
+        {bill.vbgramg_bill_type ? ` (${bill.vbgramg_bill_type})` : ""}
+      </p>
+      <p>
+        Bill date: {bill.bill_date} · HOA: {bill.hoa_accounting}
+        {bill.gp_name ? ` · GP: ${bill.gp_name}` : ""}
+      </p>
+      {supportsBillAndFileStatus(bill.bill_type) && (
+        <p>
+          Bill Status: <strong>{bill.bill_status || "Prepared"}</strong>
+          {bill.bill_status_updated_at ? ` (changed ${bill.bill_status_updated_at})` : ""} ·{" "}
+          File Prep: <strong>{bill.file_prep_status || "Pending"}</strong>
+          {bill.file_prep_status_updated_at ? ` (changed ${bill.file_prep_status_updated_at})` : ""}
+        </p>
+      )}
       <p>Gross: {formatINR(bill.total_amount)} · Net: {formatINR(bill.net_amount)}</p>
       <p>
         Deductions: IT {formatINR(bill.it_deduction)}, CESS {formatINR(bill.cess_deduction)},
         CGST {formatINR(bill.cgst_deduction)}, SGST {formatINR(bill.sgst_deduction)},
         SD {formatINR(bill.sd_deduction)}
       </p>
+      {bill.ftos && bill.ftos.length > 0 && (
+        <p className="font-mono text-[11px] text-emerald-800">
+          FTOs ({bill.ftos.length}): {bill.ftos.map((f) => `${f.fto_no} (${formatINR(f.fto_amount)})`).join(", ")}
+        </p>
+      )}
       <ul className="max-h-24 overflow-y-auto list-disc pl-4">
         {bill.beneficiaries.map((item, index) => (
           <li key={`${item.id}-${index}`}>{item.beneficiary_name}: {formatINR(item.amount)}</li>

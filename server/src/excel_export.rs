@@ -1,8 +1,8 @@
 use crate::models::{
-    AllotmentRecord, BillDeductionsReportRow, BillSummary, EmdBeneficiaryReportRow,
+    AllotmentRecord, BillDeductionsReportRow, BillDetail, BillSummary, EmdBeneficiaryReportRow,
     HoaClosingBalance, PbaBeneficiaryReportRow, WbjitMgnregaReport,
 };
-use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Formula, Workbook};
+use rust_xlsxwriter::{Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Formula, Workbook};
 
 const INR_EXCEL_FMT: &str = r###"[>=10000000]"₹"##\,##\,##\,##0.00;[>=100000]"₹"##\,##\,##0.00;"₹"#,##0.00"###;
 
@@ -870,4 +870,208 @@ pub fn export_bill_register_bytes(
     workbook
         .save_to_buffer()
         .map_err(|e| format!("Failed generating Bill Register Excel: {}", e))
+}
+
+fn parse_naive_date_flex(raw: &str) -> Option<chrono::NaiveDate> {
+    let trimmed = raw.trim();
+    for fmt in ["%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"] {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(trimmed, fmt) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// Exports selected bills in the exact VB-G RAM-G `BILL DATA` Excel format:
+/// - Date columns (`BILL DATE`, `SANCTION DATE`) stored as Excel dates formatted `dd"-"mm"-"yyyy`
+/// - Amount columns (`FTO AMOUNT`, `BILL AMOUNT`) formatted as currency
+/// - All other fields stored in text mode (`@`)
+pub fn export_vbgramg_bills_excel_bytes(bills: &[BillDetail]) -> Result<Vec<u8>, String> {
+    use chrono::Datelike;
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name("BILL DATA").map_err(|e| e.to_string())?;
+    sheet.set_freeze_panes(1, 0).map_err(|e| e.to_string())?;
+
+    let header_fmt = Format::new()
+        .set_bold()
+        .set_font_size(11)
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap()
+        .set_num_format("@");
+
+    let text_fmt = Format::new()
+        .set_font_size(11)
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap()
+        .set_num_format("@");
+
+    let date_fmt = Format::new()
+        .set_font_size(11)
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_num_format(r#"dd"-"mm"-"yyyy"#);
+
+    let curr_fmt = Format::new()
+        .set_font_size(11)
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Right)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_num_format(INR_EXCEL_FMT);
+
+    let headers = [
+        ("SL NO", 9.0),
+        ("BILL NUMBER", 16.0),
+        ("BILL DATE", 14.0),
+        ("SANCTION NUMBER", 16.0),
+        ("SANCTION DATE", 14.0),
+        ("GP NAME", 18.0),
+        ("HOA", 28.0),
+        ("FTO NUMBER", 26.0),
+        ("FTO AMOUNT", 16.0),
+        ("STATUS", 14.0),
+        ("BILL AMOUNT", 16.0),
+        ("FILE PREPARATION STATUS", 22.0),
+    ];
+    for (col, (title, width)) in headers.iter().enumerate() {
+        sheet
+            .write_string_with_format(0, col as u16, *title, &header_fmt)
+            .map_err(|e| e.to_string())?;
+        sheet
+            .set_column_width(col as u16, *width)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mut ordered: Vec<&BillDetail> = bills.iter().collect();
+    ordered.sort_by(|a, b| {
+        let da = parse_naive_date_flex(&a.bill_date);
+        let db = parse_naive_date_flex(&b.bill_date);
+        da.cmp(&db)
+            .then_with(|| a.sanction_order_no.cmp(&b.sanction_order_no))
+            .then_with(|| a.bill_no.cmp(&b.bill_no))
+    });
+
+    let write_date_cell = |sheet: &mut rust_xlsxwriter::Worksheet,
+                           r: u32,
+                           c: u16,
+                           raw: &str|
+     -> Result<(), String> {
+        if let Some(d) = parse_naive_date_flex(raw) {
+            if let Ok(dt) = ExcelDateTime::from_ymd(d.year() as u16, d.month() as u8, d.day() as u8)
+            {
+                sheet
+                    .write_datetime_with_format(r, c, &dt, &date_fmt)
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
+        sheet
+            .write_string_with_format(r, c, raw, &text_fmt)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+
+    let mut r: u32 = 1;
+    let mut sl_no: usize = 1;
+    for b in ordered {
+        let gp_display = b.gp_name.trim().to_ascii_uppercase();
+        let status_display = if b.bill_status.trim().is_empty() {
+            "PREPARED".to_string()
+        } else {
+            b.bill_status.trim().to_ascii_uppercase()
+        };
+        let file_status_display = if b.file_prep_status.trim().is_empty() {
+            "PENDING".to_string()
+        } else {
+            b.file_prep_status.trim().to_ascii_uppercase()
+        };
+
+        if b.ftos.is_empty() {
+            sheet
+                .write_string_with_format(r, 0, sl_no.to_string(), &text_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 1, &b.bill_no, &text_fmt)
+                .map_err(|e| e.to_string())?;
+            write_date_cell(sheet, r, 2, &b.bill_date)?;
+            sheet
+                .write_string_with_format(r, 3, &b.sanction_order_no, &text_fmt)
+                .map_err(|e| e.to_string())?;
+            write_date_cell(sheet, r, 4, &b.sanction_date)?;
+            sheet
+                .write_string_with_format(r, 5, &gp_display, &text_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 6, &b.hoa_accounting, &text_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 7, "", &text_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet.write_blank(r, 8, &curr_fmt).map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 9, &status_display, &text_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_number_with_format(r, 10, b.total_amount, &curr_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 11, &file_status_display, &text_fmt)
+                .map_err(|e| e.to_string())?;
+            r += 1;
+            sl_no += 1;
+        } else {
+            for (fto_idx, fto) in b.ftos.iter().enumerate() {
+                sheet
+                    .write_string_with_format(r, 0, sl_no.to_string(), &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                sheet
+                    .write_string_with_format(r, 1, &b.bill_no, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                write_date_cell(sheet, r, 2, &b.bill_date)?;
+                sheet
+                    .write_string_with_format(r, 3, &b.sanction_order_no, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                write_date_cell(sheet, r, 4, &b.sanction_date)?;
+                sheet
+                    .write_string_with_format(r, 5, &gp_display, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                sheet
+                    .write_string_with_format(r, 6, &b.hoa_accounting, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                sheet
+                    .write_string_with_format(r, 7, &fto.fto_no, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                sheet
+                    .write_number_with_format(r, 8, fto.fto_amount, &curr_fmt)
+                    .map_err(|e| e.to_string())?;
+                sheet
+                    .write_string_with_format(r, 9, &status_display, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                if fto_idx == 0 {
+                    sheet
+                        .write_number_with_format(r, 10, b.total_amount, &curr_fmt)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    sheet
+                        .write_blank(r, 10, &curr_fmt)
+                        .map_err(|e| e.to_string())?;
+                }
+                sheet
+                    .write_string_with_format(r, 11, &file_status_display, &text_fmt)
+                    .map_err(|e| e.to_string())?;
+                r += 1;
+                sl_no += 1;
+            }
+        }
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating VB-G RAM-G Excel: {}", e))
 }

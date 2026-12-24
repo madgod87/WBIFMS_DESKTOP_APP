@@ -21,6 +21,7 @@ import type {
   BillType,
   BillTypeConfig,
   HoaMaster,
+  VbgramgFtoSyncSummary,
 } from "../types/wbifms";
 import {
   currentIndianFY,
@@ -29,6 +30,8 @@ import {
   sanitizeHoaClient,
   todayDDMMYYYY,
 } from "../utils/format";
+import { VbgramgBulkEntrySection } from "./VbgramgBulkEntrySection";
+import { supportsBillAndFileStatus } from "../utils/vbgramg";
 
 interface BillEntryViewProps {
   financialYear: string;
@@ -72,7 +75,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [billDate, setBillDate] = useState(todayDDMMYYYY());
   const [sanctionOrderNo, setSanctionOrderNo] = useState("");
   const [sanctionDate, setSanctionDate] = useState(todayDDMMYYYY());
+  const [sanctionDateSynced, setSanctionDateSynced] = useState(true);
   const [purposeText, setPurposeText] = useState("");
+  const [ftoSyncSummary, setFtoSyncSummary] = useState<VbgramgFtoSyncSummary | null>(null);
+  const [ftoSyncing, setFtoSyncing] = useState(false);
   const [itDeduction, setItDeduction] = useState(0);
   const [cessDeduction, setCessDeduction] = useState(0);
   const [cgstDeduction, setCgstDeduction] = useState(0);
@@ -96,8 +102,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [batchSummary, setBatchSummary] = useState<BatchBillImportSummary | null>(null);
 
   const stdExcelRef = useRef<HTMLInputElement | null>(null);
+  const ftoExcelRef = useRef<HTMLInputElement | null>(null);
   const emdExcelRef = useRef<HTMLInputElement | null>(null);
   const pbaExcelRef = useRef<HTMLInputElement | null>(null);
+  const isVbgramg = billType === "MGNREGA";
 
   useEffect(() => {
     api.listHoas().then(setHoas).catch(() => {});
@@ -210,6 +218,27 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const autoMatchSingleAllotment = () => {
     if (charges.length === 1 && beneficiaryTotal > 0) {
       setCharges([{ ...charges[0], amount_charged: beneficiaryTotal }]);
+    }
+  };
+
+  const handleVbgramgFtoSync = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setFtoSyncing(true);
+    setFtoSyncSummary(null);
+    try {
+      const res = await api.uploadVbgramgFtoExcel(file, fy);
+      setFtoSyncSummary(res);
+      onBillCreated();
+      onNotify(
+        `VB-G RAM-G Excel synced: ${res.matched_bills} existing bill(s) updated, ${res.added_bills} missing bill(s) added, ${res.ftos_written} FTO(s) saved.`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(`VB-G RAM-G Excel sync failed: ${String(err)}`, "error");
+    } finally {
+      setFtoSyncing(false);
     }
   };
 
@@ -353,6 +382,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         hoa_accounting: selectedHoa,
         financial_year: fy.trim(),
         purpose_text: purposeText.trim(),
+        gp_name: "",
+        vbgramg_bill_type: "",
+        bill_status: supportsBillAndFileStatus(billType) ? "Prepared" : "",
+        file_prep_status: supportsBillAndFileStatus(billType) ? "Pending" : "",
         it_deduction: Number(itDeduction) || 0,
         cess_deduction: Number(cessDeduction) || 0,
         cgst_deduction: Number(cgstDeduction) || 0,
@@ -362,6 +395,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
           ...b,
           amount: Number(b.amount) || 0,
         })),
+        ftos: [],
         allotment_charges: charges
           .filter((c) => c.allotment_key && Number(c.amount_charged) > 0)
           .map((c) => ({
@@ -399,12 +433,12 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       setBillNo("");
       setSanctionOrderNo("");
       setPurposeText("");
+      setBeneficiaries([emptyBeneficiary()]);
       setItDeduction(0);
       setCessDeduction(0);
       setCgstDeduction(0);
       setSgstDeduction(0);
       setSdDeduction(0);
-      setBeneficiaries([emptyBeneficiary()]);
       setCharges([
         {
           allotment_key: refreshed[0]?.allotment_key ?? "",
@@ -459,6 +493,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
               onClick={() => {
                 setBillType(type.code);
                 setBatchSummary(null);
+                setFtoSyncSummary(null);
               }}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                 billType === type.code
@@ -525,8 +560,45 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                 <Upload className="w-3.5 h-3.5" />
                 {batchUploading ? "Importing..." : "Upload Batch Excel"}
               </button>
+              {isVbgramg && (
+                <>
+                  <input
+                    ref={ftoExcelRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleVbgramgFtoSync}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={ftoSyncing}
+                    onClick={() => ftoExcelRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg disabled:opacity-50"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    {ftoSyncing ? "Syncing FTOs..." : "Sync VB-G RAM-G FTO Excel"}
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {ftoSyncSummary && (
+            <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 text-xs text-indigo-950 flex items-center justify-between gap-2">
+              <span>
+                FTO Excel sync complete: <strong>{ftoSyncSummary.matched_bills}</strong> existing bill(s) updated,{" "}
+                <strong>{ftoSyncSummary.added_bills}</strong> missing bill(s) added,{" "}
+                <strong>{ftoSyncSummary.ftos_written}</strong> FTO(s) saved.
+              </span>
+              <button
+                type="button"
+                onClick={() => setFtoSyncSummary(null)}
+                className="underline text-indigo-800"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {batchSummary && (
             <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900 space-y-1">
@@ -554,6 +626,22 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* Dedicated VB-G RAM-G Bill Entry Section */}
+      {isVbgramg && (
+        <VbgramgBulkEntrySection
+          hoas={hoas}
+          financialYear={fy}
+          initialHoa={selectedHoa}
+          onNotify={onNotify}
+          onBillsCreated={(createdBills) => {
+            if (createdBills && createdBills.length > 0) {
+              setLastCreatedBill(createdBills[createdBills.length - 1]);
+            }
+            onBillCreated();
+          }}
+        />
       )}
 
       {/* Post-save quick action bar */}
@@ -587,6 +675,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         </div>
       )}
 
+      {!isVbgramg && (
       <form
         onKeyDown={handleEnterNext}
         onSubmit={(e) => handleSubmit(e, true)}
@@ -678,7 +767,13 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
               <input
                 required
                 value={billDate}
-                onChange={(e) => setBillDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBillDate(val);
+                  if (sanctionDateSynced) {
+                    setSanctionDate(val);
+                  }
+                }}
                 placeholder="DD/MM/YYYY"
                 className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
               />
@@ -704,7 +799,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
               <input
                 required
                 value={sanctionDate}
-                onChange={(e) => setSanctionDate(e.target.value)}
+                onChange={(e) => {
+                  setSanctionDate(e.target.value);
+                  setSanctionDateSynced(false);
+                }}
                 placeholder="DD/MM/YYYY"
                 className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
               />
@@ -740,7 +838,9 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div>
             <h3 className="font-semibold text-slate-800 text-sm">Bill Deductions</h3>
-            <p className="text-xs text-slate-500">Gross is the total of the description/payee amounts. Enter deductions in rupees; SD is optional.</p>
+            <p className="text-xs text-slate-500">
+              Gross is the total of the description/payee amounts. Enter deductions in rupees; SD is optional.
+            </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
@@ -1262,6 +1362,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
           </div>
         </div>
       </form>
+      )}
     </div>
   );
 };

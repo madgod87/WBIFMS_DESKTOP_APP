@@ -2,20 +2,23 @@ use crate::access_import::{import_access_csvs, import_access_file};
 use crate::bill_excel::{
     import_standard_batch_excel, parse_emd_excel_with_deductions, parse_pba_excel_with_deductions,
     sample_batch_excel_for_bill_type, sample_emd_rows_excel, sample_pba_rows_excel,
+    sync_vbgramg_fto_excel,
 };
 use crate::db;
 use crate::excel_export::{
     export_bill_deductions_bytes, export_bill_register_bytes, export_closing_balance_bytes,
-    export_emd_beneficiaries_bytes, export_pba_beneficiaries_bytes, export_wbjit_mgnrega_bytes,
+    export_emd_beneficiaries_bytes, export_pba_beneficiaries_bytes, export_vbgramg_bills_excel_bytes,
+    export_wbjit_mgnrega_bytes,
 };
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
     AssignAllotmentRequest, BatchBillImportSummary, BillAuditEvent, BillDeductionsReportRow,
-    BillDetail, BillSummary, BillTypeConfig, CreateBillRequest, DashboardStats,
-    DatabaseRestoreSummary, DatabaseStatus, DeactivateBillTypeRequest, DeleteAllDataResult,
-    EmdBeneficiaryReportRow, ExcelRowsParseResult, HoaClosingBalance, HoaMaster,
-    ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow, PdfParsePreview,
-    SanctionPdfResult, TypstStatus, UpdateAllotmentRequest, UpdateBillRequest, WbjitMgnregaReport,
+    BillDetail, BillSummary, BillTypeConfig, BulkUpdateBillStatusRequest, CreateBillRequest,
+    DashboardStats, DatabaseRestoreSummary, DatabaseStatus, DeactivateBillTypeRequest,
+    DeleteAllDataResult, EmdBeneficiaryReportRow, ExcelRowsParseResult, HoaClosingBalance,
+    HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
+    PdfParsePreview, SanctionPdfResult, TypstStatus, UpdateAllotmentRequest, UpdateBillRequest,
+    VbgramgFtoSyncSummary, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
 use crate::rupees_to_words::rupees_to_words;
@@ -183,6 +186,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/bills/assign-allotment",
             post(assign_allotment_to_bills),
         )
+        .route("/api/bills/bulk-status", post(bulk_update_bill_statuses))
+        .route(
+            "/api/bills/import-vbgramg-excel",
+            post(upload_vbgramg_fto_excel),
+        )
+        .route("/api/export/vbgramg-bills", post(export_vbgramg_bills_excel))
         .route("/api/bills/{bill_id}/history", get(list_bill_audit_history))
         .route(
             "/api/bills/{bill_id}/history/{event_id}/undo",
@@ -675,6 +684,49 @@ async fn assign_allotment_to_bills(
     .await
 }
 
+async fn bulk_update_bill_statuses(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<BulkUpdateBillStatusRequest>,
+) -> ApiResult<ReassignBillTypesResult> {
+    run_db(state, move |conn, _| {
+        db::bulk_update_bill_statuses(conn, &payload)
+            .map(|updated_count| Json(ReassignBillTypesResult { updated_count }))
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ExportVbgramgBillsPayload {
+    bill_ids: Vec<i64>,
+}
+
+async fn export_vbgramg_bills_excel(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<ExportVbgramgBillsPayload>,
+) -> Result<Response, (StatusCode, String)> {
+    if payload.bill_ids.is_empty() {
+        return Err(db_err("Select at least one bill to export.".into()));
+    }
+    let bill_ids = payload.bill_ids;
+    let details = run_db(state, move |conn, _| {
+        let mut out = Vec::with_capacity(bill_ids.len());
+        for id in bill_ids {
+            out.push(db::get_bill_detail(conn, id).map_err(db_err)?);
+        }
+        Ok(out)
+    })
+    .await?;
+    let bytes = run_blocking(move || export_vbgramg_bills_excel_bytes(&details).map_err(internal_err))
+        .await?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("VBGRAMG_Bills_{}.xlsx", stamp),
+    )
+}
+
 async fn list_bill_audit_history(
     State(state): State<Arc<AppState>>,
     Path(bill_id): Path<i64>,
@@ -765,6 +817,24 @@ async fn upload_standard_batch_excel(
             &fields.file_name,
             fields.default_fy.as_deref(),
             fields.bill_type.as_deref(),
+        )
+        .map(Json)
+        .map_err(db_err)
+    })
+    .await
+}
+
+async fn upload_vbgramg_fto_excel(
+    State(state): State<Arc<AppState>>,
+    multipart: Multipart,
+) -> ApiResult<VbgramgFtoSyncSummary> {
+    let fields = read_uploaded_excel_fields(multipart).await?;
+    run_db(state, move |conn, _| {
+        sync_vbgramg_fto_excel(
+            conn,
+            &fields.bytes,
+            &fields.file_name,
+            fields.default_fy.as_deref(),
         )
         .map(Json)
         .map_err(db_err)
@@ -2025,6 +2095,7 @@ mod tests {
         assert_eq!(rename_fy.status(), StatusCode::OK);
 
         let del_fy = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::DELETE)
@@ -2036,6 +2107,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del_fy.status(), StatusCode::NO_CONTENT);
+
+        // Create VB-G RAM-G bill, bulk-update statuses, and export VB-G RAM-G Excel
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/bills")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{
+                            "bill_no": "0100999888",
+                            "bill_date": "24/12/2026",
+                            "bill_type": "MGNREGA",
+                            "sanction_order_no": "7100",
+                            "sanction_date": "24/12/2026",
+                            "hoa_accounting": "40-2505-02-101-011-00-31-02-V",
+                            "financial_year": "2026-2027",
+                            "purpose_text": "VB-G RAM-G Wage Bill Payment",
+                            "gp_name": "ASANNAGAR",
+                            "vbgramg_bill_type": "Wage Bill",
+                            "it_deduction": 0,
+                            "cess_deduction": 0,
+                            "cgst_deduction": 0,
+                            "sgst_deduction": 0,
+                            "sd_deduction": 0,
+                            "beneficiaries": [{"beneficiary_name": "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat", "amount": 2500, "grn_number": "", "challan_no": "", "challan_date": ""}],
+                            "ftos": [{"fto_no": "202612240001", "fto_amount": 2500}],
+                            "allotment_charges": [],
+                            "allow_overdraft": false
+                        }"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let created_bytes = axum::body::to_bytes(create_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let created: BillDetail = serde_json::from_slice(&created_bytes).unwrap();
+        assert_eq!(created.bill_status, "Prepared");
+        assert_eq!(created.file_prep_status, "Pending");
+
+        let bulk_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/bills/bulk-status")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"bill_ids":[{}],"bill_status":"Submitted","file_prep_status":"Send Today"}}"#,
+                        created.bill_id
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bulk_resp.status(), StatusCode::OK);
+
+        let export_resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/export/vbgramg-bills")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(r#"{{"bill_ids":[{}]}}"#, created.bill_id)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(export_resp.status(), StatusCode::OK);
+        let xlsx_bytes = axum::body::to_bytes(export_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(xlsx_bytes.starts_with(b"PK"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

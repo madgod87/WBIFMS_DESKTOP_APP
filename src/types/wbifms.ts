@@ -148,6 +148,25 @@ export interface BillTypeConfig {
   template_source: string;
 }
 
+export interface BillFtoInput {
+  fto_no: string;
+  fto_amount: number;
+}
+
+export interface BillFtoRow extends BillFtoInput {
+  id: number;
+  bill_id: number;
+}
+
+export type BillStatus = "Prepared" | "Submitted" | "Passed";
+export type FilePrepStatus = "Pending" | "Send Today" | "Done";
+export type VbgramgBillType =
+  | "Wage Bill"
+  | "SSK Bill"
+  | "Skilled Labour Bill"
+  | "Materials Bill"
+  | "Admin Bill";
+
 export interface CreateBillRequest {
   bill_no: string;
   bill_date: string;
@@ -157,12 +176,17 @@ export interface CreateBillRequest {
   hoa_accounting: string;
   financial_year: string;
   purpose_text: string;
+  gp_name?: string;
+  vbgramg_bill_type?: string;
+  bill_status?: string;
+  file_prep_status?: string;
   it_deduction: number;
   cess_deduction: number;
   cgst_deduction: number;
   sgst_deduction: number;
   sd_deduction: number;
   beneficiaries: BeneficiaryInput[];
+  ftos?: BillFtoInput[];
   allotment_charges: BillAllotmentChargeInput[];
   allow_overdraft: boolean;
 }
@@ -183,6 +207,12 @@ export interface BillSummary {
   hoa_description: string;
   financial_year: string;
   purpose_text: string;
+  gp_name: string;
+  vbgramg_bill_type: string;
+  bill_status: string;
+  file_prep_status: string;
+  bill_status_updated_at: string;
+  file_prep_status_updated_at: string;
   total_amount: number;
   it_deduction: number;
   cess_deduction: number;
@@ -191,6 +221,8 @@ export interface BillSummary {
   sd_deduction: number;
   net_amount: number;
   beneficiary_count: number;
+  fto_count: number;
+  fto_numbers_csv: string;
   allotment_keys_csv: string;
   created_at: string;
 }
@@ -206,6 +238,12 @@ export interface BillDetail {
   hoa_description: string;
   financial_year: string;
   purpose_text: string;
+  gp_name: string;
+  vbgramg_bill_type: string;
+  bill_status: string;
+  file_prep_status: string;
+  bill_status_updated_at: string;
+  file_prep_status_updated_at: string;
   total_amount: number;
   it_deduction: number;
   cess_deduction: number;
@@ -215,8 +253,17 @@ export interface BillDetail {
   net_amount: number;
   total_amount_words: string;
   beneficiaries: BeneficiaryRow[];
+  ftos: BillFtoRow[];
   allotment_charges: BillAllotmentChargeRow[];
   created_at: string;
+}
+
+export interface VbgramgFtoSyncSummary {
+  matched_bills: number;
+  added_bills: number;
+  ftos_written: number;
+  unmatched_db_bills: number;
+  warnings: string[];
 }
 
 export interface BillAuditEvent {

@@ -3,11 +3,22 @@ import { api } from "../api/client";
 import type {
   AllotmentRecord,
   BillDetail,
+  BillFtoInput,
   BillTypeConfig,
   CreateBillRequest,
   HoaMaster,
 } from "../types/wbifms";
-import { formatINR } from "../utils/format";
+import { formatDateDDMMYYYY, formatINR } from "../utils/format";
+import {
+  BILL_STATUS_OPTIONS,
+  FILE_PREP_STATUS_OPTIONS,
+  normalizeDisplayFtoRows,
+  sumFtoAmounts,
+  supportsBillAndFileStatus,
+  VBGRAMG_BILL_TYPES,
+  VBGRAMG_GP_NAMES,
+} from "../utils/vbgramg";
+import { FtoSpreadsheetGrid } from "./FtoSpreadsheetGrid";
 
 interface BillEditModalProps {
   bill: BillDetail;
@@ -41,6 +52,10 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
     hoa_accounting: bill.hoa_accounting,
     financial_year: bill.financial_year,
     purpose_text: bill.purpose_text,
+    gp_name: bill.gp_name || "",
+    vbgramg_bill_type: bill.vbgramg_bill_type || "",
+    bill_status: bill.bill_status || "Prepared",
+    file_prep_status: bill.file_prep_status || "Pending",
     it_deduction: bill.it_deduction,
     cess_deduction: bill.cess_deduction,
     cgst_deduction: bill.cgst_deduction,
@@ -53,6 +68,10 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
       challan_no,
       challan_date,
     })),
+    ftos: normalizeDisplayFtoRows(
+      (bill.ftos || []).map((f) => ({ fto_no: f.fto_no, fto_amount: f.fto_amount })),
+      10
+    ),
     allotment_charges: bill.allotment_charges.map(({ allotment_key, amount_charged }) => ({
       allotment_key,
       amount_charged,
@@ -96,7 +115,26 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
     event.preventDefault();
     setSaving(true);
     try {
-      const saved = await api.updateBill({ original_bill_id: bill.bill_id, bill: form });
+      const cleanFtos = (form.ftos || [])
+        .filter((f) => f.fto_no.trim() !== "" && (Number(f.fto_amount) || 0) > 0)
+        .map((f) => ({
+          fto_no: f.fto_no.trim(),
+          fto_amount: Math.round((Number(f.fto_amount) || 0) * 100) / 100,
+        }));
+      const isWage = form.vbgramg_bill_type === "Wage Bill";
+      const usesStatus = supportsBillAndFileStatus(form.bill_type);
+      const payload: CreateBillRequest = {
+        ...form,
+        bill_status: usesStatus ? form.bill_status || "Prepared" : "",
+        file_prep_status: usesStatus ? form.file_prep_status || "Pending" : "",
+        it_deduction: isWage ? 0 : form.it_deduction,
+        cess_deduction: isWage ? 0 : form.cess_deduction,
+        cgst_deduction: isWage ? 0 : form.cgst_deduction,
+        sgst_deduction: isWage ? 0 : form.sgst_deduction,
+        sd_deduction: isWage ? 0 : form.sd_deduction,
+        ftos: cleanFtos,
+      };
+      const saved = await api.updateBill({ original_bill_id: bill.bill_id, bill: payload });
       onSaved(saved);
     } catch (err) {
       onNotify(`Bill update failed: ${String(err)}`, "error");
@@ -108,6 +146,12 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
   const typeChanged = form.bill_type !== bill.bill_type;
   const isEmdBill =
     billTypes.find((type) => type.code === form.bill_type)?.entry_mode === "EMD";
+  const isVbgramgBill =
+    form.bill_type === "MGNREGA" ||
+    Boolean(form.gp_name) ||
+    Boolean(form.vbgramg_bill_type) ||
+    (bill.ftos && bill.ftos.length > 0);
+  const isWageBill = form.vbgramg_bill_type === "Wage Bill";
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Edit bill">
@@ -163,11 +207,101 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
                 ))}
               </select>
             </label>
+            {supportsBillAndFileStatus(form.bill_type) && (
+              <>
+                <label className="text-xs font-medium text-slate-700">
+                  Bill Status {bill.bill_status_updated_at ? `(${formatDateDDMMYYYY(bill.bill_status_updated_at)})` : ""}
+                  <select
+                    value={form.bill_status || "Prepared"}
+                    onChange={(e) => update("bill_status", e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {BILL_STATUS_OPTIONS.map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  File Prep Status {bill.file_prep_status_updated_at ? `(${formatDateDDMMYYYY(bill.file_prep_status_updated_at)})` : ""}
+                  <select
+                    value={form.file_prep_status || "Pending"}
+                    onChange={(e) => update("file_prep_status", e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {FILE_PREP_STATUS_OPTIONS.map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+            {isVbgramgBill && (
+              <>
+                <label className="text-xs font-medium text-slate-700">
+                  VB-G RAM-G Bill Type
+                  <select
+                    value={form.vbgramg_bill_type || ""}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setForm((cur) => ({
+                        ...cur,
+                        vbgramg_bill_type: next,
+                        ...(next === "Wage Bill"
+                          ? { it_deduction: 0, cess_deduction: 0, cgst_deduction: 0, sgst_deduction: 0, sd_deduction: 0 }
+                          : {}),
+                      }));
+                    }}
+                    className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">-- Select --</option>
+                    {VBGRAMG_BILL_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700">
+                  GP Name
+                  <select
+                    value={form.gp_name || ""}
+                    onChange={(e) => update("gp_name", e.target.value)}
+                    className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">-- Select GP --</option>
+                    {VBGRAMG_GP_NAMES.map((gp) => (
+                      <option key={gp} value={gp}>{gp}</option>
+                    ))}
+                    {form.gp_name && !VBGRAMG_GP_NAMES.includes(form.gp_name) && (
+                      <option value={form.gp_name}>{form.gp_name}</option>
+                    )}
+                  </select>
+                </label>
+              </>
+            )}
           </div>
           {typeChanged && (
             <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
               Changing the bill type changes which template will be used for future PDF generation.
             </p>
+          )}
+
+          {isVbgramgBill && (
+            <section className="space-y-2">
+              <FtoSpreadsheetGrid
+                rows={(form.ftos || []) as BillFtoInput[]}
+                compact
+                onChange={(nextFtos) => {
+                  const total = sumFtoAmounts(nextFtos);
+                  setForm((cur) => ({
+                    ...cur,
+                    ftos: nextFtos,
+                    beneficiaries:
+                      total > 0 && cur.beneficiaries.length === 1
+                        ? [{ ...cur.beneficiaries[0], amount: total }]
+                        : cur.beneficiaries,
+                  }));
+                }}
+              />
+            </section>
           )}
 
           <section className="space-y-2">
@@ -272,21 +406,25 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
 
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">Deductions</h3>
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-              {([
-                ["IT", "it_deduction"],
-                ["CESS", "cess_deduction"],
-                ["CGST", "cgst_deduction"],
-                ["SGST", "sgst_deduction"],
-                ["SD (optional)", "sd_deduction"],
-              ] as const).map(([label, key]) => (
-                <label key={key} className="text-xs text-slate-700">
-                  {label}
-                  <input type="number" min="0" step="0.01" value={form[key]} onChange={(e) => update(key, Number(e.target.value) || 0)} className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg" />
-                </label>
-              ))}
-            </div>
-            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions {formatINR(deductions)} · Net {formatINR(gross - deductions)}</p>
+            {isWageBill ? (
+              <p className="text-xs text-emerald-700">Wage Bill: no deductions applicable.</p>
+            ) : (
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+                {([
+                  ["IT", "it_deduction"],
+                  ["CESS", "cess_deduction"],
+                  ["CGST", "cgst_deduction"],
+                  ["SGST", "sgst_deduction"],
+                  ["SD (optional)", "sd_deduction"],
+                ] as const).map(([label, key]) => (
+                  <label key={key} className="text-xs text-slate-700">
+                    {label}
+                    <input type="number" min="0" step="0.01" value={form[key]} onChange={(e) => update(key, Number(e.target.value) || 0)} className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg" />
+                  </label>
+                ))}
+              </div>
+            )}
+            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions {formatINR(isWageBill ? 0 : deductions)} · Net {formatINR(gross - (isWageBill ? 0 : deductions))}</p>
           </section>
         </div>
         <div className="flex justify-end gap-2 border-t px-5 py-4">

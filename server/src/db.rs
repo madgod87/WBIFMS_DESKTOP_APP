@@ -1,10 +1,11 @@
 use crate::models::{
     AllotmentImportSummary, AllotmentRecord, AppSettings, BeneficiaryRow, BillAllotmentChargeRow,
-    BillAuditEvent, BillDeductionsReportRow, BillDetail, BillSummary, BillTypeConfig,
-    CreateBillRequest, DashboardStats, DeactivateBillTypeRequest, DeleteAllDataResult,
-    EmdBeneficiaryReportRow, HoaClosingBalance, HoaMaster, ManualAllotmentInput,
-    ParsedAllotmentRow, PbaBeneficiaryReportRow, UpdateAllotmentRequest, UpdateBillRequest,
-    WbjitMgnregaBillRow, WbjitMgnregaGpRow, WbjitMgnregaHeadRow, WbjitMgnregaReport,
+    BillAuditEvent, BillDeductionsReportRow, BillDetail, BillFtoInput, BillFtoRow, BillSummary,
+    BillTypeConfig, BulkUpdateBillStatusRequest, CreateBillRequest, DashboardStats,
+    DeactivateBillTypeRequest, DeleteAllDataResult, EmdBeneficiaryReportRow, HoaClosingBalance,
+    HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
+    UpdateAllotmentRequest, UpdateBillRequest, WbjitMgnregaBillRow, WbjitMgnregaGpRow,
+    WbjitMgnregaHeadRow, WbjitMgnregaReport,
 };
 use crate::pdf_parser::sanitize_hoa;
 use crate::rupees_to_words::rupees_to_words;
@@ -59,6 +60,12 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             hoa_accounting TEXT NOT NULL,
             financial_year TEXT NOT NULL,
             purpose_text TEXT NOT NULL DEFAULT '',
+            gp_name TEXT NOT NULL DEFAULT '',
+            vbgramg_bill_type TEXT NOT NULL DEFAULT '',
+            bill_status TEXT NOT NULL DEFAULT '',
+            file_prep_status TEXT NOT NULL DEFAULT '',
+            bill_status_updated_at TEXT NOT NULL DEFAULT '',
+            file_prep_status_updated_at TEXT NOT NULL DEFAULT '',
             it_deduction REAL NOT NULL DEFAULT 0.0,
             cess_deduction REAL NOT NULL DEFAULT 0.0,
             cgst_deduction REAL NOT NULL DEFAULT 0.0,
@@ -147,6 +154,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     migrate_allotments_table_if_needed(&conn)?;
     migrate_bills_table_if_needed(&conn)?;
     migrate_bill_identity_if_needed(&conn)?;
+    migrate_bill_vbgramg_and_status_columns(&conn)?;
     seed_default_bill_types(&conn)?;
 
     conn.execute_batch(
@@ -609,6 +617,65 @@ fn migrate_bill_identity_if_needed(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn migrate_bill_vbgramg_and_status_columns(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(bills)")
+        .map_err(|e| e.to_string())?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let additions = [
+        ("gp_name", "TEXT NOT NULL DEFAULT ''"),
+        ("vbgramg_bill_type", "TEXT NOT NULL DEFAULT ''"),
+        ("bill_status", "TEXT NOT NULL DEFAULT ''"),
+        ("file_prep_status", "TEXT NOT NULL DEFAULT ''"),
+        ("bill_status_updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("file_prep_status_updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ];
+    for (col_name, col_def) in additions {
+        if !cols.iter().any(|c| c.eq_ignore_ascii_case(col_name)) {
+            conn.execute(
+                &format!("ALTER TABLE bills ADD COLUMN {} {}", col_name, col_def),
+                [],
+            )
+            .map_err(|e| format!("Failed adding {} to bills: {}", col_name, e))?;
+        }
+    }
+
+    // Clear statuses on non-(VB-G RAM-G / WBJIT) bills that received legacy defaults.
+    conn.execute(
+        "UPDATE bills
+         SET bill_status = '',
+             file_prep_status = '',
+             bill_status_updated_at = '',
+             file_prep_status_updated_at = ''
+         WHERE UPPER(TRIM(bill_type)) NOT IN ('MGNREGA', 'WBJIT_BILLS', 'WBJIT', 'VBGRAMG')
+           AND (bill_status != '' OR file_prep_status != '' OR bill_status_updated_at != '' OR file_prep_status_updated_at != '')",
+        [],
+    )
+    .map_err(|e| format!("Failed clearing statuses on non-status bills: {}", e))?;
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS bill_ftos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bill_id INTEGER NOT NULL,
+            fto_no TEXT NOT NULL,
+            fto_amount REAL NOT NULL DEFAULT 0.0,
+            FOREIGN KEY (bill_id) REFERENCES bills(bill_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_bill_ftos_bill_id
+            ON bill_ftos(bill_id);
+        ",
+    )
+    .map_err(|e| format!("Failed ensuring bill_ftos table: {}", e))?;
+
+    Ok(())
+}
+
 fn seed_default_bill_types(conn: &Connection) -> Result<(), String> {
     for (code, name, mode) in [
         ("STANDARD", "Standard", "STANDARD"),
@@ -964,10 +1031,43 @@ pub fn reassign_selected_bill_types(
         before_details.push(detail);
     }
 
+    let now_ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let target_uses_status = supports_bill_and_file_status(&target);
     for before in &before_details {
+        let (next_bs, next_fs, next_bs_ts, next_fs_ts) = if target_uses_status {
+            let bs = if before.bill_status.trim().is_empty() {
+                "Prepared".to_string()
+            } else {
+                before.bill_status.clone()
+            };
+            let fs = if before.file_prep_status.trim().is_empty() {
+                "Pending".to_string()
+            } else {
+                before.file_prep_status.clone()
+            };
+            let b_ts = if before.bill_status_updated_at.trim().is_empty() {
+                now_ts.clone()
+            } else {
+                before.bill_status_updated_at.clone()
+            };
+            let f_ts = if before.file_prep_status_updated_at.trim().is_empty() {
+                now_ts.clone()
+            } else {
+                before.file_prep_status_updated_at.clone()
+            };
+            (bs, fs, b_ts, f_ts)
+        } else {
+            (String::new(), String::new(), String::new(), String::new())
+        };
         tx.execute(
-            "UPDATE bills SET bill_type = ?1 WHERE bill_id = ?2",
-            params![target, before.bill_id],
+            "UPDATE bills SET
+                bill_type = ?1,
+                bill_status = ?2,
+                file_prep_status = ?3,
+                bill_status_updated_at = ?4,
+                file_prep_status_updated_at = ?5
+             WHERE bill_id = ?6",
+            params![target, next_bs, next_fs, next_bs_ts, next_fs_ts, before.bill_id],
         )
         .map_err(|error| {
             format!(
@@ -1190,6 +1290,7 @@ pub fn delete_all_data_with_backup(
         DELETE FROM bill_audit_history;
         DELETE FROM audit_events;
         DELETE FROM bill_allotment_map;
+        DELETE FROM bill_ftos;
         DELETE FROM beneficiaries;
         DELETE FROM bills;
         DELETE FROM allotments;
@@ -2152,13 +2253,46 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         }
     }
 
+    let now_ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let uses_status = supports_bill_and_file_status(&bill_type);
+    let (bill_status, file_prep_status, bill_status_updated_at, file_prep_status_updated_at) =
+        if uses_status {
+            (
+                normalize_bill_status(&req.bill_status)?,
+                normalize_file_prep_status(&req.file_prep_status)?,
+                now_ts.clone(),
+                now_ts,
+            )
+        } else {
+            (String::new(), String::new(), String::new(), String::new())
+        };
+    let vbgramg_bill_type = normalize_vbgramg_bill_type(&req.vbgramg_bill_type)?;
+    let clean_ftos: Vec<BillFtoInput> = req
+        .ftos
+        .iter()
+        .filter(|f| !f.fto_no.trim().is_empty() || f.fto_amount > 0.0)
+        .map(|f| BillFtoInput {
+            fto_no: f.fto_no.trim().to_string(),
+            fto_amount: round_money(f.fto_amount),
+        })
+        .collect();
+    for f in &clean_ftos {
+        if f.fto_no.is_empty() {
+            return Err("FTO Number cannot be blank when FTO Amount is provided.".into());
+        }
+        if !f.fto_amount.is_finite() || f.fto_amount < 0.0 {
+            return Err("FTO amounts must be finite and non-negative.".into());
+        }
+    }
+
     // Insert bill header
     tx.execute(
         "INSERT INTO bills (
             bill_no, bill_date, bill_type, sanction_order_no, sanction_date,
-            hoa_accounting, financial_year, purpose_text, it_deduction,
-            cess_deduction, cgst_deduction, sgst_deduction, sd_deduction
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            hoa_accounting, financial_year, purpose_text, gp_name, vbgramg_bill_type,
+            bill_status, file_prep_status, bill_status_updated_at, file_prep_status_updated_at,
+            it_deduction, cess_deduction, cgst_deduction, sgst_deduction, sd_deduction
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             bill_no,
             req.bill_date.trim(),
@@ -2168,6 +2302,12 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
             hoa,
             req.financial_year.trim(),
             req.purpose_text.trim(),
+            req.gp_name.trim(),
+            vbgramg_bill_type,
+            bill_status,
+            file_prep_status,
+            bill_status_updated_at,
+            file_prep_status_updated_at,
             round_money(req.it_deduction),
             round_money(req.cess_deduction),
             round_money(req.cgst_deduction),
@@ -2177,6 +2317,15 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
     )
     .map_err(|e| format!("Failed creating bill: {}", e))?;
     let bill_id = tx.last_insert_rowid();
+
+    // Insert FTOs
+    for f in &clean_ftos {
+        tx.execute(
+            "INSERT INTO bill_ftos (bill_id, fto_no, fto_amount) VALUES (?1, ?2, ?3)",
+            params![bill_id, f.fto_no, f.fto_amount],
+        )
+        .map_err(|e| format!("Failed inserting FTO {}: {}", f.fto_no, e))?;
+    }
 
     // Insert beneficiaries
     for b in &req.beneficiaries {
@@ -2379,6 +2528,10 @@ pub fn undo_bill_audit_history(
             hoa_accounting: before.hoa_accounting.clone(),
             financial_year: before.financial_year.clone(),
             purpose_text: before.purpose_text.clone(),
+            gp_name: before.gp_name.clone(),
+            vbgramg_bill_type: before.vbgramg_bill_type.clone(),
+            bill_status: before.bill_status.clone(),
+            file_prep_status: before.file_prep_status.clone(),
             it_deduction: before.it_deduction,
             cess_deduction: before.cess_deduction,
             cgst_deduction: before.cgst_deduction,
@@ -2393,6 +2546,14 @@ pub fn undo_bill_audit_history(
                     grn_number: beneficiary.grn_number.clone(),
                     challan_no: beneficiary.challan_no.clone(),
                     challan_date: beneficiary.challan_date.clone(),
+                })
+                .collect(),
+            ftos: before
+                .ftos
+                .iter()
+                .map(|fto| BillFtoInput {
+                    fto_no: fto.fto_no.clone(),
+                    fto_amount: fto.fto_amount,
                 })
                 .collect(),
             allotment_charges: before
@@ -2415,6 +2576,63 @@ pub fn undo_bill_audit_history(
     )
     .map_err(|error| format!("Failed marking bill change as undone: {}", error))?;
     Ok(restored)
+}
+
+pub fn supports_bill_and_file_status(bill_type: &str) -> bool {
+    matches!(
+        bill_type.trim().to_ascii_uppercase().as_str(),
+        "MGNREGA" | "WBJIT_BILLS" | "WBJIT" | "VBGRAMG"
+    )
+}
+
+pub fn normalize_bill_status(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "prepared" => Ok("Prepared".to_string()),
+        "submitted" => Ok("Submitted".to_string()),
+        "passed" => Ok("Passed".to_string()),
+        other => Err(format!(
+            "Invalid bill status '{}'. Expected Prepared, Submitted, or Passed.",
+            other
+        )),
+    }
+}
+
+pub fn normalize_file_prep_status(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "pending" => Ok("Pending".to_string()),
+        "send today" | "send_today" | "sendtoday" => Ok("Send Today".to_string()),
+        "done" => Ok("Done".to_string()),
+        other => Err(format!(
+            "Invalid file preparation status '{}'. Expected Pending, Send Today, or Done.",
+            other
+        )),
+    }
+}
+
+pub fn normalize_vbgramg_bill_type(raw: &str) -> Result<String, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(String::new()),
+        "wage bill" | "wage" => Ok("Wage Bill".to_string()),
+        "ssk bill" | "ssk" => Ok("SSK Bill".to_string()),
+        "skilled labour bill" | "skilled labour" | "skilled labor bill" | "skilled labor" => {
+            Ok("Skilled Labour Bill".to_string())
+        }
+        "materials bill" | "materials" | "material bill" | "material" => {
+            Ok("Materials Bill".to_string())
+        }
+        "admin bill" | "admin" => Ok("Admin Bill".to_string()),
+        other => Err(format!("Invalid VB-G RAM-G bill type '{}'.", other)),
+    }
+}
+
+pub(crate) fn parse_bill_date_sort_key(raw: &str) -> Option<chrono::NaiveDate> {
+    let trimmed = raw.trim();
+    for fmt in ["%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"] {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(trimmed, fmt) {
+            return Some(d);
+        }
+    }
+    None
 }
 
 fn validate_bill_amounts(req: &CreateBillRequest) -> Result<(i64, Vec<usize>, i64), String> {
@@ -2457,6 +2675,9 @@ fn validate_bill_amounts(req: &CreateBillRequest) -> Result<(i64, Vec<usize>, i6
     }
     if deduction_paise > total {
         return Err("Total deductions cannot exceed the gross bill amount.".into());
+    }
+    if req.vbgramg_bill_type.trim().eq_ignore_ascii_case("Wage Bill") && deduction_paise > 0 {
+        return Err("Wage Bill cannot have any deductions.".into());
     }
 
     let mut active_charges = Vec::new();
@@ -2580,13 +2801,71 @@ fn update_bill_with_policy(
         }
     }
 
+    let vbgramg_bill_type = normalize_vbgramg_bill_type(&bill.vbgramg_bill_type)?;
+    let uses_status = supports_bill_and_file_status(&bill_type);
+    let now_ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let (bill_status, file_prep_status, bill_status_updated_at, file_prep_status_updated_at) =
+        if uses_status {
+            let bs = if bill.bill_status.trim().is_empty() {
+                if old_detail.bill_status.trim().is_empty() {
+                    "Prepared".to_string()
+                } else {
+                    old_detail.bill_status.clone()
+                }
+            } else {
+                normalize_bill_status(&bill.bill_status)?
+            };
+            let fs = if bill.file_prep_status.trim().is_empty() {
+                if old_detail.file_prep_status.trim().is_empty() {
+                    "Pending".to_string()
+                } else {
+                    old_detail.file_prep_status.clone()
+                }
+            } else {
+                normalize_file_prep_status(&bill.file_prep_status)?
+            };
+            let b_ts = if bs != old_detail.bill_status {
+                now_ts.clone()
+            } else {
+                old_detail.bill_status_updated_at.clone()
+            };
+            let f_ts = if fs != old_detail.file_prep_status {
+                now_ts.clone()
+            } else {
+                old_detail.file_prep_status_updated_at.clone()
+            };
+            (bs, fs, b_ts, f_ts)
+        } else {
+            (String::new(), String::new(), String::new(), String::new())
+        };
+    let clean_ftos: Vec<BillFtoInput> = bill
+        .ftos
+        .iter()
+        .filter(|f| !f.fto_no.trim().is_empty() || f.fto_amount > 0.0)
+        .map(|f| BillFtoInput {
+            fto_no: f.fto_no.trim().to_string(),
+            fto_amount: round_money(f.fto_amount),
+        })
+        .collect();
+    for f in &clean_ftos {
+        if f.fto_no.is_empty() {
+            return Err("FTO Number cannot be blank when FTO Amount is provided.".into());
+        }
+        if !f.fto_amount.is_finite() || f.fto_amount < 0.0 {
+            return Err("FTO amounts must be finite and non-negative.".into());
+        }
+    }
+
     tx.execute(
         "UPDATE bills SET
            bill_no = ?1, bill_date = ?2, bill_type = ?3, sanction_order_no = ?4,
            sanction_date = ?5, hoa_accounting = ?6, financial_year = ?7,
-           purpose_text = ?8, it_deduction = ?9, cess_deduction = ?10,
-           cgst_deduction = ?11, sgst_deduction = ?12, sd_deduction = ?13
-         WHERE bill_id = ?14",
+           purpose_text = ?8, gp_name = ?9, vbgramg_bill_type = ?10,
+           bill_status = ?11, file_prep_status = ?12,
+           bill_status_updated_at = ?13, file_prep_status_updated_at = ?14,
+           it_deduction = ?15, cess_deduction = ?16,
+           cgst_deduction = ?17, sgst_deduction = ?18, sd_deduction = ?19
+         WHERE bill_id = ?20",
         params![
             new_bill_no,
             bill.bill_date.trim(),
@@ -2596,6 +2875,12 @@ fn update_bill_with_policy(
             hoa,
             bill.financial_year.trim(),
             bill.purpose_text.trim(),
+            bill.gp_name.trim(),
+            vbgramg_bill_type,
+            bill_status,
+            file_prep_status,
+            bill_status_updated_at,
+            file_prep_status_updated_at,
             round_money(bill.it_deduction),
             round_money(bill.cess_deduction),
             round_money(bill.cgst_deduction),
@@ -2605,6 +2890,18 @@ fn update_bill_with_policy(
         ],
     )
     .map_err(|e| format!("Failed updating bill: {}", e))?;
+    tx.execute(
+        "DELETE FROM bill_ftos WHERE bill_id = ?1",
+        params![old_bill_id],
+    )
+    .map_err(|e| format!("Failed replacing bill FTOs: {}", e))?;
+    for fto in &clean_ftos {
+        tx.execute(
+            "INSERT INTO bill_ftos (bill_id, fto_no, fto_amount) VALUES (?1, ?2, ?3)",
+            params![old_bill_id, fto.fto_no, fto.fto_amount],
+        )
+        .map_err(|e| format!("Failed updating FTO rows: {}", e))?;
+    }
     tx.execute(
         "DELETE FROM beneficiaries WHERE bill_id = ?1",
         params![old_bill_id],
@@ -3050,7 +3347,8 @@ pub fn report_wbjit_mgnrega(
         "SELECT b.bill_no, b.bill_date, b.sanction_order_no, b.hoa_accounting,
                 COALESCE(h.description, ''), b.purpose_text,
                 COALESCE(GROUP_CONCAT(ben.beneficiary_name, ' | '), ''),
-                ROUND(COALESCE(SUM(ben.amount), 0.0), 2), b.bill_id
+                ROUND(COALESCE(SUM(ben.amount), 0.0), 2), b.bill_id,
+                b.gp_name
          FROM bills b
          LEFT JOIN hoa_master h ON h.hoa_accounting = b.hoa_accounting
          LEFT JOIN beneficiaries ben ON ben.bill_id = b.bill_id",
@@ -3070,6 +3368,7 @@ pub fn report_wbjit_mgnrega(
         purpose: String,
         ben_desc: String,
         amount: f64,
+        gp_name: String,
     }
 
     let raw_bills: Vec<RawBill> = {
@@ -3085,6 +3384,7 @@ pub fn report_wbjit_mgnrega(
                 ben_desc: r.get(6)?,
                 amount: r.get(7)?,
                 bill_id: r.get(8)?,
+                gp_name: r.get(9)?,
             })
         };
         if let Some(ref fy) = filter_fy {
@@ -3139,10 +3439,20 @@ pub fn report_wbjit_mgnrega(
             continue;
         }
 
-        let search_text = format!("{} {}", desc, b.purpose);
-        let (gp_name, match_source) = match match_gp_in_text(&search_text, &gp_candidates) {
-            Some(gp) => (gp, "GP Name Match".to_string()),
-            None => (UNASSIGNED_GP.to_string(), "Unassigned".to_string()),
+        let search_text = format!("{} {} {}", b.gp_name, desc, b.purpose);
+        let (gp_name, match_source) = if !b.gp_name.trim().is_empty() {
+            match match_gp_in_text(&b.gp_name, &gp_candidates) {
+                Some(gp) => (gp, "Bill GP Field".to_string()),
+                None => match match_gp_in_text(&search_text, &gp_candidates) {
+                    Some(gp) => (gp, "GP Name Match".to_string()),
+                    None => (UNASSIGNED_GP.to_string(), "Unassigned".to_string()),
+                },
+            }
+        } else {
+            match match_gp_in_text(&search_text, &gp_candidates) {
+                Some(gp) => (gp, "GP Name Match".to_string()),
+                None => (UNASSIGNED_GP.to_string(), "Unassigned".to_string()),
+            }
         };
 
         let entry = groups.entry((b.hoa.clone(), gp_name.clone())).or_default();
@@ -3269,6 +3579,12 @@ pub fn list_bills(
             COALESCE(h.description, '') AS hoa_description,
             b.financial_year,
             b.purpose_text,
+            b.gp_name,
+            b.vbgramg_bill_type,
+            b.bill_status,
+            b.file_prep_status,
+            b.bill_status_updated_at,
+            b.file_prep_status_updated_at,
             ROUND(COALESCE(ben.total_amt, 0.0), 2) AS total_amount,
             ROUND(b.it_deduction, 2),
             ROUND(b.cess_deduction, 2),
@@ -3277,6 +3593,8 @@ pub fn list_bills(
             ROUND(b.sd_deduction, 2),
             ROUND(COALESCE(ben.total_amt, 0.0) - b.it_deduction - b.cess_deduction - b.cgst_deduction - b.sgst_deduction - b.sd_deduction, 2),
             COALESCE(ben.ben_count, 0) AS beneficiary_count,
+            COALESCE(fto_agg.fto_count, 0) AS fto_count,
+            COALESCE(fto_agg.fto_csv, '') AS fto_numbers_csv,
             COALESCE(amap.allot_csv, '') AS allotment_keys_csv,
             b.created_at
          FROM bills b
@@ -3286,6 +3604,11 @@ pub fn list_bills(
              FROM beneficiaries
              GROUP BY bill_id
          ) ben ON ben.bill_id = b.bill_id
+         LEFT JOIN (
+             SELECT bill_id, COUNT(*) AS fto_count, GROUP_CONCAT(fto_no, ', ') AS fto_csv
+             FROM bill_ftos
+             GROUP BY bill_id
+         ) fto_agg ON fto_agg.bill_id = b.bill_id
          LEFT JOIN (
              SELECT m.bill_id, GROUP_CONCAT(a.wbifms_allotment_id, ', ') AS allot_csv
              FROM bill_allotment_map m
@@ -3301,7 +3624,6 @@ pub fn list_bills(
     if filter_fy.is_some() {
         sql.push_str(" WHERE b.financial_year = ?1");
     }
-    sql.push_str(" ORDER BY b.created_at DESC, b.bill_date DESC");
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<BillSummary> {
@@ -3316,20 +3638,28 @@ pub fn list_bills(
             hoa_description: row.get(7)?,
             financial_year: row.get(8)?,
             purpose_text: row.get(9)?,
-            total_amount: row.get(10)?,
-            it_deduction: row.get(11)?,
-            cess_deduction: row.get(12)?,
-            cgst_deduction: row.get(13)?,
-            sgst_deduction: row.get(14)?,
-            sd_deduction: row.get(15)?,
-            net_amount: row.get(16)?,
-            beneficiary_count: row.get(17)?,
-            allotment_keys_csv: row.get(18)?,
-            created_at: row.get(19)?,
+            gp_name: row.get(10)?,
+            vbgramg_bill_type: row.get(11)?,
+            bill_status: row.get(12)?,
+            file_prep_status: row.get(13)?,
+            bill_status_updated_at: row.get(14)?,
+            file_prep_status_updated_at: row.get(15)?,
+            total_amount: row.get(16)?,
+            it_deduction: row.get(17)?,
+            cess_deduction: row.get(18)?,
+            cgst_deduction: row.get(19)?,
+            sgst_deduction: row.get(20)?,
+            sd_deduction: row.get(21)?,
+            net_amount: row.get(22)?,
+            beneficiary_count: row.get(23)?,
+            fto_count: row.get(24)?,
+            fto_numbers_csv: row.get(25)?,
+            allotment_keys_csv: row.get(26)?,
+            created_at: row.get(27)?,
         })
     };
 
-    let rows = if let Some(fy) = filter_fy {
+    let mut rows = if let Some(fy) = filter_fy {
         stmt.query_map(params![fy], map_row)
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
@@ -3341,6 +3671,13 @@ pub fn list_bills(
             .map_err(|e| e.to_string())?
     };
 
+    // Default sort: by bill date (newest bill date first, not creation order)
+    rows.sort_by(|a, b| {
+        let da = parse_bill_date_sort_key(&a.bill_date);
+        let db = parse_bill_date_sort_key(&b.bill_date);
+        db.cmp(&da).then_with(|| b.bill_id.cmp(&a.bill_id))
+    });
+
     Ok(rows)
 }
 
@@ -3350,7 +3687,9 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
             "SELECT b.bill_no, b.bill_date, b.bill_type, b.sanction_order_no, b.sanction_date,
                     b.hoa_accounting, COALESCE(h.description, ''), b.financial_year,
                     b.purpose_text, b.it_deduction, b.cess_deduction, b.cgst_deduction,
-                    b.sgst_deduction, b.sd_deduction, b.created_at, b.bill_id
+                    b.sgst_deduction, b.sd_deduction, b.created_at, b.bill_id,
+                    b.gp_name, b.vbgramg_bill_type, b.bill_status, b.file_prep_status,
+                    b.bill_status_updated_at, b.file_prep_status_updated_at
              FROM bills b
              LEFT JOIN hoa_master h ON h.hoa_accounting = b.hoa_accounting
              WHERE b.bill_id = ?1",
@@ -3373,6 +3712,12 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
                     row.get::<_, f64>(13)?,
                     row.get::<_, String>(14)?,
                     row.get::<_, i64>(15)?,
+                    row.get::<_, String>(16)?,
+                    row.get::<_, String>(17)?,
+                    row.get::<_, String>(18)?,
+                    row.get::<_, String>(19)?,
+                    row.get::<_, String>(20)?,
+                    row.get::<_, String>(21)?,
                 ))
             },
         )
@@ -3394,6 +3739,25 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
                 grn_number: row.get(4)?,
                 challan_no: row.get(5)?,
                 challan_date: row.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut fto_stmt = conn
+        .prepare(
+            "SELECT id, bill_id, fto_no, fto_amount
+             FROM bill_ftos WHERE bill_id = ?1 ORDER BY id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let ftos = fto_stmt
+        .query_map(params![bill_id], |row| {
+            Ok(BillFtoRow {
+                id: row.get(0)?,
+                bill_id: row.get(1)?,
+                fto_no: row.get(2)?,
+                fto_amount: row.get(3)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -3442,6 +3806,12 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
         hoa_description: header.6,
         financial_year: header.7,
         purpose_text: header.8,
+        gp_name: header.16,
+        vbgramg_bill_type: header.17,
+        bill_status: header.18,
+        file_prep_status: header.19,
+        bill_status_updated_at: header.20,
+        file_prep_status_updated_at: header.21,
         total_amount,
         it_deduction: header.9,
         cess_deduction: header.10,
@@ -3451,9 +3821,145 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
         net_amount,
         total_amount_words: rupees_to_words(total_amount),
         beneficiaries,
+        ftos,
         allotment_charges,
         created_at: header.14,
     })
+}
+
+pub fn bulk_update_bill_statuses(
+    conn: &mut Connection,
+    req: &BulkUpdateBillStatusRequest,
+) -> Result<usize, String> {
+    if req.bill_ids.is_empty() {
+        return Err("Select at least one bill to update status.".into());
+    }
+    if req.bill_ids.len() > 5000 {
+        return Err("Bulk status update is limited to 5,000 bills at once.".into());
+    }
+    let unique_ids: std::collections::HashSet<i64> = req.bill_ids.iter().copied().collect();
+    if unique_ids.len() != req.bill_ids.len() || unique_ids.iter().any(|id| *id <= 0) {
+        return Err("The selected bill IDs are invalid or duplicated.".into());
+    }
+
+    let next_bill_status = req
+        .bill_status
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(normalize_bill_status)
+        .transpose()?;
+    let next_file_status = req
+        .file_prep_status
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(normalize_file_prep_status)
+        .transpose()?;
+
+    if next_bill_status.is_none() && next_file_status.is_none() {
+        return Err("Choose a Bill Status and/or File Preparation Status to apply.".into());
+    }
+
+    let now_ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut updated_count = 0usize;
+
+    for &bill_id in &req.bill_ids {
+        let before = get_bill_detail(&tx, bill_id)?;
+        if !supports_bill_and_file_status(&before.bill_type) {
+            return Err(format!(
+                "Bill and file status only apply to VB-G RAM-G and WBJIT bills (bill '{}' is '{}').",
+                before.bill_no, before.bill_type
+            ));
+        }
+        let bill_changed = next_bill_status
+            .as_ref()
+            .is_some_and(|s| s != &before.bill_status);
+        let file_changed = next_file_status
+            .as_ref()
+            .is_some_and(|s| s != &before.file_prep_status);
+
+        if !bill_changed && !file_changed {
+            continue;
+        }
+
+        let final_bill_status = next_bill_status
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| before.bill_status.clone());
+        let final_file_status = next_file_status
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| before.file_prep_status.clone());
+        let final_bill_ts = if bill_changed {
+            now_ts.clone()
+        } else {
+            before.bill_status_updated_at.clone()
+        };
+        let final_file_ts = if file_changed {
+            now_ts.clone()
+        } else {
+            before.file_prep_status_updated_at.clone()
+        };
+
+        tx.execute(
+            "UPDATE bills SET
+                bill_status = ?1,
+                file_prep_status = ?2,
+                bill_status_updated_at = ?3,
+                file_prep_status_updated_at = ?4
+             WHERE bill_id = ?5",
+            params![
+                final_bill_status,
+                final_file_status,
+                final_bill_ts,
+                final_file_ts,
+                bill_id
+            ],
+        )
+        .map_err(|e| format!("Failed updating statuses for bill '{}': {}", before.bill_no, e))?;
+
+        let after = get_bill_detail(&tx, bill_id)?;
+        let action = match (bill_changed, file_changed) {
+            (true, true) => "bill_statuses_updated",
+            (true, false) => "bill_status_updated",
+            (false, true) => "file_prep_status_updated",
+            (false, false) => unreachable!(),
+        };
+        insert_bill_audit_history(
+            &tx,
+            action,
+            current_audit_actor(),
+            Some(&before),
+            Some(&after),
+        )?;
+
+        let mut changes = Vec::new();
+        if bill_changed {
+            changes.push(format!(
+                "Bill Status: {} -> {}",
+                before.bill_status, after.bill_status
+            ));
+        }
+        if file_changed {
+            changes.push(format!(
+                "File Prep Status: {} -> {}",
+                before.file_prep_status, after.file_prep_status
+            ));
+        }
+        tx.execute(
+            "INSERT INTO audit_events (event_type, entity_key, details)
+             VALUES (?1, ?2, ?3)",
+            params![action, before.bill_no, changes.join("; ")],
+        )
+        .map_err(|e| format!("Failed logging status change: {}", e))?;
+
+        updated_count += 1;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated_count)
 }
 
 /// Atomically deletes a bill after recording a full snapshot in `bill_audit_history`
@@ -3621,6 +4127,10 @@ mod tests {
             hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
             financial_year: financial_year.into(),
             purpose_text: "Duplicate number regression test".into(),
+            gp_name: String::new(),
+            vbgramg_bill_type: String::new(),
+            bill_status: String::new(),
+            file_prep_status: String::new(),
             it_deduction: 5.0,
             cess_deduction: 2.0,
             cgst_deduction: 3.0,
@@ -3633,6 +4143,7 @@ mod tests {
                 challan_no: String::new(),
                 challan_date: String::new(),
             }],
+            ftos: Vec::new(),
             allotment_charges: vec![],
             allow_overdraft: true,
         };
@@ -3742,6 +4253,10 @@ mod tests {
                     hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
                     financial_year: "2026-2027".into(),
                     purpose_text: "User-selected standard bill".into(),
+                    gp_name: String::new(),
+                    vbgramg_bill_type: String::new(),
+                    bill_status: String::new(),
+                    file_prep_status: String::new(),
                     it_deduction: 0.0,
                     cess_deduction: 0.0,
                     cgst_deduction: 0.0,
@@ -3754,6 +4269,7 @@ mod tests {
                         challan_no: String::new(),
                         challan_date: String::new(),
                     }],
+                    ftos: Vec::new(),
                     allotment_charges: vec![],
                     allow_overdraft: true,
                 },
@@ -3907,6 +4423,10 @@ mod tests {
                     hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
                     financial_year: "2026-2027".into(),
                     purpose_text: "Test".into(),
+                    gp_name: String::new(),
+                    vbgramg_bill_type: String::new(),
+                    bill_status: String::new(),
+                    file_prep_status: String::new(),
                     it_deduction: 0.0,
                     cess_deduction: 0.0,
                     cgst_deduction: 0.0,
@@ -3919,6 +4439,7 @@ mod tests {
                         challan_no: "CH1".into(),
                         challan_date: "01-08-2026".into(),
                     }],
+                    ftos: Vec::new(),
                     allotment_charges: vec![BillAllotmentChargeInput {
                         allotment_key: "40-2216-03-002-001-00-35-00-V|1459".into(),
                         amount_charged: 1000.0,
@@ -3952,6 +4473,10 @@ mod tests {
                 hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
                 financial_year: "2026-2027".into(),
                 purpose_text: "Custom type".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
                 it_deduction: 50.0,
                 cess_deduction: 25.0,
                 cgst_deduction: 10.0,
@@ -3964,6 +4489,7 @@ mod tests {
                     challan_no: "".into(),
                     challan_date: "".into(),
                 }],
+                ftos: Vec::new(),
                 allotment_charges: vec![],
                 allow_overdraft: false,
             },
@@ -3997,6 +4523,10 @@ mod tests {
                     hoa_accounting: "40-2216-03-002-001-35-00-V".into(),
                     financial_year: "2026-2027".into(),
                     purpose_text: "Corrected".into(),
+                    gp_name: String::new(),
+                    vbgramg_bill_type: String::new(),
+                    bill_status: String::new(),
+                    file_prep_status: String::new(),
                     it_deduction: 100.0,
                     cess_deduction: 0.0,
                     cgst_deduction: 0.0,
@@ -4009,6 +4539,7 @@ mod tests {
                         challan_no: "".into(),
                         challan_date: "".into(),
                     }],
+                    ftos: Vec::new(),
                     allotment_charges: vec![],
                     allow_overdraft: false,
                 },
@@ -4204,6 +4735,10 @@ mod tests {
                 hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
                 financial_year: "2026-2027".into(),
                 purpose_text: "".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
                 it_deduction: 0.0,
                 cess_deduction: 0.0,
                 cgst_deduction: 0.0,
@@ -4217,6 +4752,7 @@ mod tests {
                     challan_no: "".into(),
                     challan_date: "".into(),
                 }],
+                ftos: Vec::new(),
                 allotment_charges: vec![],
                 allow_overdraft: false,
             },
@@ -4234,6 +4770,10 @@ mod tests {
                 hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
                 financial_year: "2026-2027".into(),
                 purpose_text: "".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
                 it_deduction: 0.0,
                 cess_deduction: 0.0,
                 cgst_deduction: 0.0,
@@ -4246,6 +4786,7 @@ mod tests {
                     challan_no: "".into(),
                     challan_date: "".into(),
                 }],
+                ftos: Vec::new(),
                 allotment_charges: vec![],
                 allow_overdraft: false,
             },
@@ -4363,6 +4904,10 @@ mod tests {
                 hoa_accounting: added.hoa_accounting.clone(),
                 financial_year: "2026-2027".into(),
                 purpose_text: "Test".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
                 it_deduction: 0.0,
                 cess_deduction: 0.0,
                 cgst_deduction: 0.0,
@@ -4375,6 +4920,7 @@ mod tests {
                     challan_no: String::new(),
                     challan_date: String::new(),
                 }],
+                ftos: Vec::new(),
                 allotment_charges: vec![BillAllotmentChargeInput {
                     allotment_key: added.allotment_key.clone(),
                     amount_charged: 2000.0,
@@ -4463,6 +5009,10 @@ mod tests {
             hoa_accounting: hoa.into(),
             financial_year: "2026-2027".into(),
             purpose_text: "Work".into(),
+            gp_name: String::new(),
+            vbgramg_bill_type: String::new(),
+            bill_status: String::new(),
+            file_prep_status: String::new(),
             it_deduction: 0.0,
             cess_deduction: 0.0,
             cgst_deduction: 0.0,
@@ -4475,6 +5025,7 @@ mod tests {
                 challan_no: String::new(),
                 challan_date: String::new(),
             }],
+            ftos: Vec::new(),
             allotment_charges: Vec::new(),
             allow_overdraft: false,
         };
@@ -4543,6 +5094,10 @@ mod tests {
                 hoa_accounting: hoa.into(),
                 financial_year: fy_src.clone(),
                 purpose_text: "FY Move".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
                 it_deduction: 0.0,
                 cess_deduction: 0.0,
                 cgst_deduction: 0.0,
@@ -4555,6 +5110,7 @@ mod tests {
                     challan_no: String::new(),
                     challan_date: String::new(),
                 }],
+                ftos: Vec::new(),
                 allotment_charges: Vec::new(),
                 allow_overdraft: false,
             },
@@ -4571,6 +5127,281 @@ mod tests {
         assert!(list_bills(&conn, Some("2030-2031")).unwrap().is_empty());
         assert_eq!(list_bills(&conn, Some("2031-2032")).unwrap().len(), 1);
         assert!(delete_financial_year(&mut conn, "2031-2032").is_err());
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vbgramg_ftos_statuses_wage_deduction_guard_and_bill_date_sort() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_vbgramg_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        let hoa = "40-2505-02-101-011-00-31-02-V";
+
+        // Wage Bill must reject deductions
+        let wage_err = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "0100999001".into(),
+                bill_date: "15/12/2026".into(),
+                bill_type: "MGNREGA".into(),
+                sanction_order_no: "7001".into(),
+                sanction_date: "15/12/2026".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "VB-G RAM-G Wage Bill Payment".into(),
+                gp_name: "ASANNAGAR".into(),
+                vbgramg_bill_type: "Wage Bill".into(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
+                it_deduction: 100.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat".into(),
+                    amount: 5000.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                ftos: vec![BillFtoInput {
+                    fto_no: "FTO-1".into(),
+                    fto_amount: 5000.0,
+                }],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap_err();
+        assert!(wage_err.contains("Wage Bill cannot have any deductions"));
+
+        // Older bill date created FIRST, then newer bill date, then backdated bill created LAST
+        let b_mid = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "0100999002".into(),
+                bill_date: "15/12/2026".into(),
+                bill_type: "MGNREGA".into(),
+                sanction_order_no: "7002".into(),
+                sanction_date: "15/12/2026".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "VB-G RAM-G Wage Bill Payment".into(),
+                gp_name: "ASANNAGAR".into(),
+                vbgramg_bill_type: "Wage Bill".into(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat".into(),
+                    amount: 5000.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                ftos: vec![
+                    BillFtoInput { fto_no: "FTO-A".into(), fto_amount: 2000.0 },
+                    BillFtoInput { fto_no: "FTO-B".into(), fto_amount: 3000.0 },
+                ],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(b_mid.bill_status, "Prepared");
+        assert_eq!(b_mid.file_prep_status, "Pending");
+        assert_eq!(b_mid.ftos.len(), 2);
+        assert!(!b_mid.bill_status_updated_at.is_empty());
+
+        let b_new = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "0100999003".into(),
+                bill_date: "20/12/2026".into(),
+                bill_type: "MGNREGA".into(),
+                sanction_order_no: "7003".into(),
+                sanction_date: "20/12/2026".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "VB-G RAM-G Materials Bill Payment".into(),
+                gp_name: "BHALUKA".into(),
+                vbgramg_bill_type: "Materials Bill".into(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
+                it_deduction: 100.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 50.0,
+                sgst_deduction: 50.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "VB-G RAM-G Materials Bill Payment of BHALUKA Gram Panchayat".into(),
+                    amount: 10000.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                ftos: vec![BillFtoInput { fto_no: "FTO-C".into(), fto_amount: 10000.0 }],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(b_new.net_amount, 9800.0);
+
+        // Backdated bill created LAST -> must NOT appear first in list_bills!
+        let _b_old = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "0100999004".into(),
+                bill_date: "01/12/2026".into(),
+                bill_type: "MGNREGA".into(),
+                sanction_order_no: "7004".into(),
+                sanction_date: "01/12/2026".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "VB-G RAM-G Wage Bill Payment".into(),
+                gp_name: "RUIPUKUR".into(),
+                vbgramg_bill_type: "Wage Bill".into(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "VB-G RAM-G Wage Bill Payment of RUIPUKUR Gram Panchayat".into(),
+                    amount: 1000.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                ftos: vec![],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+
+        let listed = list_bills(&conn, Some("2026-2027")).unwrap();
+        assert_eq!(
+            listed.iter().map(|b| b.bill_no.as_str()).collect::<Vec<_>>(),
+            vec!["0100999003", "0100999002", "0100999004"]
+        );
+
+        // Bulk status change + audit history log check (VB-G RAM-G and WBJIT only)
+        let b_std = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "STD/26-27/001".into(),
+                bill_date: "21/12/2026".into(),
+                bill_type: "STANDARD".into(),
+                sanction_order_no: "8001".into(),
+                sanction_date: "21/12/2026".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "Contingency".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: "Prepared".into(),
+                file_prep_status: "Pending".into(),
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "Vendor".into(),
+                    amount: 500.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                ftos: vec![],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(b_std.bill_status, "");
+        assert_eq!(b_std.file_prep_status, "");
+        assert_eq!(b_std.bill_status_updated_at, "");
+        assert!(
+            bulk_update_bill_statuses(
+                &mut conn,
+                &BulkUpdateBillStatusRequest {
+                    bill_ids: vec![b_std.bill_id],
+                    bill_status: Some("Submitted".into()),
+                    file_prep_status: None,
+                },
+            )
+            .is_err()
+        );
+
+        let b_wbjit = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "WBJIT/26-27/001".into(),
+                bill_date: "21/12/2026".into(),
+                bill_type: "WBJIT_BILLS".into(),
+                sanction_order_no: "8002".into(),
+                sanction_date: "21/12/2026".into(),
+                hoa_accounting: hoa.into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "WBJIT".into(),
+                gp_name: String::new(),
+                vbgramg_bill_type: String::new(),
+                bill_status: String::new(),
+                file_prep_status: String::new(),
+                it_deduction: 0.0,
+                cess_deduction: 0.0,
+                cgst_deduction: 0.0,
+                sgst_deduction: 0.0,
+                sd_deduction: 0.0,
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "Agency".into(),
+                    amount: 700.0,
+                    grn_number: String::new(),
+                    challan_no: String::new(),
+                    challan_date: String::new(),
+                }],
+                ftos: vec![],
+                allotment_charges: Vec::new(),
+                allow_overdraft: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(b_wbjit.bill_status, "Prepared");
+        assert_eq!(b_wbjit.file_prep_status, "Pending");
+
+        let updated = bulk_update_bill_statuses(
+            &mut conn,
+            &BulkUpdateBillStatusRequest {
+                bill_ids: vec![b_mid.bill_id, b_new.bill_id, b_wbjit.bill_id],
+                bill_status: Some("Submitted".into()),
+                file_prep_status: Some("Send Today".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(updated, 3);
+
+        let after_mid = get_bill_detail(&conn, b_mid.bill_id).unwrap();
+        assert_eq!(after_mid.bill_status, "Submitted");
+        assert_eq!(after_mid.file_prep_status, "Send Today");
+        let hist = list_bill_audit_history(&conn, b_mid.bill_id).unwrap();
+        assert!(hist.iter().any(|h| h.action == "bill_statuses_updated"));
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

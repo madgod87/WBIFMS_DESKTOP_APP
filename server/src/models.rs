@@ -158,6 +158,20 @@ pub struct BillAllotmentChargeRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillFtoInput {
+    pub fto_no: String,
+    pub fto_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillFtoRow {
+    pub id: i64,
+    pub bill_id: i64,
+    pub fto_no: String,
+    pub fto_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateBillRequest {
     pub bill_no: String,
     pub bill_date: String,
@@ -167,6 +181,14 @@ pub struct CreateBillRequest {
     pub hoa_accounting: String,
     pub financial_year: String,
     pub purpose_text: String,
+    #[serde(default)]
+    pub gp_name: String,
+    #[serde(default)]
+    pub vbgramg_bill_type: String,
+    #[serde(default)]
+    pub bill_status: String,
+    #[serde(default)]
+    pub file_prep_status: String,
     #[serde(default)]
     pub it_deduction: f64,
     #[serde(default)]
@@ -178,6 +200,8 @@ pub struct CreateBillRequest {
     #[serde(default)]
     pub sd_deduction: f64,
     pub beneficiaries: Vec<BeneficiaryInput>,
+    #[serde(default)]
+    pub ftos: Vec<BillFtoInput>,
     pub allotment_charges: Vec<BillAllotmentChargeInput>,
     pub allow_overdraft: bool,
 }
@@ -214,6 +238,18 @@ pub struct BillSummary {
     pub hoa_description: String,
     pub financial_year: String,
     pub purpose_text: String,
+    #[serde(default)]
+    pub gp_name: String,
+    #[serde(default)]
+    pub vbgramg_bill_type: String,
+    #[serde(default)]
+    pub bill_status: String,
+    #[serde(default)]
+    pub file_prep_status: String,
+    #[serde(default)]
+    pub bill_status_updated_at: String,
+    #[serde(default)]
+    pub file_prep_status_updated_at: String,
     pub total_amount: f64,
     pub it_deduction: f64,
     pub cess_deduction: f64,
@@ -222,6 +258,10 @@ pub struct BillSummary {
     pub sd_deduction: f64,
     pub net_amount: f64,
     pub beneficiary_count: i64,
+    #[serde(default)]
+    pub fto_count: i64,
+    #[serde(default)]
+    pub fto_numbers_csv: String,
     pub allotment_keys_csv: String,
     pub created_at: String,
 }
@@ -238,6 +278,18 @@ pub struct BillDetail {
     pub hoa_description: String,
     pub financial_year: String,
     pub purpose_text: String,
+    #[serde(default)]
+    pub gp_name: String,
+    #[serde(default)]
+    pub vbgramg_bill_type: String,
+    #[serde(default)]
+    pub bill_status: String,
+    #[serde(default)]
+    pub file_prep_status: String,
+    #[serde(default)]
+    pub bill_status_updated_at: String,
+    #[serde(default)]
+    pub file_prep_status_updated_at: String,
     pub total_amount: f64,
     pub it_deduction: f64,
     pub cess_deduction: f64,
@@ -247,8 +299,28 @@ pub struct BillDetail {
     pub net_amount: f64,
     pub total_amount_words: String,
     pub beneficiaries: Vec<BeneficiaryRow>,
+    #[serde(default)]
+    pub ftos: Vec<BillFtoRow>,
     pub allotment_charges: Vec<BillAllotmentChargeRow>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkUpdateBillStatusRequest {
+    pub bill_ids: Vec<i64>,
+    #[serde(default)]
+    pub bill_status: Option<String>,
+    #[serde(default)]
+    pub file_prep_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgFtoSyncSummary {
+    pub matched_bills: usize,
+    pub added_bills: usize,
+    pub ftos_written: usize,
+    pub unmatched_db_bills: usize,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

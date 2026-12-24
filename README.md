@@ -35,23 +35,30 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
   - `WBJIT_BILLS` (**WBJIT**)
   - `MGNREGA` (**VB-G RAM-G**)
   - Create additional custom bill types in **Settings → Bill Types & Sanction Templates**, choosing Standard, Beneficiary, or EMD entry forms and optional custom Typst templates.
+- **Dedicated VB-G RAM-G Bill Entry & FTO Tracking (`MGNREGA`)**:
+  - Streamlined single or multi-bill entry for VB-G RAM-G with Bill Subtype (`Wage Bill`, `SSK Bill`, `Skilled Labour Bill`, `Materials Bill`, `Admin Bill`), GP dropdown (12 GPs + `Krishnagar-I BDO Office`), default current date for Bill & Sanction Date, automatic `Purpose` (`VB-G RAM-G <Subtype> Payment`), and auto-generated editable `Description` (`<Purpose> of <GP Name> Gram Panchayat` or `Krishnagar-I BDO Office`).
+  - **Pasteable 10-Row FTO Spreadsheet Grid**: Paste columns of FTO numbers or FTO amounts directly from Excel into any cell (`+5 Rows` as needed); Gross Bill Amount calculates automatically as the sum of FTO amounts.
+  - **Wage Bill Zero-Deduction Rule**: Selecting `Wage Bill` disables statutory deductions automatically (`IT`, `CESS`, `CGST`, `SGST`, `SD` stay `₹0`).
+  - **Sync VB-G RAM-G FTO Excel (`BILL DATA`)**: Reconciles uploaded VB-G RAM-G Excel sheets against existing database bills (matching exact or `/FY` bill numbers), attaches 1 or more FTO rows per bill, updates GP Name and statuses, and adds any missing bills automatically.
 - **No Forced Prefixes**: Bill numbers (including `0100*` / `01000*`) strictly preserve the bill type selected by the user.
-- **Optional Statutory Deductions in All Modes**: Enter `IT`, `CESS`, `CGST`, `SGST`, and `SD` (Security Deposit). Gross Amount, Total Deductions, and **Net Payable** (`Gross − Deductions`) are calculated automatically, and deductions cannot exceed the gross amount.
+- **Optional Statutory Deductions**: Enter `IT`, `CESS`, `CGST`, `SGST`, and `SD` (Security Deposit). Gross Amount, Total Deductions, and **Net Payable** (`Gross − Deductions`) are calculated automatically, and deductions cannot exceed the gross amount.
 - **Bulk Excel Upload & Ready-Made `.xlsx` Templates**:
   - Download sample Excel templates directly from **New Bill Entry (`F3`)** for Standard, WBJIT, VB-G RAM-G, Beneficiary (PBA), or any custom bill type.
   - Templates include `PURPOSE (Optional)`, `ALLOTMENT ID (Optional)`, `IT`, `CESS`, `CGST`, `SGST`, `SD`, and formula-driven `NET AMOUNT`.
   - Filling `ALLOTMENT ID` links uploaded bills automatically to matching allotments; leaving it blank creates unlinked bills safely.
 - **Per-FY Bill Uniqueness & Overdraft Protection**: Bill numbers are unique per Financial Year (`UNIQUE(bill_no, financial_year)`). Linking allotments checks live remaining balances unless overdraft override is explicitly confirmed.
 
-### Bills Register, Audit History & Bulk Actions
-- **Multi-Select Register (`F4`)**:
-  - Print multiple selected bills together or download a single **Combined Batch Sanction Order PDF**.
-  - Paste a list of bill numbers to select multiple bills at once.
-  - **Bulk Change Bill Type**: Reassign selected bills to another active bill type cleanly without deactivating the source type.
-  - **Bulk Link Allotment**: Charge multiple selected bills against a chosen allotment in one step (with overdraft guard/confirmation).
+### Bills Register, FTO Search, Status Tracking & Audit History
+- **Sorted by Bill Date by Default**: Bills Register sorts by `Bill Date` (with instant Newest/Oldest toggle) rather than creation order, and displays all linked FTO numbers inline per bill.
+- **Multi-Select Register (`F4`) & FTO Search / Marking**:
+  - Search bills directly by **FTO Number** (single or multi-row pasted lists from Excel) using the **Search / Mark by FTO No** bar (`+ Mark & Next FTO` / `Mark Shown`), or paste bill/FTO lists in bulk to build a selection across multiple searches.
+  - **Two-Status Filtering**: Filter the **Bill & File Status** column independently by **Bill Status** (`Prepared`, `Submitted`, `Passed`) and **File Prep Status** (`Pending`, `Send Today`, `Done`) simultaneously (e.g. `Bill: Submitted` + `File: Send Today`).
+  - **VB-G RAM-G & WBJIT Status Tracking**: Bill Status (`Prepared` default) and File Preparation Status (`Pending` default) apply exclusively to VB-G RAM-G (`MGNREGA`) and WBJIT (`WBJIT_BILLS`) bills, with bulk status updates and date-stamped status change logs recorded in `bill_audit_history` and `audit_events`.
+  - **VB-G RAM-G Excel Export**: Export selected bills via **VB-G RAM-G Excel** in the `BILL DATA` layout (`dd-mm-yyyy` Excel dates, Indian `₹` currency formatting on `FTO AMOUNT` & `BILL AMOUNT`, and `@` text mode on all other columns).
+  - Print multiple selected bills together, download a single **Combined Batch Sanction Order PDF**, **Bulk Change Bill Type**, or **Bulk Link Allotment** (with overdraft guard/confirmation).
 - **Bill Edit, History & Atomic Deletion**:
-  - Edit bill headers, beneficiaries, deductions, and allotment charges at any time.
-  - Every bill creation, edit, type reassignment, allotment link, and **deletion** records before/after JSON snapshots and the local OS username in `bill_audit_history` (plus `audit_events`), with **Undo / Restore** for edits.
+  - Edit bill headers, FTOs, beneficiaries, deductions, statuses, and allotment charges at any time.
+  - Every bill creation, edit, status change, type reassignment, allotment link, and **deletion** records before/after JSON snapshots and the local OS username in `bill_audit_history` (plus `audit_events`), with **Undo / Restore** for edits.
   - Deleting a bill automatically releases its charged allotment balances via `ON DELETE CASCADE`.
 
 ### Sanction Order PDF Generation (Typst + Browser HTML Fallback)
@@ -178,23 +185,24 @@ When you open the app on a fresh installation, the database is completely blank 
 
 ### 4. Enter Bills Single or in Bulk (`F3` → New Bill Entry)
 1. Select the **Bill Type** (`Standard`, `Beneficiary (PBA)`, `EMD Refund`, `WBJIT`, `VB-G RAM-G`, or any custom type you created).
-2. **Option A — Single Bill Form**:
+2. **Option A — VB-G RAM-G Bill Entry & FTO Paste**:
+   - Choose `VB-G RAM-G` to enter 1 bill or click **Add Another Bill** for bulk entry.
+   - Select the VB-G RAM-G subtype and GP Name, paste columns of FTO numbers and FTO amounts directly from Excel into the 10-row spreadsheet grid, and click **Save Bill** / **Save All Bills** (or use **Sync VB-G RAM-G FTO Excel** to reconcile an existing `BILL DATA` spreadsheet).
+3. **Option B — Standard / Beneficiary (PBA) / EMD / WBJIT Single Bill Form**:
    - Enter Bill No, Bill Date (`DD/MM/YYYY`), Sanction Order No & Date, Head of Account (HOA), optional Purpose, and optional Deductions (`IT`, `CESS`, `CGST`, `SGST`, `SD`).
-   - Add beneficiary/payee rows (or upload EMD/PBA row spreadsheets for that bill).
-   - Charge against one or more WBIFMS Allotments in the **Charge Against Allotment** section.
-   - Click **Save & Generate Sanction Order PDF**.
-3. **Option B — Bulk Excel Upload**:
-   - Click **Download Sample Excel** under the Bulk Upload panel to get the exact `.xlsx` template for the selected bill type.
-   - Fill your rows in Excel (multiple rows sharing the same `BILL NO` automatically group under one bill; `PURPOSE`, `ALLOTMENT ID`, and `IT`/`CESS`/`CGST`/`SGST`/`SD` are optional; `NET AMOUNT` updates automatically).
-   - Upload the `.xlsx` / `.csv` file to create all bills in one batch.
+   - Add beneficiary/payee rows (or upload EMD/PBA row spreadsheets for that bill), optionally link WBIFMS Allotments, and click **Save & Generate Sanction Order PDF**.
+4. **Option C — Bulk Excel Upload**:
+   - Click **Download Sample Excel** under the Batch Excel panel to get the exact `.xlsx` template for the selected bill type.
+   - Fill your rows in Excel (multiple rows sharing the same `BILL NO` automatically group under one bill; `PURPOSE`, `ALLOTMENT ID`, and `IT`/`CESS`/`CGST`/`SGST`/`SD` are optional; `NET AMOUNT` updates automatically) and upload the `.xlsx` / `.csv` file.
 
-### 5. Search, Print, Edit & Link Bills (`F4` → Bills Register)
-- Filter any column cleanly (type text, or numeric filters such as `>10000`, `<=5000`, `<0`).
+### 5. Search, Filter Statuses, Print & Export (`F4` → Bills Register)
+- Filter any column cleanly (type text, numeric filters such as `>10000`, `<=5000`, `<0`, or use the combined **Bill Status** + **File Prep Status** dropdowns).
+- Use **Search / Mark by FTO No** (or paste FTO lists) to mark multiple VB-G RAM-G bills across searches, then update **Bill Status** / **File Prep Status** in bulk or click **VB-G RAM-G Excel** to export selected bills in `BILL DATA` format.
 - Use checkboxes to select one or multiple bills to:
   - **Print Selected** or **Download Combined PDF**,
   - **Change Type** (move selected bills to another active bill type),
   - **Link Allotment** (charge selected bills' gross amounts against an allotment).
-- Use **Edit**, **History** (inspect/undo edits), or **Delete** (records a permanent audit snapshot before deleting and frees the linked allotment balance).
+- Use **Edit**, **History** (inspect/undo edits and view status-change dates), or **Delete** (records a permanent audit snapshot before deleting and frees the linked allotment balance).
 
 ### 6. Review Closing Balances & Reports (`F1` & `F5`)
 - **`F1` Closing Balance**: Inspect net allotted, total expenditure, and closing balance per HOA; click any HOA row to inspect its sanction-level balances.

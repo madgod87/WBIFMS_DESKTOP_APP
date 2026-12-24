@@ -26,6 +26,7 @@ import type {
   SanctionPdfResult,
   TypstStatus,
   UpdateAllotmentRequest,
+  VbgramgFtoSyncSummary,
   WbjitMgnregaReport,
   UpdateBillRequest,
 } from "../types/wbifms";
@@ -244,6 +245,42 @@ export const api = {
         allow_overdraft: allowOverdraft,
       }),
     }),
+
+  bulkUpdateBillStatuses: (
+    billIds: number[],
+    billStatus?: string,
+    filePrepStatus?: string
+  ) =>
+    requestJson<{ updated_count: number }>("/api/bills/bulk-status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bill_ids: billIds,
+        bill_status: billStatus || null,
+        file_prep_status: filePrepStatus || null,
+      }),
+    }),
+
+  uploadVbgramgFtoExcel: (file: File, defaultFy?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (defaultFy?.trim()) {
+      form.append("default_fy", defaultFy.trim());
+    }
+    return requestJson<VbgramgFtoSyncSummary>("/api/bills/import-vbgramg-excel", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  downloadVbgramgBillsExcel: (billIds: number[]) => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    return downloadPostedExcel(
+      "/api/export/vbgramg-bills",
+      `VBGRAMG_Bills_${stamp}.xlsx`,
+      { bill_ids: billIds }
+    );
+  },
 
   generateSanctionPdf: (billId: number) =>
     requestJson<SanctionPdfResult>(
