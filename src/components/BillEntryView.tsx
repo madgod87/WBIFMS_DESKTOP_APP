@@ -84,6 +84,8 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [cgstDeduction, setCgstDeduction] = useState(0);
   const [sgstDeduction, setSgstDeduction] = useState(0);
   const [sdDeduction, setSdDeduction] = useState(0);
+  const [enableByTransfer, setEnableByTransfer] = useState(false);
+  const [byTransfer, setByTransfer] = useState(0);
   const [showBulkPaste, setShowBulkPaste] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [formatAsPba, setFormatAsPba] = useState(true);
@@ -178,7 +180,8 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     (Number(cessDeduction) || 0) +
     (Number(cgstDeduction) || 0) +
     (Number(sgstDeduction) || 0) +
-    (Number(sdDeduction) || 0);
+    (Number(sdDeduction) || 0) +
+    (enableByTransfer ? Number(byTransfer) || 0 : 0);
 
   const balanceMap = useMemo(() => {
     const map = new Map<string, AllotmentRecord>();
@@ -391,6 +394,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         cgst_deduction: Number(cgstDeduction) || 0,
         sgst_deduction: Number(sgstDeduction) || 0,
         sd_deduction: Number(sdDeduction) || 0,
+        by_transfer: enableByTransfer ? Number(byTransfer) || 0 : 0,
         beneficiaries: beneficiaries.map((b) => ({
           ...b,
           amount: Number(b.amount) || 0,
@@ -439,6 +443,8 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       setCgstDeduction(0);
       setSgstDeduction(0);
       setSdDeduction(0);
+      setEnableByTransfer(false);
+      setByTransfer(0);
       setCharges([
         {
           allotment_key: refreshed[0]?.allotment_key ?? "",
@@ -878,8 +884,36 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             ))}
           </div>
           {deductionTotal > beneficiaryTotal && (
-            <p className="text-xs text-red-700">Deductions cannot exceed the gross bill amount.</p>
+            <p className="text-xs text-red-700">Deductions + By Transfer cannot exceed the gross bill amount.</p>
           )}
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={enableByTransfer}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setEnableByTransfer(on);
+                  if (!on) setByTransfer(0);
+                }}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              Enable By Transfer (Optional)
+            </label>
+            {enableByTransfer && (
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                <span>By Transfer (₹):</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={byTransfer}
+                  onChange={(e) => setByTransfer(Number(e.target.value) || 0)}
+                  className="w-40 px-2.5 py-1.5 text-sm border border-indigo-300 rounded-lg font-mono bg-indigo-50/40"
+                />
+              </label>
+            )}
+          </div>
         </div>
 
         {/* Section 2: Beneficiaries Grid */}

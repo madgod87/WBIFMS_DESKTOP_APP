@@ -45,6 +45,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             memo_no TEXT NOT NULL DEFAULT '',
             agency_name TEXT NOT NULL DEFAULT '',
             remarks TEXT NOT NULL DEFAULT '',
+            allotment_type TEXT NOT NULL DEFAULT '',
             allotted_amount REAL NOT NULL DEFAULT 0.0,
             withdrawal REAL NOT NULL DEFAULT 0.0,
             imported_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -76,6 +77,8 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             cgst_deduction REAL NOT NULL DEFAULT 0.0,
             sgst_deduction REAL NOT NULL DEFAULT 0.0,
             sd_deduction REAL NOT NULL DEFAULT 0.0,
+            by_transfer REAL NOT NULL DEFAULT 0.0,
+            gross_amount_override REAL NOT NULL DEFAULT 0.0,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             FOREIGN KEY (hoa_accounting) REFERENCES hoa_master(hoa_accounting) ON UPDATE CASCADE
         );
@@ -188,6 +191,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             a.memo_no,
             a.agency_name,
             a.remarks,
+            a.allotment_type,
             ROUND(a.allotted_amount, 2) AS allotted_amount,
             ROUND(a.withdrawal, 2) AS withdrawal,
             ROUND(a.allotted_amount - a.withdrawal, 2) AS net_allotted,
@@ -224,9 +228,13 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             SELECT
                 b.hoa_accounting,
                 b.financial_year,
-                SUM(ben.amount) AS total_billed
+                SUM(CASE WHEN COALESCE(ben.ben_count, 0) > 0 THEN ben.total_amt ELSE b.gross_amount_override END) AS total_billed
             FROM bills b
-            JOIN beneficiaries ben ON ben.bill_id = b.bill_id
+            LEFT JOIN (
+                SELECT bill_id, SUM(amount) AS total_amt, COUNT(*) AS ben_count
+                FROM beneficiaries
+                GROUP BY bill_id
+            ) ben ON ben.bill_id = b.bill_id
             GROUP BY b.hoa_accounting, b.financial_year
         )
         SELECT
@@ -417,7 +425,26 @@ fn migrate_allotments_table_if_needed(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("Failed adding remarks column to allotments: {}", e))?;
     }
+    if !cols.iter().any(|c| c.eq_ignore_ascii_case("allotment_type")) {
+        conn.execute_batch(
+            "ALTER TABLE allotments ADD COLUMN allotment_type TEXT NOT NULL DEFAULT '';",
+        )
+        .map_err(|e| format!("Failed adding allotment_type column to allotments: {}", e))?;
+    }
     Ok(())
+}
+
+fn normalize_allotment_type(raw: &str) -> Result<String, String> {
+    let norm = raw.trim().to_ascii_uppercase();
+    match norm.as_str() {
+        "" => Ok(String::new()),
+        "WBJIT" => Ok("WBJIT".to_string()),
+        "E-BILLING" | "EBILLING" | "E BILLING" => Ok("E-BILLING".to_string()),
+        other => Err(format!(
+            "Invalid allotment type '{}'. Allowed values are 'WBJIT' or 'E-BILLING'.",
+            other
+        )),
+    }
 }
 
 fn migrate_bills_table_if_needed(conn: &Connection) -> Result<(), String> {
@@ -664,6 +691,8 @@ fn migrate_bill_vbgramg_and_status_columns(conn: &Connection) -> Result<(), Stri
         ("file_prep_status", "TEXT NOT NULL DEFAULT ''"),
         ("bill_status_updated_at", "TEXT NOT NULL DEFAULT ''"),
         ("file_prep_status_updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("by_transfer", "REAL NOT NULL DEFAULT 0.0"),
+        ("gross_amount_override", "REAL NOT NULL DEFAULT 0.0"),
     ];
     for (col_name, col_def) in additions {
         if !cols.iter().any(|c| c.eq_ignore_ascii_case(col_name)) {
@@ -1718,12 +1747,13 @@ pub fn upsert_parsed_allotments(
 
         match existing {
             None => {
+                let allot_type = normalize_allotment_type(&rec.allotment_type)?;
                 tx.execute(
                     "INSERT INTO allotments (
                         allotment_key, wbifms_allotment_id, hoa_accounting,
                         financial_year, allotment_date, memo_no, agency_name, remarks,
-                        allotted_amount, withdrawal
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        allotment_type, allotted_amount, withdrawal
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         rec.allotment_key,
                         rec.wbifms_allotment_id,
@@ -1733,6 +1763,7 @@ pub fn upsert_parsed_allotments(
                         rec.memo_no,
                         rec.agency_name,
                         rec.remarks.trim(),
+                        allot_type,
                         rec.allotted_amount,
                         rec.withdrawal
                     ],
@@ -1830,12 +1861,13 @@ pub fn insert_new_allotments_only(
             continue;
         }
 
+        let allot_type = normalize_allotment_type(&rec.allotment_type)?;
         tx.execute(
             "INSERT INTO allotments (
                 allotment_key, wbifms_allotment_id, hoa_accounting,
                 financial_year, allotment_date, memo_no, agency_name, remarks,
-                allotted_amount, withdrawal
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                allotment_type, allotted_amount, withdrawal
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 rec.allotment_key,
                 rec.wbifms_allotment_id,
@@ -1845,6 +1877,7 @@ pub fn insert_new_allotments_only(
                 rec.memo_no,
                 rec.agency_name,
                 rec.remarks.trim(),
+                allot_type,
                 rec.allotted_amount,
                 rec.withdrawal
             ],
@@ -1884,6 +1917,7 @@ pub fn add_manual_allotment(
         return Err("WBIFMS Allotment / Sanction ID is required.".to_string());
     }
     let key = format!("{}|{}", accounting, id);
+    let allot_type = normalize_allotment_type(&input.allotment_type)?;
 
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute(
@@ -1903,14 +1937,15 @@ pub fn add_manual_allotment(
         "INSERT INTO allotments (
             allotment_key, wbifms_allotment_id, hoa_accounting,
             financial_year, allotment_date, memo_no, agency_name, remarks,
-            allotted_amount, withdrawal
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            allotment_type, allotted_amount, withdrawal
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(allotment_key) DO UPDATE SET
             financial_year = excluded.financial_year,
             allotment_date = excluded.allotment_date,
             memo_no = excluded.memo_no,
             agency_name = CASE WHEN excluded.agency_name != '' THEN excluded.agency_name ELSE allotments.agency_name END,
             remarks = CASE WHEN excluded.remarks != '' THEN excluded.remarks ELSE allotments.remarks END,
+            allotment_type = CASE WHEN excluded.allotment_type != '' THEN excluded.allotment_type ELSE allotments.allotment_type END,
             allotted_amount = excluded.allotted_amount,
             withdrawal = excluded.withdrawal,
             imported_at = datetime('now', 'localtime')",
@@ -1923,6 +1958,7 @@ pub fn add_manual_allotment(
             input.memo_no.trim(),
             input.agency_name.trim(),
             input.remarks.trim(),
+            allot_type,
             input.allotted_amount,
             input.withdrawal
         ],
@@ -1937,7 +1973,7 @@ fn get_allotment_by_key(conn: &Connection, key: &str) -> Result<AllotmentRecord,
     conn.query_row(
         "SELECT v.allotment_key, v.wbifms_allotment_id, v.hoa_accounting, v.hoa_description,
                 v.financial_year, v.allotment_date, v.memo_no, v.agency_name, v.remarks,
-                v.allotted_amount, v.withdrawal, v.net_allotted, v.total_billed,
+                v.allotment_type, v.allotted_amount, v.withdrawal, v.net_allotted, v.total_billed,
                 v.remaining_balance, v.imported_at,
                 COALESCE(p.original_filename, ''), COALESCE(p.size_bytes, 0),
                 COALESCE(p.uploaded_at, '')
@@ -1946,7 +1982,7 @@ fn get_allotment_by_key(conn: &Connection, key: &str) -> Result<AllotmentRecord,
          WHERE v.allotment_key = ?1",
         params![key],
         |row| {
-            let pdf_filename: String = row.get(15)?;
+            let pdf_filename: String = row.get(16)?;
             Ok(AllotmentRecord {
                 allotment_key: row.get(0)?,
                 wbifms_allotment_id: row.get(1)?,
@@ -1957,16 +1993,17 @@ fn get_allotment_by_key(conn: &Connection, key: &str) -> Result<AllotmentRecord,
                 memo_no: row.get(6)?,
                 agency_name: row.get(7)?,
                 remarks: row.get(8)?,
-                allotted_amount: row.get(9)?,
-                withdrawal: row.get(10)?,
-                net_allotted: row.get(11)?,
-                total_billed: row.get(12)?,
-                remaining_balance: row.get(13)?,
-                imported_at: row.get(14)?,
+                allotment_type: row.get(9)?,
+                allotted_amount: row.get(10)?,
+                withdrawal: row.get(11)?,
+                net_allotted: row.get(12)?,
+                total_billed: row.get(13)?,
+                remaining_balance: row.get(14)?,
+                imported_at: row.get(15)?,
                 has_pdf: !pdf_filename.is_empty(),
                 pdf_filename,
-                pdf_size_bytes: row.get(16)?,
-                pdf_uploaded_at: row.get(17)?,
+                pdf_size_bytes: row.get(17)?,
+                pdf_uploaded_at: row.get(18)?,
             })
         },
     )
@@ -2213,6 +2250,8 @@ pub fn update_allotment(
     )
     .map_err(|e| format!("Failed updating HOA master '{}': {}", accounting, e))?;
 
+    let allot_type = normalize_allotment_type(&req.allotment_type)?;
+
     tx.execute(
         "UPDATE allotments
          SET allotment_key = ?1,
@@ -2223,9 +2262,10 @@ pub fn update_allotment(
              memo_no = ?6,
              agency_name = ?7,
              remarks = ?8,
-             allotted_amount = ?9,
-             withdrawal = ?10
-         WHERE allotment_key = ?11",
+             allotment_type = ?9,
+             allotted_amount = ?10,
+             withdrawal = ?11
+         WHERE allotment_key = ?12",
         params![
             new_key,
             id,
@@ -2235,6 +2275,7 @@ pub fn update_allotment(
             req.memo_no.trim(),
             req.agency_name.trim(),
             req.remarks.trim(),
+            allot_type,
             round_money(req.allotted_amount),
             round_money(req.withdrawal),
             old_key
@@ -2262,7 +2303,7 @@ pub fn list_allotments(
     let mut sql = String::from(
         "SELECT v.allotment_key, v.wbifms_allotment_id, v.hoa_accounting, v.hoa_description,
                 v.financial_year, v.allotment_date, v.memo_no, v.agency_name, v.remarks,
-                v.allotted_amount, v.withdrawal, v.net_allotted, v.total_billed,
+                v.allotment_type, v.allotted_amount, v.withdrawal, v.net_allotted, v.total_billed,
                 v.remaining_balance, v.imported_at,
                 COALESCE(p.original_filename, ''), COALESCE(p.size_bytes, 0),
                 COALESCE(p.uploaded_at, '')
@@ -2293,7 +2334,7 @@ pub fn list_allotments(
 
     let rows = stmt
         .query_map(params_ref.as_slice(), |row| {
-            let pdf_filename: String = row.get(15)?;
+            let pdf_filename: String = row.get(16)?;
             Ok(AllotmentRecord {
                 allotment_key: row.get(0)?,
                 wbifms_allotment_id: row.get(1)?,
@@ -2304,16 +2345,17 @@ pub fn list_allotments(
                 memo_no: row.get(6)?,
                 agency_name: row.get(7)?,
                 remarks: row.get(8)?,
-                allotted_amount: row.get(9)?,
-                withdrawal: row.get(10)?,
-                net_allotted: row.get(11)?,
-                total_billed: row.get(12)?,
-                remaining_balance: row.get(13)?,
-                imported_at: row.get(14)?,
+                allotment_type: row.get(9)?,
+                allotted_amount: row.get(10)?,
+                withdrawal: row.get(11)?,
+                net_allotted: row.get(12)?,
+                total_billed: row.get(13)?,
+                remaining_balance: row.get(14)?,
+                imported_at: row.get(15)?,
                 has_pdf: !pdf_filename.is_empty(),
                 pdf_filename,
-                pdf_size_bytes: row.get(16)?,
-                pdf_uploaded_at: row.get(17)?,
+                pdf_size_bytes: row.get(17)?,
+                pdf_uploaded_at: row.get(18)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -2426,16 +2468,19 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
     if hoa.is_empty() {
         return Err("Head of Account is required.".to_string());
     }
-    if req.beneficiaries.is_empty() {
+    if req.beneficiaries.is_empty() && !(req.gross_amount_override.is_finite() && req.gross_amount_override > 0.0) {
         return Err("At least one beneficiary / description row is required.".to_string());
     }
 
     // Exact integer paise checks to eliminate floating point drift
-    let ben_total_paise: i64 = req
-        .beneficiaries
-        .iter()
-        .map(|b| (b.amount * 100.0).round() as i64)
-        .sum();
+    let ben_total_paise: i64 = if req.beneficiaries.is_empty() {
+        (req.gross_amount_override * 100.0).round() as i64
+    } else {
+        req.beneficiaries
+            .iter()
+            .map(|b| (b.amount * 100.0).round() as i64)
+            .sum()
+    };
 
     let active_charges: Vec<_> = req
         .allotment_charges
@@ -2544,14 +2589,21 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
         } else {
             (String::new(), String::new(), String::new(), String::new())
         };
+    let gross_override = if req.beneficiaries.is_empty() {
+        round_money(req.gross_amount_override.max(0.0))
+    } else {
+        0.0
+    };
+    let by_transfer = round_money(req.by_transfer.max(0.0));
     // Insert bill header
     tx.execute(
         "INSERT INTO bills (
             bill_no, bill_date, bill_type, sanction_order_no, sanction_date,
             hoa_accounting, financial_year, purpose_text, gp_name, vbgramg_bill_type,
             deduction_mode, bill_status, file_prep_status, bill_status_updated_at, file_prep_status_updated_at,
-            it_deduction, cess_deduction, cgst_deduction, sgst_deduction, sd_deduction
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            it_deduction, cess_deduction, cgst_deduction, sgst_deduction, sd_deduction,
+            by_transfer, gross_amount_override
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         params![
             bill_no,
             req.bill_date.trim(),
@@ -2572,7 +2624,9 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
             effective_deds[1],
             effective_deds[2],
             effective_deds[3],
-            effective_deds[4]
+            effective_deds[4],
+            by_transfer,
+            gross_override
         ],
     )
     .map_err(|e| format!("Failed creating bill: {}", e))?;
@@ -2810,6 +2864,8 @@ pub fn undo_bill_audit_history(
             cgst_deduction: before.cgst_deduction,
             sgst_deduction: before.sgst_deduction,
             sd_deduction: before.sd_deduction,
+            by_transfer: before.by_transfer,
+            gross_amount_override: before.gross_amount_override,
             beneficiaries: before
                 .beneficiaries
                 .iter()
@@ -3024,20 +3080,24 @@ pub(crate) fn parse_bill_date_sort_key(raw: &str) -> Option<chrono::NaiveDate> {
 }
 
 fn validate_bill_amounts(req: &CreateBillRequest) -> Result<(i64, Vec<usize>, i64), String> {
-    if req.beneficiaries.is_empty() {
-        return Err("At least one beneficiary / description row is required.".into());
-    }
     let mut total = 0_i64;
-    for (index, beneficiary) in req.beneficiaries.iter().enumerate() {
-        if beneficiary.beneficiary_name.trim().is_empty() {
-            return Err("Beneficiary name cannot be blank.".into());
+    if req.beneficiaries.is_empty() {
+        if !req.gross_amount_override.is_finite() || req.gross_amount_override <= 0.0 {
+            return Err("At least one beneficiary / description row is required.".into());
         }
-        if !beneficiary.amount.is_finite() || beneficiary.amount < 0.0 {
-            return Err("Beneficiary amounts must be finite and non-negative.".into());
-        }
-        total += (beneficiary.amount * 100.0).round() as i64;
-        if index > 10000 {
-            return Err("A bill cannot contain more than 10,000 beneficiary rows.".into());
+        total = (req.gross_amount_override * 100.0).round() as i64;
+    } else {
+        for (index, beneficiary) in req.beneficiaries.iter().enumerate() {
+            if beneficiary.beneficiary_name.trim().is_empty() {
+                return Err("Beneficiary name cannot be blank.".into());
+            }
+            if !beneficiary.amount.is_finite() || beneficiary.amount < 0.0 {
+                return Err("Beneficiary amounts must be finite and non-negative.".into());
+            }
+            total += (beneficiary.amount * 100.0).round() as i64;
+            if index > 10000 {
+                return Err("A bill cannot contain more than 10,000 beneficiary rows.".into());
+            }
         }
     }
     if total <= 0 {
@@ -3061,8 +3121,12 @@ fn validate_bill_amounts(req: &CreateBillRequest) -> Result<(i64, Vec<usize>, i6
         }
         deduction_paise += (amount * 100.0).round() as i64;
     }
-    if deduction_paise > total {
-        return Err("Total deductions cannot exceed the gross bill amount.".into());
+    if !req.by_transfer.is_finite() || req.by_transfer < 0.0 {
+        return Err("By Transfer amount must be finite and non-negative.".into());
+    }
+    let by_transfer_paise = (req.by_transfer * 100.0).round() as i64;
+    if deduction_paise + by_transfer_paise > total {
+        return Err("Total deductions + By Transfer cannot exceed the gross bill amount.".into());
     }
     if req.vbgramg_bill_type.trim().eq_ignore_ascii_case("Wage Bill") && deduction_paise > 0 {
         return Err("Wage Bill cannot have any deductions.".into());
@@ -3235,6 +3299,12 @@ fn update_bill_with_policy(
             (String::new(), String::new(), String::new(), String::new())
         };
 
+    let gross_override = if bill.beneficiaries.is_empty() {
+        round_money(bill.gross_amount_override.max(0.0))
+    } else {
+        0.0
+    };
+    let by_transfer = round_money(bill.by_transfer.max(0.0));
     tx.execute(
         "UPDATE bills SET
            bill_no = ?1, bill_date = ?2, bill_type = ?3, sanction_order_no = ?4,
@@ -3244,8 +3314,9 @@ fn update_bill_with_policy(
            bill_status = ?12, file_prep_status = ?13,
            bill_status_updated_at = ?14, file_prep_status_updated_at = ?15,
            it_deduction = ?16, cess_deduction = ?17,
-           cgst_deduction = ?18, sgst_deduction = ?19, sd_deduction = ?20
-         WHERE bill_id = ?21",
+           cgst_deduction = ?18, sgst_deduction = ?19, sd_deduction = ?20,
+           by_transfer = ?21, gross_amount_override = ?22
+         WHERE bill_id = ?23",
         params![
             new_bill_no,
             bill.bill_date.trim(),
@@ -3267,6 +3338,8 @@ fn update_bill_with_policy(
             effective_deds[2],
             effective_deds[3],
             effective_deds[4],
+            by_transfer,
+            gross_override,
             old_bill_id
         ],
     )
@@ -4533,18 +4606,19 @@ pub fn list_bills(
             b.file_prep_status,
             b.bill_status_updated_at,
             b.file_prep_status_updated_at,
-            ROUND(COALESCE(ben.total_amt, 0.0), 2) AS total_amount,
+            ROUND(CASE WHEN COALESCE(ben.ben_count, 0) > 0 THEN ben.total_amt ELSE b.gross_amount_override END, 2) AS total_amount,
             ROUND(b.it_deduction, 2),
             ROUND(b.cess_deduction, 2),
             ROUND(b.cgst_deduction, 2),
             ROUND(b.sgst_deduction, 2),
             ROUND(b.sd_deduction, 2),
-            ROUND(COALESCE(ben.total_amt, 0.0) - b.it_deduction - b.cess_deduction - b.cgst_deduction - b.sgst_deduction - b.sd_deduction, 2),
+            ROUND((CASE WHEN COALESCE(ben.ben_count, 0) > 0 THEN ben.total_amt ELSE b.gross_amount_override END) - b.it_deduction - b.cess_deduction - b.cgst_deduction - b.sgst_deduction - b.sd_deduction - b.by_transfer, 2),
             COALESCE(ben.ben_count, 0) AS beneficiary_count,
             COALESCE(fto_agg.fto_count, 0) AS fto_count,
             COALESCE(fto_agg.fto_csv, '') AS fto_numbers_csv,
             COALESCE(amap.allot_csv, '') AS allotment_keys_csv,
-            b.created_at
+            b.created_at,
+            ROUND(b.by_transfer, 2)
          FROM bills b
          LEFT JOIN hoa_master h ON h.hoa_accounting = b.hoa_accounting
          LEFT JOIN (
@@ -4599,6 +4673,7 @@ pub fn list_bills(
             cgst_deduction: row.get(20)?,
             sgst_deduction: row.get(21)?,
             sd_deduction: row.get(22)?,
+            by_transfer: row.get(29)?,
             net_amount: row.get(23)?,
             beneficiary_count: row.get(24)?,
             fto_count: row.get(25)?,
@@ -4638,7 +4713,8 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
                     b.purpose_text, b.it_deduction, b.cess_deduction, b.cgst_deduction,
                     b.sgst_deduction, b.sd_deduction, b.created_at, b.bill_id,
                     b.gp_name, b.vbgramg_bill_type, b.deduction_mode, b.bill_status, b.file_prep_status,
-                    b.bill_status_updated_at, b.file_prep_status_updated_at
+                    b.bill_status_updated_at, b.file_prep_status_updated_at,
+                    b.by_transfer, b.gross_amount_override
              FROM bills b
              LEFT JOIN hoa_master h ON h.hoa_accounting = b.hoa_accounting
              WHERE b.bill_id = ?1",
@@ -4668,6 +4744,8 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
                     row.get::<_, String>(20)?,
                     row.get::<_, String>(21)?,
                     row.get::<_, String>(22)?,
+                    row.get::<_, f64>(23)?,
+                    row.get::<_, f64>(24)?,
                 ))
             },
         )
@@ -4753,10 +4831,16 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    let total_amount: f64 = beneficiaries.iter().map(|b| b.amount).sum();
+    let total_amount: f64 = if beneficiaries.is_empty() {
+        header.24
+    } else {
+        beneficiaries.iter().map(|b| b.amount).sum()
+    };
     let total_amount = (total_amount * 100.0).round() / 100.0;
-    let net_amount =
-        round_money(total_amount - header.9 - header.10 - header.11 - header.12 - header.13);
+    let by_transfer = round_money(header.23);
+    let net_amount = round_money(
+        total_amount - header.9 - header.10 - header.11 - header.12 - header.13 - by_transfer,
+    );
 
     Ok(BillDetail {
         bill_id: header.15,
@@ -4782,12 +4866,105 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
         cgst_deduction: header.11,
         sgst_deduction: header.12,
         sd_deduction: header.13,
+        by_transfer,
+        gross_amount_override: round_money(header.24),
         net_amount,
         total_amount_words: rupees_to_words(total_amount),
         beneficiaries,
         ftos,
         allotment_charges,
         created_at: header.14,
+    })
+}
+
+pub fn commit_eb02_bills(
+    conn: &mut Connection,
+    req: &crate::models::Eb02CommitRequest,
+) -> Result<crate::models::Eb02CommitSummary, String> {
+    let mut inserted_count = 0usize;
+    let mut skipped_existing_count = 0usize;
+    let mut inserted_bill_nos = Vec::new();
+    let mut errors = Vec::new();
+
+    for item in &req.bills {
+        let bill_no = item.bill_no.trim();
+        let fy = item.financial_year.trim();
+        if bill_no.is_empty() || fy.is_empty() {
+            errors.push("Skipped bill with empty bill number or financial year.".into());
+            continue;
+        }
+        if let Some(num) = crate::eb02_parser::extract_numeric_bill_no(bill_no) {
+            if let Ok(Some((existing_no, _))) =
+                crate::eb02_parser::db_bill_exists_by_numeric(conn, fy, &num)
+            {
+                skipped_existing_count += 1;
+                errors.push(format!(
+                    "Skipped '{}' (numeric '{}' already exists as '{}' in FY {}).",
+                    bill_no, num, existing_no, fy
+                ));
+                continue;
+            }
+        }
+        let bill_type = item.bill_type.trim().to_ascii_uppercase();
+        let gross = round_money(item.gross_amount.max(0.0));
+        let bt = round_money(item.by_transfer.max(0.0));
+        if gross <= 0.0 {
+            errors.push(format!("Skipped '{}': gross amount must be > 0.", bill_no));
+            continue;
+        }
+        let without_ben = item.without_beneficiary || bill_type == "BENEFICIARY";
+        let beneficiaries = if without_ben {
+            Vec::new()
+        } else {
+            let desc = if item.description.trim().is_empty() {
+                if item.purpose_text.trim().is_empty() {
+                    "UNKNOWN".to_string()
+                } else {
+                    item.purpose_text.trim().to_string()
+                }
+            } else {
+                item.description.trim().to_string()
+            };
+            vec![crate::models::BeneficiaryInput {
+                beneficiary_name: desc,
+                amount: gross,
+                grn_number: String::new(),
+                challan_no: String::new(),
+                challan_date: String::new(),
+            }]
+        };
+        let create_req = CreateBillRequest {
+            bill_no: bill_no.to_string(),
+            bill_date: item.bill_date.trim().to_string(),
+            bill_type,
+            sanction_order_no: item.reference_no.trim().to_string(),
+            sanction_date: item.bill_date.trim().to_string(),
+            hoa_accounting: item.hoa_accounting.trim().to_string(),
+            financial_year: fy.to_string(),
+            purpose_text: item.purpose_text.trim().to_string(),
+            by_transfer: bt,
+            gross_amount_override: if without_ben { gross } else { 0.0 },
+            beneficiaries,
+            allotment_charges: Vec::new(),
+            allow_overdraft: true,
+            ..Default::default()
+        };
+        match create_bill(conn, &create_req) {
+            Ok(detail) => {
+                inserted_count += 1;
+                inserted_bill_nos.push(detail.bill_no);
+            }
+            Err(err) => {
+                errors.push(format!("Failed '{}': {}", bill_no, err));
+            }
+        }
+    }
+
+    Ok(crate::models::Eb02CommitSummary {
+        inserted_count,
+        skipped_existing_count,
+        inserted_bill_nos,
+        errors,
     })
 }
 
@@ -5101,6 +5278,8 @@ mod tests {
             cgst_deduction: 3.0,
             sgst_deduction: 4.0,
             sd_deduction: 6.0,
+            by_transfer: 0.0,
+            gross_amount_override: 0.0,
             beneficiaries: vec![BeneficiaryInput {
                 beneficiary_name: "Test Payee".into(),
                 amount: 100.0,
@@ -5228,6 +5407,8 @@ mod tests {
                     cgst_deduction: 0.0,
                     sgst_deduction: 0.0,
                     sd_deduction: 0.0,
+                    by_transfer: 0.0,
+                    gross_amount_override: 0.0,
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: "Test Payee".into(),
                         amount: 500.0,
@@ -5366,6 +5547,7 @@ mod tests {
                 memo_no: "M-1".into(),
                 agency_name: String::new(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 500000.0,
                 withdrawal: 0.0,
             },
@@ -5399,6 +5581,8 @@ mod tests {
                     cgst_deduction: 0.0,
                     sgst_deduction: 0.0,
                     sd_deduction: 0.0,
+                    by_transfer: 0.0,
+                    gross_amount_override: 0.0,
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: "Test Payee".into(),
                         amount: 1000.0,
@@ -5450,6 +5634,8 @@ mod tests {
                 cgst_deduction: 10.0,
                 sgst_deduction: 10.0,
                 sd_deduction: 5.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Works supplier".into(),
                     amount: 1000.0,
@@ -5501,6 +5687,8 @@ mod tests {
                     cgst_deduction: 0.0,
                     sgst_deduction: 0.0,
                     sd_deduction: 50.0,
+                    by_transfer: 0.0,
+                    gross_amount_override: 0.0,
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: "Corrected supplier".into(),
                         amount: 1000.0,
@@ -5659,6 +5847,7 @@ mod tests {
                     memo_no: "".into(),
                     agency_name: "GPO DIGNAGAR 3201009008 MGNREGS".into(),
                     remarks: String::new(),
+                    allotment_type: String::new(),
                     allotted_amount: 100000.0,
                     withdrawal: 0.0,
                 },
@@ -5672,6 +5861,7 @@ mod tests {
                     memo_no: "".into(),
                     agency_name: "GPO CHAKDIGNAGAR 3201009006 MGNREGS".into(),
                     remarks: String::new(),
+                    allotment_type: String::new(),
                     allotted_amount: 250000.0,
                     withdrawal: 0.0,
                 },
@@ -5685,6 +5875,7 @@ mod tests {
                     memo_no: "".into(),
                     agency_name: "GPO DOGACHI 3201009009 MGNREGS".into(),
                     remarks: String::new(),
+                    allotment_type: String::new(),
                     allotted_amount: 150000.0,
                     withdrawal: 0.0,
                 },
@@ -5714,6 +5905,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G WAGE PAYMENT BILL OF CHAKDIGNAGAR GRAM PANCHAYAT"
                         .into(),
@@ -5750,6 +5943,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM G WAGE PAYMENT BILL OF DOGACHHI GP".into(),
                     amount: 40000.0,
@@ -5857,6 +6052,7 @@ mod tests {
                 memo_no: "M-10".into(),
                 agency_name: "Test Agency".into(),
                 remarks: "Initial remark".into(),
+                allotment_type: "E-BILLING".into(),
                 allotted_amount: 10000.0,
                 withdrawal: 500.0,
             },
@@ -5885,6 +6081,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Payee".into(),
                     amount: 2000.0,
@@ -5914,6 +6112,7 @@ mod tests {
                 memo_no: "M-11".into(),
                 agency_name: "Updated Agency".into(),
                 remarks: "Verified by DDO".into(),
+                allotment_type: "WBJIT".into(),
                 allotted_amount: 12000.0,
                 withdrawal: 0.0,
             },
@@ -5921,6 +6120,7 @@ mod tests {
         .unwrap();
         assert_eq!(edited.wbifms_allotment_id, "ALLOT-1-REV");
         assert_eq!(edited.remarks, "Verified by DDO");
+        assert_eq!(edited.allotment_type, "WBJIT");
         assert_eq!(edited.total_billed, 2000.0);
         assert_eq!(edited.remaining_balance, 10000.0);
 
@@ -5966,6 +6166,7 @@ mod tests {
                 memo_no: "M-1".into(),
                 agency_name: "Agency".into(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 5000.0,
                 withdrawal: 0.0,
             },
@@ -5991,6 +6192,8 @@ mod tests {
             cgst_deduction: 0.0,
             sgst_deduction: 0.0,
             sd_deduction: 0.0,
+            by_transfer: 0.0,
+            gross_amount_override: 0.0,
             beneficiaries: vec![BeneficiaryInput {
                 beneficiary_name: "Payee".into(),
                 amount: amt,
@@ -6077,6 +6280,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Vendor".into(),
                     amount: 1000.0,
@@ -6140,6 +6345,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat".into(),
                     amount: 5000.0,
@@ -6181,6 +6388,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat".into(),
                     amount: 5000.0,
@@ -6223,6 +6432,8 @@ mod tests {
                 cgst_deduction: 50.0,
                 sgst_deduction: 50.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Materials Bill Payment of BHALUKA Gram Panchayat".into(),
                     amount: 10000.0,
@@ -6260,6 +6471,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Wage Bill Payment of RUIPUKUR Gram Panchayat".into(),
                     amount: 1000.0,
@@ -6302,6 +6515,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Vendor".into(),
                     amount: 500.0,
@@ -6351,6 +6566,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Agency".into(),
                     amount: 700.0,
@@ -6406,6 +6623,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Materials Bill Payment of DOGACHHI Gram Panchayat".into(),
                     amount: 5000.0,
@@ -6512,6 +6731,7 @@ mod tests {
                 memo_no: "M-1".into(),
                 agency_name: "ASANNAGAR GP MGNREGS".into(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 10000.0,
                 withdrawal: 1000.0,
             },
@@ -6528,6 +6748,7 @@ mod tests {
                 memo_no: "M-2".into(),
                 agency_name: "ASANNAGAR GP MGNREGS".into(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 5000.0,
                 withdrawal: 0.0,
             },
@@ -6544,6 +6765,7 @@ mod tests {
                 memo_no: "M-3".into(),
                 agency_name: "DOGACHI GP MGNREGS".into(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 4000.0,
                 withdrawal: 0.0,
             },

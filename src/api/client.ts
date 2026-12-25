@@ -15,6 +15,9 @@ import type {
   DatabaseRestoreSummary,
   DatabaseStatus,
   DeleteAllDataResult,
+  Eb02CommitBillInput,
+  Eb02CommitSummary,
+  Eb02PreviewResponse,
   EmdBeneficiaryReportRow,
   ExcelRowsParseResult,
   HoaClosingBalance,
@@ -297,6 +300,22 @@ export const api = {
       body: form,
     });
   },
+
+  previewEb02Pdf: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestJson<Eb02PreviewResponse>("/api/bills/eb02/preview", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  commitEb02Bills: (bills: Eb02CommitBillInput[]) =>
+    requestJson<Eb02CommitSummary>("/api/bills/eb02/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bills }),
+    }),
 
   downloadVbgramgBillsExcel: (billIds: number[]) => {
     const stamp = new Date().toISOString().slice(0, 10);

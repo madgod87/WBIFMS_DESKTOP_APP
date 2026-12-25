@@ -10,10 +10,17 @@ import {
   FileText,
   ChevronDown,
   ChevronRight,
+  Receipt,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { AllotmentRecord, DashboardStats, HoaClosingBalance } from "../types/wbifms";
+import type {
+  AllotmentRecord,
+  BillSummary,
+  DashboardStats,
+  HoaClosingBalance,
+} from "../types/wbifms";
 import { formatINR } from "../utils/format";
+import { HoaDrilldownPanel, type HoaDrilldownTab } from "./HoaDrilldownPanel";
 import {
   ColumnFilterInput,
   matchesColumnFilter,
@@ -45,7 +52,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   });
   const [loading, setLoading] = useState(false);
   const [expandedHoa, setExpandedHoa] = useState<string | null>(null);
+  const [expandedTab, setExpandedTab] = useState<HoaDrilldownTab>("allotments");
   const [hoaAllotments, setHoaAllotments] = useState<AllotmentRecord[]>([]);
+  const [fyBills, setFyBills] = useState<BillSummary[] | null>(null);
+  const [loadingAllotments, setLoadingAllotments] = useState(false);
+  const [loadingBills, setLoadingBills] = useState(false);
   const [sortRules, setSortRules] = useState<SortRule[]>([]);
 
   const loadData = async () => {
@@ -53,6 +64,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     try {
       const data = await api.getDashboardStats(financialYear);
       setStats(data);
+      setFyBills(null);
+      if (expandedHoa) {
+        await loadHoaAllotments(expandedHoa);
+        const list = await api.listBills(financialYear);
+        setFyBills(list);
+      }
     } catch (err) {
       onNotify(`Failed loading dashboard: ${String(err)}`, "error");
     } finally {
@@ -63,20 +80,53 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   useEffect(() => {
     loadData();
     setExpandedHoa(null);
+    setHoaAllotments([]);
+    setFyBills(null);
   }, [financialYear]);
 
-  const toggleExpand = async (hoa: string) => {
-    if (expandedHoa === hoa) {
-      setExpandedHoa(null);
-      return;
+  const ensureBillsLoaded = async () => {
+    if (fyBills !== null) return;
+    setLoadingBills(true);
+    try {
+      const list = await api.listBills(financialYear);
+      setFyBills(list);
+    } catch (err) {
+      onNotify(`Failed loading HOA bills: ${String(err)}`, "error");
+    } finally {
+      setLoadingBills(false);
     }
-    setExpandedHoa(hoa);
+  };
+
+  const loadHoaAllotments = async (hoa: string) => {
+    setLoadingAllotments(true);
     try {
       const rows = await api.listAllotments(financialYear, hoa);
       setHoaAllotments(rows);
     } catch (err) {
       onNotify(`Failed loading allotments: ${String(err)}`, "error");
+    } finally {
+      setLoadingAllotments(false);
     }
+  };
+
+  const openHoaPanel = async (hoa: string, tab: HoaDrilldownTab) => {
+    if (expandedHoa === hoa && expandedTab === tab) {
+      setExpandedHoa(null);
+      return;
+    }
+    const switchingHoa = expandedHoa !== hoa;
+    setExpandedHoa(hoa);
+    setExpandedTab(tab);
+    if (switchingHoa) {
+      setHoaAllotments([]);
+      await Promise.all([loadHoaAllotments(hoa), ensureBillsLoaded()]);
+    } else {
+      void ensureBillsLoaded();
+    }
+  };
+
+  const toggleExpand = (hoa: string) => {
+    void openHoaPanel(hoa, "allotments");
   };
 
   const handleExportExcel = async () => {
@@ -133,6 +183,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     { key: "closing", label: "Closing Balance", type: "number", getValue: (r) => r.closing_balance },
     { key: "count", label: "Allotments", type: "number", getValue: (r) => r.allotment_count },
   ];
+  const allSortedHoas = sortRowsMultiLayer(stats?.hoa_balances ?? [], sortRules, sortColumns);
   const sortedFiltered = sortRowsMultiLayer(filtered, sortRules, sortColumns);
 
   const fmtNum = (n: number) =>
@@ -212,7 +263,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Export Excel (.xlsx)
           </button>
           <button
-            onClick={() => void handleExportPdf(sortedFiltered, false)}
+            onClick={() => void handleExportPdf(allSortedHoas, false)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-rose-700 text-white rounded-lg hover:bg-rose-800 shadow-sm"
           >
             <FileText className="w-4 h-4" />
@@ -444,63 +495,51 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         >
                           {formatINR(h.closing_balance)}
                         </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <button
-                            onClick={() => onQuickBill(h.hoa_accounting)}
-                            className="text-xs px-2.5 py-1 rounded-md bg-navy-900 text-white hover:bg-navy-800"
-                          >
-                            + Bill
-                          </button>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void openHoaPanel(h.hoa_accounting, "bills")}
+                              className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md border transition-colors ${
+                                isExpanded && expandedTab === "bills"
+                                  ? "bg-amber-600 text-white border-amber-700"
+                                  : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                              }`}
+                              title="View, filter, sort & export bills under this HOA"
+                            >
+                              <Receipt className="w-3 h-3" />
+                              View Bills
+                            </button>
+                            <button
+                              onClick={() => onQuickBill(h.hoa_accounting)}
+                              className="text-xs px-2.5 py-1 rounded-md bg-navy-900 text-white hover:bg-navy-800"
+                            >
+                              + Bill
+                            </button>
+                          </div>
                         </td>
                       </tr>
                       {isExpanded && (
                         <tr className="bg-slate-50/70">
-                          <td colSpan={7} className="px-8 py-3">
-                            <div className="text-xs font-semibold text-slate-600 mb-2">
-                              Sanction / Allotment IDs under {h.hoa_accounting}
-                            </div>
-                            <table className="w-full text-xs border border-slate-200 bg-white rounded-md overflow-hidden">
-                              <thead className="bg-slate-100 text-slate-600">
-                                <tr>
-                                  <th className="py-1.5 px-2.5 text-left">Allotment / Sanction ID</th>
-                                  <th className="py-1.5 px-2.5 text-left">Agency Name</th>
-                                  <th className="py-1.5 px-2.5 text-left">Date</th>
-                                  <th className="py-1.5 px-2.5 text-left">Memo / GO No</th>
-                                  <th className="py-1.5 px-2.5 text-right">Net Allotted</th>
-                                  <th className="py-1.5 px-2.5 text-right">Billed</th>
-                                  <th className="py-1.5 px-2.5 text-right">Remaining</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {hoaAllotments.map((a) => (
-                                  <tr key={a.allotment_key}>
-                                    <td className="py-1.5 px-2.5 font-mono font-medium">
-                                      {a.wbifms_allotment_id}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 text-slate-700">
-                                      {a.agency_name || "—"}
-                                    </td>
-                                    <td className="py-1.5 px-2.5">{a.allotment_date}</td>
-                                    <td className="py-1.5 px-2.5">{a.memo_no || "—"}</td>
-                                    <td className="py-1.5 px-2.5 text-right font-mono">
-                                      {formatINR(a.net_allotted)}
-                                    </td>
-                                    <td className="py-1.5 px-2.5 text-right font-mono">
-                                      {formatINR(a.total_billed)}
-                                    </td>
-                                    <td
-                                      className={`py-1.5 px-2.5 text-right font-mono font-semibold ${
-                                        a.remaining_balance <= 0
-                                          ? "text-red-600"
-                                          : "text-emerald-700"
-                                      }`}
-                                    >
-                                      {formatINR(a.remaining_balance)}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
+                          <td colSpan={7} className="px-6 py-3">
+                            <HoaDrilldownPanel
+                              hoa={h.hoa_accounting}
+                              financialYear={financialYear}
+                              activeTab={expandedTab}
+                              onChangeTab={(tab) => {
+                                setExpandedTab(tab);
+                                if (tab === "bills") void ensureBillsLoaded();
+                              }}
+                              allotments={hoaAllotments}
+                              bills={(fyBills ?? []).filter(
+                                (b) =>
+                                  b.hoa_accounting.trim().toLowerCase() ===
+                                  h.hoa_accounting.trim().toLowerCase()
+                              )}
+                              loadingAllotments={loadingAllotments}
+                              loadingBills={loadingBills}
+                              onNotify={onNotify}
+                            />
                           </td>
                         </tr>
                       )}

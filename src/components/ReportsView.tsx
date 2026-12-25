@@ -37,6 +37,7 @@ import {
   VbgramgGpAllotmentReportView,
   VbgramgGpStatusReportView,
 } from "./VbgramgGpReports";
+import { HoaNoExpenditureReportView } from "./HoaNoExpenditureReport";
 import { buildAppTabUrl } from "../App";
 
 interface ReportsViewProps {
@@ -52,7 +53,8 @@ type ReportTab =
   | "deductions"
   | "mgnrega"
   | "vbgramg-gp-allotment"
-  | "vbgramg-gp-status";
+  | "vbgramg-gp-status"
+  | "hoa-no-exp";
 
 const VALID_REPORT_TABS: ReportTab[] = [
   "emd",
@@ -61,6 +63,7 @@ const VALID_REPORT_TABS: ReportTab[] = [
   "mgnrega",
   "vbgramg-gp-allotment",
   "vbgramg-gp-status",
+  "hoa-no-exp",
 ];
 
 function fmtNum(v: number): string {
@@ -174,7 +177,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (
       !tab ||
       tab === "vbgramg-gp-allotment" ||
-      tab === "vbgramg-gp-status"
+      tab === "vbgramg-gp-status" ||
+      tab === "hoa-no-exp"
     ) {
       return;
     }
@@ -887,6 +891,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       icon: <Landmark className="w-5 h-5 text-amber-700" />,
       accent: "border-amber-200 hover:border-amber-400 bg-amber-50/35",
     },
+    {
+      id: "hoa-no-exp",
+      title: "5. Unspent Allotments (No Expenditure)",
+      subtitle:
+        "HOA-wise list where allotment has been received but zero expenditure incurred, with View Allotments drilldown, Excel & PDF exports.",
+      badge: "Zero Exp",
+      icon: <Landmark className="w-5 h-5 text-rose-700" />,
+      accent: "border-rose-200 hover:border-rose-400 bg-rose-50/35",
+    },
   ];
 
   if (tab === null) {
@@ -974,7 +987,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <ExternalLink className="w-3.5 h-3.5" />
             Open in New Tab
           </a>
-          {tab !== "vbgramg-gp-allotment" && tab !== "vbgramg-gp-status" && (
+          {tab !== "vbgramg-gp-allotment" && tab !== "vbgramg-gp-status" && tab !== "hoa-no-exp" && (
             <>
               <button
                 onClick={handleExport}
@@ -1031,7 +1044,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           type="button"
           onClick={() => selectTab("vbgramg-gp-status")}
           className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
-            tab === "vbgramg-gp-status"
+            tab === "vbgramg-gp-status" ||
+      tab === "hoa-no-exp"
               ? "bg-indigo-700 text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
@@ -1086,12 +1100,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <Landmark className="w-3.5 h-3.5" />
           WBJIT MGNREGA
         </button>
+        <button
+          type="button"
+          onClick={() => selectTab("hoa-no-exp")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "hoa-no-exp"
+              ? "bg-rose-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Landmark className="w-3.5 h-3.5" />
+          No Expenditure HOAs
+        </button>
       </div>
 
       {tab === "vbgramg-gp-allotment" ? (
         <VbgramgGpAllotmentReportView financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "vbgramg-gp-status" ? (
         <VbgramgGpStatusReportView financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "hoa-no-exp" ? (
+        <HoaNoExpenditureReportView financialYear={financialYear} onNotify={onNotify} />
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">

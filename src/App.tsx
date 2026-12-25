@@ -10,6 +10,7 @@ import { BillEntryView } from "./components/BillEntryView";
 import { BillsRegisterView } from "./components/BillsRegisterView";
 import { ReportsView } from "./components/ReportsView";
 import { HoaMasterView } from "./components/HoaMasterView";
+import { Eb02ScannerView } from "./components/Eb02ScannerView";
 import { SettingsView } from "./components/SettingsView";
 import { SanctionPrintModal } from "./components/SanctionPrintModal";
 
@@ -26,6 +27,7 @@ const VALID_TABS: NavTab[] = [
   "bills",
   "reports",
   "hoa-master",
+  "eb02-scanner",
   "settings",
 ];
 
@@ -112,6 +114,7 @@ export default function App() {
       F5: "reports",
       F6: "hoa-master",
       F7: "settings",
+      F8: "eb02-scanner",
     };
     const handler = (e: KeyboardEvent) => {
       if (map[e.key]) {
@@ -286,6 +289,14 @@ export default function App() {
           )}
 
           {activeTab === "hoa-master" && <HoaMasterView onNotify={notify} />}
+
+          {activeTab === "eb02-scanner" && (
+            <Eb02ScannerView
+              financialYear={financialYear}
+              onNotify={notify}
+              onDataChanged={handleDataChanged}
+            />
+          )}
 
           {activeTab === "settings" && (
             <SettingsView

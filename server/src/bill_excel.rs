@@ -1025,6 +1025,7 @@ pub fn parse_wbjit_allotment_excel(
             memo_no: String::new(),
             agency_name,
             remarks: String::new(),
+            allotment_type: "WBJIT".to_string(),
             allotted_amount,
             withdrawal,
         });
@@ -1085,6 +1086,7 @@ mod tests {
                 memo_no: "M-1".into(),
                 agency_name: String::new(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 50000.0,
                 withdrawal: 0.0,
             },
@@ -1377,6 +1379,7 @@ PBA BENEFICIARY ID- WB1 NAME- TEST,10000.00,100,50,0,0,500\n";
                 memo_no: "M-77".into(),
                 agency_name: "GP Alpha".into(),
                 remarks: String::new(),
+                allotment_type: String::new(),
                 allotted_amount: 10000.0,
                 withdrawal: 0.0,
             },

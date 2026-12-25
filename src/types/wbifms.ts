@@ -5,6 +5,7 @@ export type NavTab =
   | "bills"
   | "reports"
   | "hoa-master"
+  | "eb02-scanner"
   | "settings";
 
 export interface HoaMaster {
@@ -12,6 +13,8 @@ export interface HoaMaster {
   hoa_wbifms_raw: string;
   description: string;
 }
+
+export type AllotmentType = "WBJIT" | "E-BILLING" | "";
 
 export interface AllotmentRecord {
   allotment_key: string;
@@ -23,6 +26,7 @@ export interface AllotmentRecord {
   memo_no: string;
   agency_name: string;
   remarks: string;
+  allotment_type?: AllotmentType | string;
   allotted_amount: number;
   withdrawal: number;
   net_allotted: number;
@@ -45,6 +49,7 @@ export interface UpdateAllotmentRequest {
   memo_no: string;
   agency_name: string;
   remarks: string;
+  allotment_type?: AllotmentType | string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -58,6 +63,7 @@ export interface ManualAllotmentInput {
   memo_no: string;
   agency_name?: string;
   remarks?: string;
+  allotment_type?: AllotmentType | string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -72,6 +78,7 @@ export interface ParsedAllotmentRow {
   memo_no: string;
   agency_name: string;
   remarks?: string;
+  allotment_type?: AllotmentType | string;
   allotted_amount: number;
   withdrawal: number;
 }
@@ -202,6 +209,8 @@ export interface CreateBillRequest {
   cgst_deduction: number;
   sgst_deduction: number;
   sd_deduction: number;
+  by_transfer?: number;
+  gross_amount_override?: number;
   beneficiaries: BeneficiaryInput[];
   ftos?: BillFtoInput[];
   allotment_charges: BillAllotmentChargeInput[];
@@ -237,6 +246,7 @@ export interface BillSummary {
   cgst_deduction: number;
   sgst_deduction: number;
   sd_deduction: number;
+  by_transfer?: number;
   net_amount: number;
   beneficiary_count: number;
   fto_count: number;
@@ -269,6 +279,8 @@ export interface BillDetail {
   cgst_deduction: number;
   sgst_deduction: number;
   sd_deduction: number;
+  by_transfer?: number;
+  gross_amount_override?: number;
   net_amount: number;
   total_amount_words: string;
   beneficiaries: BeneficiaryRow[];
@@ -576,6 +588,68 @@ export interface VbgramgGpFtoItem {
   fto_no: string;
   fto_amount: number;
   net_amount: number;
+}
+
+export interface Eb02ParsedBill {
+  sl_no: number;
+  raw_bill_no: string;
+  numeric_bill_no: string;
+  bill_date: string;
+  reference_no: string;
+  module: string;
+  tr_form_no: string;
+  gross_amount: number;
+  by_transfer: number;
+  net_amount: number;
+  hoa_raw: string;
+  hoa_accounting: string;
+  financial_year: string;
+  already_exists: boolean;
+  matched_bill_no: string;
+  matched_bill_type: string;
+  suggested_bill_type: string;
+  suggested_purpose: string;
+  suggested_description: string;
+  without_beneficiary: boolean;
+  is_pba: boolean;
+  is_pnrdiosms: boolean;
+}
+
+export interface Eb02PreviewResponse {
+  period_from: string;
+  period_to: string;
+  detected_fy: string;
+  total_parsed: number;
+  already_existing_count: number;
+  missing_count: number;
+  expected_total_bills: number | null;
+  rows: Eb02ParsedBill[];
+  warnings: string[];
+  raw_text_preview: string;
+}
+
+export interface Eb02CommitBillInput {
+  raw_bill_no: string;
+  bill_no: string;
+  bill_date: string;
+  financial_year: string;
+  hoa_accounting: string;
+  bill_type: string;
+  purpose_text: string;
+  description: string;
+  gross_amount: number;
+  by_transfer: number;
+  without_beneficiary: boolean;
+  reference_no: string;
+  tr_form_no: string;
+  module: string;
+}
+
+export interface Eb02CommitSummary {
+  inserted_count: number;
+  skipped_existing_count: number;
+  inserted_bill_nos: string[];
+  errors: string[];
 }
 
 export interface VbgramgGpStatusReport {

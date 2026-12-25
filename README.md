@@ -24,9 +24,11 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
 ### Allotment & Closing Balance Tracking
 - **WBIFMS Allotment PDF & Excel Parser**: Upload official `ddoWiseAllotment.pdf`, WBJIT `AllotmentList.xlsx` / `.xls` / `.csv` files directly in the browser. Automatically normalizes split HOAs and `DD/MM/YYYY` dates.
 - **Insert-Only Daily Uploads**: Re-uploading daily WBIFMS/WBJIT allotment files adds only new sanctions without overwriting your manually edited amounts or remarks.
-- **Editable Allotments & Remarks**: Add manual allotments or edit existing allotments (sanction ID, HOA, agency name, allotted amount, withdrawal, memo no, remarks) with a live projected **Remaining Balance** warning if reducing net allotment below already-billed expenditure.
+- **Allotment Types (`WBJIT` & `E-BILLING`)**: Classify allotments cleanly as `WBJIT` or `E-BILLING` during import, manual entry, or editing (no forced prefix rules), with full support in filtering, multi-layer sorting, Excel exports, and A4 PDF reports.
+- **Editable Allotments & Remarks**: Add manual allotments or edit existing allotments (sanction ID, allotment type, HOA, agency name, allotted amount, withdrawal, memo no, remarks) with a live projected **Remaining Balance** warning if reducing net allotment below already-billed expenditure.
+- **Allotment Register Excel & PDF Exports**: Export either the **full** or **filtered** Allotment Register directly to `.xlsx` or formatted low-ink A4 `.pdf` with balanced column widths (keeping IDs, HOAs, and totals crisp on single lines).
 - **Allotment-Wise WBIFMS PDF Storage & Direct Printing**: Attach downloaded WBIFMS allotment PDF orders directly to each allotment row (`allotment_pdfs/` folder alongside `wbifms.db`), search any allotment in the Allotment Register, and view, print, download, or open its original PDF in a new tab.
-- **Live SQLite Closing Balance Views (`F1`)**: Real-time HOA closing balance dashboard (`Net Allotted − Expenditure = Closing Balance`), expandable to individual sanction ledgers, with **Export Excel (.xlsx)** and **Export PDF (A4)** (both full & filtered).
+- **Live SQLite Closing Balance & HOA Drilldown (`F1`)**: Real-time HOA closing balance dashboard (`Net Allotted − Expenditure = Closing Balance`) with **View Bills** and expandable **Allotments / Bills** drilldown tabs featuring filtering, multi-layer sorting, pagination, and full/filtered **Export Excel (.xlsx)** and **Export PDF (A4)** (VB-G RAM-G columns such as `Subtype`, `GP Name`, `FTO No(s)`, `Bill Status`, and `File Prep` automatically hide when no VB-G RAM-G bill exists in the list).
 
 ### Bill Entry, Bulk Excel Upload & Deductions
 - **5 Built-In Bill Types + Custom Bill Types**:
@@ -42,7 +44,12 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
   - **Wage Bill Zero-Deduction Rule**: Selecting `Wage Bill` disables statutory deductions automatically (`IT`, `CESS`, `CGST`, `SGST`, `SD` stay `₹0`).
   - **Sync VB-G RAM-G FTO Excel (`BILL DATA`)**: Reconciles uploaded VB-G RAM-G Excel sheets against existing database bills (matching exact or `/FY` bill numbers), attaches 1 or more FTO rows per bill, updates GP Name and statuses, and adds any missing bills automatically.
 - **No Forced Prefixes**: Bill numbers (including `0100*` / `01000*`) strictly preserve the bill type selected by the user.
-- **Optional Statutory Deductions**: Enter `IT`, `CESS`, `CGST`, `SGST`, and `SD` (Security Deposit). Gross Amount, Total Deductions, and **Net Payable** (`Gross − Deductions`) are calculated automatically, and deductions cannot exceed the gross amount.
+- **Optional Statutory Deductions & By Transfer**: Enter `IT`, `CESS`, `CGST`, `SGST`, and `SD` (Security Deposit). Every bill type (entry & edit forms) also includes an optional **Enable By Transfer (Optional)** toggle (turned **OFF** by default) to record Treasury `By Transfer` deductions when needed. Gross Amount, Total Deductions, and **Net Payable** (`Gross − Deductions − By Transfer`) update automatically and reflect across closing balances, drilldowns, and sanction orders.
+- **EB-02 Processed Bills Scanner (`F8`, Multi-PDF)**:
+  - Drop or select **one or multiple** WBIFMS Treasury `EB-02` PDFs (*Report Showing Bills Processed by P.A.O/Treasury*) together, with automatic cross-file de-duplication, source-file filtering, raw extracted text preview (`>_`), and visible warnings if any PDF yields `0 parsed` rows.
+  - Matches against existing FY bills using **1-to-4 digit numeric-only bill numbers** (ignoring prefixes/suffixes such as `PBA/KGR-I`, `PBG/KGR-I`, `PNRDIOSMS`, `/26-27`, and ignoring 5+ digit WBJIT / VB-G RAM-G IDs).
+  - Auto-classifies missing bills (`PBA`/`PBG` → `BENEFICIARY` without beneficiary rows for later entry; `PNRDIOSMS` → `STANDARD` *GP Staff Salary Bill*; `HRMS` → `STANDARD` *Salary / Arrear / Bonus Bill*; `e-Billing` → `STANDARD` *UNKNOWN*) and lets you edit bill numbers, types, and purposes inline before one-click import.
+  - Decodes `pdf-extract`'s real compact right-to-left row stream using exact integer paise math (`Gross − By Transfer = Net`) and verifies parsed counts and totals directly against the PDF `Total:` footer.
 - **Bulk Excel Upload & Ready-Made `.xlsx` Templates**:
   - Download sample Excel templates directly from **New Bill Entry (`F3`)** for Standard, WBJIT, VB-G RAM-G, Beneficiary (PBA), or any custom bill type.
   - Templates include `PURPOSE (Optional)`, `ALLOTMENT ID (Optional)`, `IT`, `CESS`, `CGST`, `SGST`, `SD`, and formula-driven `NET AMOUNT`.
@@ -68,14 +75,15 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
 
 ### Reports Center, Multi-Layer Sorting, PDF Exports & Multi-Tab Support
 - **Lazy Reports Center (`F5`)**: Opening Reports Center displays selectable report cards **without loading any report automatically**, saving RAM and CPU until you click a report. Every sidebar section and report card also supports **Open in New Tab** (`?tab=...&fy=...&report=...`).
-- **6 Built-In Reports**:
-  1. **VB-G RAM-G GP Allotment & Expenditure (`OTHERS / SC / ST`)** — Strictly scoped to VB-G RAM-G bills (`MGNREGA`) and `-2505-` Heads of Account (`40-2505-02-101-011-00-31-02-V` OTHERS, `40-2505-02-789-011-00-31-02-V` SC, `40-2505-02-796-011-00-31-02-V` ST), and Total, with column selection, drilldown to Bills/Allotments, and Excel/PDF exports.
-  2. **VB-G RAM-G GP FTO & Bill Status Tracker** — Strictly scoped to VB-G RAM-G bills (`MGNREGA`), showing GP-wise counts and amounts for Total FTOs, Total Bills, Submitted Bills, Passed Bills, FTO Hard Copy Pending (`Pending`), Bill Hard Copy Pending (`Pending`), Bill Ready (`Submitted` + `Done`), and Bill Send Today (`Send Today`), with **custom column selection before Excel/PDF export** and interactive **Bills List / FTO List drilldown modals** (exportable to Excel & PDF).
-  3. **EMD Released Beneficiaries** (with GRN, Challan No, Challan Date)
-  4. **PBA Beneficiaries** (with Purpose & Beneficiary details)
-  5. **Bill-Wise Deductions** (Gross, IT, CESS, CGST, SGST, SD, Net totals)
-  6. **WBJIT MGNREGA** (GP-wise, HOA Head-wise, and Bill-wise breakdown)
-- **Low-Ink A4 PDF Exports Across Every Report & Register**: Export Full or Filtered A4 PDFs from Closing Balance, Allotment Register, Bills Register, and all 6 Reports (including drilldown lists). All report PDFs use **white backgrounds (zero ink waste)**, **bold headers & totals**, **full cell borders**, **automatic cell wrapping** for long HOAs & 22-digit FTO numbers, **repeating headers on multi-page tables**, the **`SM` monogram footer emblem (`templates/madgod_logo.png`) + `Page X of Y` footer** (while Sanction Orders show `Page X of Y` only).
+- **7 Built-In Reports**:
+  1. **Allotment Received — No Expenditure HOAs** — Shows HOA-wise allotments with zero expenditure incurred, derived **HOA Type** (`WBJIT`, `E-BILLING`, or `WBJIT + E-BILLING`), filtering, multi-layer sorting, a **View Allotments** drilldown modal, and full/filtered Excel & A4 PDF exports.
+  2. **VB-G RAM-G GP Allotment & Expenditure (`OTHERS / SC / ST`)** — Strictly scoped to VB-G RAM-G bills (`MGNREGA`) and `-2505-` Heads of Account (`40-2505-02-101-011-00-31-02-V` OTHERS, `40-2505-02-789-011-00-31-02-V` SC, `40-2505-02-796-011-00-31-02-V` ST), and Total, with column selection, drilldown to Bills/Allotments, and Excel/PDF exports.
+  3. **VB-G RAM-G GP FTO & Bill Status Tracker** — Strictly scoped to VB-G RAM-G bills (`MGNREGA`), showing GP-wise counts and amounts for Total FTOs, Total Bills, Submitted Bills, Passed Bills, FTO Hard Copy Pending (`Pending`), Bill Hard Copy Pending (`Pending`), Bill Ready (`Submitted` + `Done`), and Bill Send Today (`Send Today`), with **custom column selection before Excel/PDF export** and interactive **Bills List / FTO List drilldown modals** (exportable to Excel & PDF).
+  4. **EMD Released Beneficiaries** (with GRN, Challan No, Challan Date)
+  5. **PBA Beneficiaries** (with Purpose & Beneficiary details)
+  6. **Bill-Wise Deductions** (Gross, IT, CESS, CGST, SGST, SD, Net totals)
+  7. **WBJIT MGNREGA** (GP-wise, HOA Head-wise, and Bill-wise breakdown)
+- **Low-Ink A4 PDF Exports Across Every Report & Register**: Export Full or Filtered A4 PDFs from Closing Balance, HOA Drilldowns, Allotment Register, Bills Register, and all 7 Reports (including drilldown lists). All report PDFs use **white backgrounds (zero ink waste)**, **bold headers & totals**, **full cell borders**, **automatic cell wrapping** for long HOAs & 22-digit FTO numbers, **repeating headers on multi-page tables**, the **`SM` monogram footer emblem (`templates/madgod_logo.png`) + `Page X of Y` footer** (while Sanction Orders show `Page X of Y` only).
 - **Full-Database Filtering, Multi-Layer Sorting & Pagination**:
   - Multi-layer sorting (`By` -> `Then By`) across Closing Balance, Allotment Register, Bills Register, all Reports Center views, and Drilldown Modals, alongside search boxes, per-column filters (`>5000`, `<0`, `=0`), and `50` / `100` / `All` pagination.
   - Both full and filtered datasets export cleanly to Excel (`.xlsx`) and A4 PDF (`.pdf`).
@@ -244,6 +252,7 @@ When you open the app on a fresh installation, the database is completely blank 
 | `F5` | Reports Center |
 | `F6` | HOA Master |
 | `F7` | Settings & Backup |
+| `F8` | EB-02 Processed Bills Scanner (Multi-PDF) |
 
 ---
 

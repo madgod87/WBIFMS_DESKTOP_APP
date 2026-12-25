@@ -190,6 +190,7 @@ pub fn export_closing_balance_bytes(
 
     let headers2 = [
         "Allotment / Sanction ID",
+        "Allotment Type",
         "Agency Name",
         "Head of Account",
         "FY",
@@ -213,42 +214,45 @@ pub fn export_closing_balance_bytes(
             .write_string_with_format(r2, 0, &a.wbifms_allotment_id, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 1, &a.agency_name, &cell_text)
+            .write_string_with_format(r2, 1, &a.allotment_type, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 2, &a.hoa_accounting, &cell_text)
+            .write_string_with_format(r2, 2, &a.agency_name, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 3, &a.financial_year, &cell_text)
+            .write_string_with_format(r2, 3, &a.hoa_accounting, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 4, &a.allotment_date, &cell_text)
+            .write_string_with_format(r2, 4, &a.financial_year, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 5, &a.memo_no, &cell_text)
+            .write_string_with_format(r2, 5, &a.allotment_date, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 6, a.allotted_amount, &cell_num)
+            .write_string_with_format(r2, 6, &a.memo_no, &cell_text)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 7, a.withdrawal, &cell_num)
+            .write_number_with_format(r2, 7, a.allotted_amount, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 8, a.net_allotted, &cell_num)
+            .write_number_with_format(r2, 8, a.withdrawal, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 9, a.total_billed, &cell_num)
+            .write_number_with_format(r2, 9, a.net_allotted, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_number_with_format(r2, 10, a.remaining_balance, &cell_num)
+            .write_number_with_format(r2, 10, a.total_billed, &cell_num)
             .map_err(|e| e.to_string())?;
         sheet2
-            .write_string_with_format(r2, 11, &a.remarks, &cell_text)
+            .write_number_with_format(r2, 11, a.remaining_balance, &cell_num)
+            .map_err(|e| e.to_string())?;
+        sheet2
+            .write_string_with_format(r2, 12, &a.remarks, &cell_text)
             .map_err(|e| e.to_string())?;
     }
 
     let widths2 = [
-        26.0, 26.0, 28.0, 12.0, 14.0, 22.0, 18.0, 16.0, 18.0, 18.0, 20.0, 30.0,
+        26.0, 14.0, 26.0, 28.0, 12.0, 14.0, 22.0, 18.0, 16.0, 18.0, 18.0, 20.0, 30.0,
     ];
     for (col, w) in widths2.iter().enumerate() {
         sheet2

@@ -2,6 +2,7 @@ pub mod access_import;
 pub mod api;
 pub mod bill_excel;
 pub mod db;
+pub mod eb02_parser;
 pub mod excel_export;
 pub mod models;
 pub mod pdf_parser;

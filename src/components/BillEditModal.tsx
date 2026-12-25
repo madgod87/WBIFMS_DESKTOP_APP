@@ -64,6 +64,8 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
     cgst_deduction: bill.cgst_deduction,
     sgst_deduction: bill.sgst_deduction,
     sd_deduction: bill.sd_deduction,
+    by_transfer: bill.by_transfer ?? 0,
+    gross_amount_override: bill.gross_amount_override ?? 0,
     beneficiaries: bill.beneficiaries.map(({ beneficiary_name, amount, grn_number, challan_no, challan_date }) => ({
       beneficiary_name,
       amount,
@@ -92,12 +94,13 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
   const [hoas, setHoas] = useState<HoaMaster[]>([]);
   const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
   const [saving, setSaving] = useState(false);
+  const [showByTransfer, setShowByTransfer] = useState((bill.by_transfer ?? 0) > 0);
   const gross = useMemo(
     () => form.beneficiaries.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
     [form.beneficiaries]
   );
   const deductions =
-    form.it_deduction + form.cess_deduction + form.cgst_deduction + form.sgst_deduction + form.sd_deduction;
+    form.it_deduction + form.cess_deduction + form.cgst_deduction + form.sgst_deduction + form.sd_deduction + (form.by_transfer || 0);
 
   useEffect(() => {
     api.listHoas().then(setHoas).catch((err) => onNotify(`Failed loading HOAs: ${String(err)}`, "error"));
@@ -532,7 +535,35 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
                 ))}
               </div>
             )}
-            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions {formatINR(effectiveDeductions)} · Net {formatINR(Math.max(0, gross - effectiveDeductions))}</p>
+            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions + By Transfer {formatINR(effectiveDeductions)} · Net {formatINR(Math.max(0, gross - effectiveDeductions))}</p>
+            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={(form.by_transfer || 0) > 0 || showByTransfer}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    setShowByTransfer(on);
+                    if (!on) update("by_transfer", 0);
+                  }}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                Enable By Transfer (Optional)
+              </label>
+              {((form.by_transfer || 0) > 0 || showByTransfer) && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <span>By Transfer (₹):</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.by_transfer || 0}
+                    onChange={(e) => update("by_transfer", Number(e.target.value) || 0)}
+                    className="w-40 px-2.5 py-1.5 text-sm border border-indigo-300 rounded-lg font-mono bg-indigo-50/40"
+                  />
+                </label>
+              )}
+            </div>
           </section>
         </div>
         <div className="flex justify-end gap-2 border-t px-5 py-4">

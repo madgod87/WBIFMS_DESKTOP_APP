@@ -20,6 +20,8 @@ pub struct AllotmentRecord {
     pub agency_name: String,
     #[serde(default)]
     pub remarks: String,
+    #[serde(default)]
+    pub allotment_type: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
     pub net_allotted: f64,
@@ -58,6 +60,8 @@ pub struct UpdateAllotmentRequest {
     pub agency_name: String,
     #[serde(default)]
     pub remarks: String,
+    #[serde(default)]
+    pub allotment_type: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -74,6 +78,8 @@ pub struct ManualAllotmentInput {
     pub agency_name: String,
     #[serde(default)]
     pub remarks: String,
+    #[serde(default)]
+    pub allotment_type: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -91,6 +97,8 @@ pub struct ParsedAllotmentRow {
     pub agency_name: String,
     #[serde(default)]
     pub remarks: String,
+    #[serde(default)]
+    pub allotment_type: String,
     pub allotted_amount: f64,
     pub withdrawal: f64,
 }
@@ -240,6 +248,10 @@ pub struct CreateBillRequest {
     pub sgst_deduction: f64,
     #[serde(default)]
     pub sd_deduction: f64,
+    #[serde(default)]
+    pub by_transfer: f64,
+    #[serde(default)]
+    pub gross_amount_override: f64,
     pub beneficiaries: Vec<BeneficiaryInput>,
     #[serde(default)]
     pub ftos: Vec<BillFtoInput>,
@@ -299,6 +311,8 @@ pub struct BillSummary {
     pub cgst_deduction: f64,
     pub sgst_deduction: f64,
     pub sd_deduction: f64,
+    #[serde(default)]
+    pub by_transfer: f64,
     pub net_amount: f64,
     pub beneficiary_count: i64,
     #[serde(default)]
@@ -341,6 +355,10 @@ pub struct BillDetail {
     pub cgst_deduction: f64,
     pub sgst_deduction: f64,
     pub sd_deduction: f64,
+    #[serde(default)]
+    pub by_transfer: f64,
+    #[serde(default)]
+    pub gross_amount_override: f64,
     pub net_amount: f64,
     pub total_amount_words: String,
     pub beneficiaries: Vec<BeneficiaryRow>,
@@ -717,4 +735,83 @@ pub struct VbgramgGpStatusReport {
     pub totals: VbgramgGpStatusRow,
     pub drilldown_bills: Vec<VbgramgGpBillItem>,
     pub drilldown_ftos: Vec<VbgramgGpFtoItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02ParsedBill {
+    pub sl_no: usize,
+    pub raw_bill_no: String,
+    pub numeric_bill_no: String,
+    pub bill_date: String,
+    pub reference_no: String,
+    pub module: String,
+    pub tr_form_no: String,
+    pub gross_amount: f64,
+    pub by_transfer: f64,
+    pub net_amount: f64,
+    pub hoa_raw: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub already_exists: bool,
+    pub matched_bill_no: String,
+    pub matched_bill_type: String,
+    pub suggested_bill_type: String,
+    pub suggested_purpose: String,
+    pub suggested_description: String,
+    pub without_beneficiary: bool,
+    pub is_pba: bool,
+    pub is_pnrdiosms: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02PreviewResponse {
+    pub period_from: String,
+    pub period_to: String,
+    pub detected_fy: String,
+    pub total_parsed: usize,
+    pub already_existing_count: usize,
+    pub missing_count: usize,
+    pub expected_total_bills: Option<usize>,
+    pub rows: Vec<Eb02ParsedBill>,
+    pub warnings: Vec<String>,
+    pub raw_text_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02CommitBillInput {
+    #[serde(default)]
+    pub raw_bill_no: String,
+    pub bill_no: String,
+    pub bill_date: String,
+    pub financial_year: String,
+    pub hoa_accounting: String,
+    pub bill_type: String,
+    #[serde(default)]
+    pub purpose_text: String,
+    #[serde(default)]
+    pub description: String,
+    pub gross_amount: f64,
+    #[serde(default)]
+    pub by_transfer: f64,
+    #[serde(default)]
+    pub without_beneficiary: bool,
+    #[serde(default)]
+    pub reference_no: String,
+    #[serde(default)]
+    pub tr_form_no: String,
+    #[serde(default)]
+    pub module: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02CommitRequest {
+    pub bills: Vec<Eb02CommitBillInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02CommitSummary {
+    pub inserted_count: usize,
+    pub skipped_existing_count: usize,
+    pub inserted_bill_nos: Vec<String>,
+    pub errors: Vec<String>,
 }

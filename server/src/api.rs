@@ -15,7 +15,8 @@ use crate::models::{
     AssignAllotmentRequest, BatchBillImportSummary, BillAuditEvent, BillDeductionsReportRow,
     BillDetail, BillSummary, BillTypeConfig, BulkUpdateBillStatusRequest, CreateBillRequest,
     DashboardStats, DatabaseRestoreSummary, DatabaseStatus, DeactivateBillTypeRequest,
-    DeleteAllDataResult, EmdBeneficiaryReportRow, ExcelRowsParseResult, HoaClosingBalance,
+    DeleteAllDataResult, Eb02CommitRequest, Eb02CommitSummary, Eb02PreviewResponse,
+    EmdBeneficiaryReportRow, ExcelRowsParseResult, HoaClosingBalance,
     HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
     PdfParsePreview, ReportExcelRequest, ReportPdfRequest, SanctionPdfResult, TypstStatus,
     UpdateAllotmentRequest, UpdateBillRequest, VbgramgFtoSyncSummary,
@@ -200,6 +201,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/bills/import-vbgramg-excel",
             post(upload_vbgramg_fto_excel),
         )
+        .route("/api/bills/eb02/preview", post(preview_eb02_upload))
+        .route("/api/bills/eb02/commit", post(commit_eb02_upload))
         .route("/api/export/vbgramg-bills", post(export_vbgramg_bills_excel))
         .route("/api/bills/{bill_id}/history", get(list_bill_audit_history))
         .route(
@@ -326,6 +329,45 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 struct HealthResponse {
     status: &'static str,
     version: &'static str,
+}
+
+async fn preview_eb02_upload(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<Eb02PreviewResponse> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart error: {}", e)))?
+    {
+        if field.name() == Some("file") {
+            file_bytes = Some(
+                field
+                    .bytes()
+                    .await
+                    .map_err(|e| db_err(format!("Failed reading PDF bytes: {}", e)))?
+                    .to_vec(),
+            );
+        }
+    }
+    let bytes = file_bytes.ok_or_else(|| db_err("Please select an EB-02 PDF file.".into()))?;
+    run_db(state, move |conn, _| {
+        crate::eb02_parser::preview_eb02_pdf(conn, &bytes)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn commit_eb02_upload(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<Eb02CommitRequest>,
+) -> ApiResult<Eb02CommitSummary> {
+    run_db(state, move |conn, _| {
+        db::commit_eb02_bills(conn, &req).map(Json).map_err(db_err)
+    })
+    .await
 }
 
 async fn health_check() -> Json<HealthResponse> {

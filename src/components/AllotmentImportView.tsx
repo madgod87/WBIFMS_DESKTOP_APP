@@ -9,6 +9,7 @@ import {
   Pencil,
   Search,
   X,
+  FileSpreadsheet,
   FileText,
   Printer,
   Trash2,
@@ -65,6 +66,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
   // Manual allotment form
   const [mId, setMId] = useState("");
+  const [mType, setMType] = useState<"WBJIT" | "E-BILLING">("E-BILLING");
   const [mHoa, setMHoa] = useState("");
   const [mDesc, setMDesc] = useState("");
   const [mDate, setMDate] = useState(todayDDMMYYYY());
@@ -73,11 +75,13 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const [mRemarks, setMRemarks] = useState("");
   const [mAmt, setMAmt] = useState("");
   const [mWd, setMWd] = useState("0");
+  const [importAllotType, setImportAllotType] = useState<"WBJIT" | "E-BILLING">("E-BILLING");
 
   // Allotment Register search, column filters, pagination & editing
   const [search, setSearch] = useState("");
   const [colFilters, setColFilters] = useState({
     id: "",
+    type: "",
     agency: "",
     hoa: "",
     date: "",
@@ -119,12 +123,20 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     const globalMatch =
       !q ||
       a.wbifms_allotment_id.toLowerCase().includes(q) ||
+      (a.allotment_type || "").toLowerCase().includes(q) ||
       a.agency_name.toLowerCase().includes(q) ||
       a.hoa_accounting.toLowerCase().includes(q) ||
       a.memo_no.toLowerCase().includes(q) ||
       (a.remarks || "").toLowerCase().includes(q);
+    const typeNorm = (a.allotment_type || "").trim().toUpperCase();
+    const typeFilterMatch =
+      !colFilters.type ||
+      (colFilters.type === "UNASSIGNED"
+        ? typeNorm === ""
+        : typeNorm === colFilters.type.toUpperCase());
     return (
       globalMatch &&
+      typeFilterMatch &&
       matchesColumnFilter(a.wbifms_allotment_id, colFilters.id) &&
       matchesColumnFilter(a.agency_name, colFilters.agency) &&
       matchesColumnFilter(a.hoa_accounting, colFilters.hoa) &&
@@ -142,6 +154,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
   const sortColumns: SortColumnOption<AllotmentRecord>[] = [
     { key: "id", label: "Allotment ID", type: "string", getValue: (r) => r.wbifms_allotment_id },
+    { key: "type", label: "Allotment Type", type: "string", getValue: (r) => r.allotment_type || "" },
     { key: "agency", label: "Agency Name", type: "string", getValue: (r) => r.agency_name },
     { key: "hoa", label: "Head of Account", type: "string", getValue: (r) => r.hoa_accounting },
     { key: "date", label: "Date", type: "date", getValue: (r) => r.allotment_date },
@@ -150,6 +163,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     { key: "billed", label: "Billed", type: "number", getValue: (r) => r.total_billed },
     { key: "remaining", label: "Remaining", type: "number", getValue: (r) => r.remaining_balance },
   ];
+  const allSortedAllotments = sortRowsMultiLayer(allotments, sortRules, sortColumns);
   const sortedAllotments = sortRowsMultiLayer(filteredAllotments, sortRules, sortColumns);
   const { visibleRows: visibleAllotments } = paginateRows(sortedAllotments, page, pageSize);
 
@@ -199,6 +213,80 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     }
   };
 
+  const handleExportAllotmentsExcel = async (rowsToExport: AllotmentRecord[], isFiltered: boolean) => {
+    try {
+      const fmtNum = (n: number) =>
+        new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0);
+      const totAllotted = rowsToExport.reduce((s, r) => s + r.allotted_amount, 0);
+      const totWd = rowsToExport.reduce((s, r) => s + r.withdrawal, 0);
+      const totNet = rowsToExport.reduce((s, r) => s + r.net_allotted, 0);
+      const totBilled = rowsToExport.reduce((s, r) => s + r.total_billed, 0);
+      const totRem = rowsToExport.reduce((s, r) => s + r.remaining_balance, 0);
+      const saved = await api.downloadReportExcel({
+        filename_prefix: `Allotment_Register_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+        sheet_name: "Allotment Register",
+        title: "WBIFMS / WBJIT Allotment Register Report",
+        subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
+          isFiltered ? ` | Filtered (${rowsToExport.length} of ${allotments.length} records)` : ` | Total Records: ${rowsToExport.length}`
+        }`,
+        columns: [
+          { label: "Sl.", align: "right", width: 0.6 },
+          { label: "Allotment / Sanction ID", align: "left", width: 2.2 },
+          { label: "Type", align: "center", width: 1.1 },
+          { label: "Agency Name", align: "left", width: 2.3 },
+          { label: "Head of Account", align: "left", width: 2.4 },
+          { label: "FY", align: "center", width: 1.0 },
+          { label: "Date", align: "center", width: 1.0 },
+          { label: "Memo No", align: "left", width: 1.5 },
+          { label: "Allotted (Rs.)", align: "right", width: 1.35 },
+          { label: "Withdrawal (Rs.)", align: "right", width: 1.35 },
+          { label: "Net Allotted (Rs.)", align: "right", width: 1.35 },
+          { label: "Billed (Rs.)", align: "right", width: 1.3 },
+          { label: "Remaining (Rs.)", align: "right", width: 1.35 },
+          { label: "Remarks", align: "left", width: 2.8 },
+          { label: "Attached PDF", align: "left", width: 2.2 },
+        ],
+        rows: rowsToExport.map((r, i) => [
+          String(i + 1),
+          r.wbifms_allotment_id,
+          r.allotment_type || "",
+          r.agency_name || "",
+          r.hoa_accounting,
+          r.financial_year,
+          r.allotment_date,
+          r.memo_no || "",
+          fmtNum(r.allotted_amount),
+          fmtNum(r.withdrawal),
+          fmtNum(r.net_allotted),
+          fmtNum(r.total_billed),
+          fmtNum(r.remaining_balance),
+          r.remarks || "",
+          r.has_pdf ? r.pdf_filename || "Yes" : "",
+        ]),
+        totals: [
+          "",
+          "TOTAL",
+          "",
+          "",
+          "",
+          "",
+          "",
+          `${rowsToExport.length} Allots`,
+          fmtNum(totAllotted),
+          fmtNum(totWd),
+          fmtNum(totNet),
+          fmtNum(totBilled),
+          fmtNum(totRem),
+          "",
+          `${rowsToExport.filter((r) => r.has_pdf).length} PDF(s)`,
+        ],
+      });
+      onNotify(`Downloaded Excel: ${saved}`, "success");
+    } catch (err) {
+      onNotify(`Allotment Excel export failed: ${String(err)}`, "error");
+    }
+  };
+
   const handleExportAllotmentsPdf = async (rowsToExport: AllotmentRecord[], isFiltered: boolean) => {
     try {
       const fmtNum = (n: number) =>
@@ -210,36 +298,39 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
         filename_prefix: `Allotment_Register_${financialYear}${isFiltered ? "_Filtered" : ""}`,
         title: "WBIFMS / WBJIT Allotment Register Report",
         subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
-          isFiltered ? ` | Filtered (${rowsToExport.length} records)` : ` | Total Records: ${rowsToExport.length}`
+          isFiltered ? ` | Filtered (${rowsToExport.length} of ${allotments.length} records)` : ` | Total Records: ${rowsToExport.length}`
         }`,
         landscape: true,
         columns: [
-          { label: "Sl.", align: "right", width: 0.4 },
-          { label: "Allotment / Sanction ID", align: "left", width: 1.45 },
-          { label: "Agency Name", align: "left", width: 1.45 },
-          { label: "Head of Account", align: "left", width: 1.75 },
+          { label: "Sl.", align: "right", width: 0.45 },
+          { label: "Allotment / Sanction ID", align: "left", width: 2.15 },
+          { label: "Type", align: "center", width: 0.9 },
+          { label: "Agency Name", align: "left", width: 1.65 },
+          { label: "Head of Account", align: "left", width: 2.25 },
           { label: "Date", align: "center", width: 0.85 },
           { label: "Memo", align: "left", width: 0.9 },
-          { label: "Net Allotted (Rs.)", align: "right", width: 1.05 },
-          { label: "Billed (Rs.)", align: "right", width: 1.0 },
-          { label: "Remaining (Rs.)", align: "right", width: 1.05 },
-          { label: "Remarks", align: "left", width: 1.1 },
+          { label: "Net Allotted (Rs.)", align: "right", width: 1.45 },
+          { label: "Billed (Rs.)", align: "right", width: 1.15 },
+          { label: "Remaining (Rs.)", align: "right", width: 1.45 },
+          { label: "Remarks", align: "left", width: 1.8 },
         ],
         rows: rowsToExport.map((r, i) => [
           String(i + 1),
           r.wbifms_allotment_id,
-          r.agency_name || "-",
+          r.allotment_type || "",
+          r.agency_name || "",
           r.hoa_accounting,
           r.allotment_date,
-          r.memo_no || "-",
+          r.memo_no || "",
           fmtNum(r.net_allotted),
           fmtNum(r.total_billed),
           fmtNum(r.remaining_balance),
-          r.remarks || "-",
+          r.remarks || "",
         ]),
         totals: [
           "",
           "TOTAL",
+          "",
           "",
           "",
           "",
@@ -270,6 +361,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
       memo_no: a.memo_no,
       agency_name: a.agency_name,
       remarks: a.remarks || "",
+      allotment_type: a.allotment_type || "",
       allotted_amount: a.allotted_amount,
       withdrawal: a.withdrawal,
     });
@@ -307,7 +399,9 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
 
   const handleParseFile = async (file: File) => {
     setSelectedFile(file.name);
-    setIsWbjitExcel(/\.(xlsx?|xlsm|ods)$/i.test(file.name));
+    const isExcel = /\.(xlsx?|xlsm|ods)$/i.test(file.name);
+    setIsWbjitExcel(isExcel);
+    setImportAllotType(isExcel ? "WBJIT" : "E-BILLING");
     setImportSummary(null);
     try {
       const res = await api.previewAllotmentFile(file, overrideFy);
@@ -362,8 +456,12 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const handleCommitImport = async () => {
     if (!preview || preview.records.length === 0) return;
     try {
+      const taggedRecords = preview.records.map((r) => ({
+        ...r,
+        allotment_type: importAllotType,
+      }));
       const summary = await api.commitParsedAllotments(
-        preview.records,
+        taggedRecords,
         preview.warnings,
         isWbjitExcel
       );
@@ -394,6 +492,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
         memo_no: mMemo.trim(),
         agency_name: mAgency.trim(),
         remarks: mRemarks.trim(),
+        allotment_type: mType,
         allotted_amount: parseFloat(mAmt) || 0,
         withdrawal: parseFloat(mWd) || 0,
       });
@@ -517,7 +616,20 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg font-mono"
               />
             </div>
-            <div className="md:col-span-2">
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">
+                Allotment Type *
+              </label>
+              <select
+                value={mType}
+                onChange={(e) => setMType(e.target.value as "WBJIT" | "E-BILLING")}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-medium"
+              >
+                <option value="E-BILLING">E-BILLING</option>
+                <option value="WBJIT">WBJIT</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-xs text-slate-600 mb-1">
                 Head of Account (Auto-Sanitized) *
               </label>
@@ -637,7 +749,18 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-900 bg-white border border-teal-300 rounded-lg px-2 py-1">
+                <span>Type:</span>
+                <select
+                  value={importAllotType}
+                  onChange={(e) => setImportAllotType(e.target.value as "WBJIT" | "E-BILLING")}
+                  className="text-xs font-semibold bg-transparent focus:outline-none"
+                >
+                  <option value="WBJIT">WBJIT</option>
+                  <option value="E-BILLING">E-BILLING</option>
+                </select>
+              </label>
               <button
                 onClick={() => setShowRawText((v) => !v)}
                 className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
@@ -752,21 +875,39 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleExportAllotmentsPdf(sortedAllotments, false)}
+              onClick={() => void handleExportAllotmentsExcel(allSortedAllotments, false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportAllotmentsPdf(allSortedAllotments, false)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800"
             >
               <FileText className="w-3.5 h-3.5" />
-              Export Allotments PDF
+              Export PDF (A4)
             </button>
             {hasActiveAllotFilters && (
-              <button
-                type="button"
-                onClick={() => void handleExportAllotmentsPdf(sortedAllotments, true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Filtered PDF ({sortedAllotments.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleExportAllotmentsExcel(sortedAllotments, true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Filtered Excel ({sortedAllotments.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportAllotmentsPdf(sortedAllotments, true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Filtered PDF ({sortedAllotments.length})
+                </button>
+              </>
             )}
             <div className="relative w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -798,6 +939,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b">
               <tr>
                 <th className="py-2.5 px-3 text-left">Allotment / Sanction ID</th>
+                <th className="py-2.5 px-3 text-left">Type</th>
                 <th className="py-2.5 px-3 text-left">Agency Name</th>
                 <th className="py-2.5 px-3 text-left">Head of Account</th>
                 <th className="py-2.5 px-3 text-left">Date</th>
@@ -816,6 +958,18 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                     onChange={(v) => { setColFilters((c) => ({ ...c, id: v })); setPage(1); }}
                     placeholder="Filter ID..."
                   />
+                </th>
+                <th className="py-1.5 px-2">
+                  <select
+                    value={colFilters.type}
+                    onChange={(e) => { setColFilters((c) => ({ ...c, type: e.target.value })); setPage(1); }}
+                    className="w-full px-1.5 py-1 text-[11px] font-normal normal-case bg-white border border-slate-200 rounded-md text-slate-800"
+                  >
+                    <option value="">All</option>
+                    <option value="WBJIT">WBJIT</option>
+                    <option value="E-BILLING">E-BILLING</option>
+                    <option value="UNASSIGNED">Unassigned</option>
+                  </select>
                 </th>
                 <th className="py-1.5 px-2">
                   <ColumnFilterInput
@@ -883,7 +1037,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {visibleAllotments.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-8 text-center text-slate-400">
+                  <td colSpan={12} className="py-8 text-center text-slate-400">
                     {allotments.length === 0 ? "No allotments stored yet." : "No allotments match your search/column filters."}
                   </td>
                 </tr>
@@ -892,6 +1046,19 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                   <tr key={a.allotment_key} className="hover:bg-slate-50">
                     <td className="py-2 px-3 font-mono font-semibold text-navy-900">
                       {a.wbifms_allotment_id}
+                    </td>
+                    <td className="py-2 px-3 text-xs whitespace-nowrap">
+                      {a.allotment_type === "WBJIT" ? (
+                        <span className="inline-block px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-semibold">
+                          WBJIT
+                        </span>
+                      ) : a.allotment_type === "E-BILLING" ? (
+                        <span className="inline-block px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-semibold">
+                          E-BILLING
+                        </span>
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-xs text-slate-700">
                       {a.agency_name || "—"}
@@ -983,6 +1150,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
           onClearFilters={() => {
             setColFilters({
               id: "",
+              type: "",
               agency: "",
               hoa: "",
               date: "",
@@ -1072,6 +1240,20 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                   }
                   className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
                 />
+              </label>
+              <label className="font-medium text-slate-700">
+                Allotment Type
+                <select
+                  value={editingAllot.allotment_type || ""}
+                  onChange={(e) =>
+                    setEditingAllot({ ...editingAllot, allotment_type: e.target.value })
+                  }
+                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg bg-white font-medium"
+                >
+                  <option value="">Unassigned</option>
+                  <option value="WBJIT">WBJIT</option>
+                  <option value="E-BILLING">E-BILLING</option>
+                </select>
               </label>
               <label className="font-medium text-slate-700">
                 Allotment Date *

@@ -407,6 +407,8 @@ fn template_preview_bill(bill_type: &str, entry_mode: &str) -> BillDetail {
         cgst_deduction: 0.0,
         sgst_deduction: 0.0,
         sd_deduction: 0.0,
+        by_transfer: 0.0,
+        gross_amount_override: 0.0,
         net_amount: 12000.0,
         total_amount_words: rupees_to_words(total_amount),
         beneficiaries: vec![crate::models::BeneficiaryRow {
@@ -909,6 +911,8 @@ mod tests {
                 cgst_deduction: 0.0,
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
+                by_transfer: 0.0,
+                gross_amount_override: 0.0,
                 net_amount: 10826.0 - it_deduction,
                 total_amount_words: "Rupees Ten Thousand Eight Hundred Twenty Six Only".into(),
                 beneficiaries: vec![BeneficiaryRow {

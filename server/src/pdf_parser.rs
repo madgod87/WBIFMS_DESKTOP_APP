@@ -620,6 +620,7 @@ pub fn parse_wbifms_extracted_text(
             memo_no,
             agency_name: String::new(),
             remarks: String::new(),
+            allotment_type: "E-BILLING".to_string(),
             allotted_amount,
             withdrawal,
         });
@@ -704,6 +705,7 @@ pub fn parse_allotment_csv(
             memo_no: memo,
             agency_name: String::new(),
             remarks: String::new(),
+            allotment_type: String::new(),
             allotted_amount: allotted,
             withdrawal,
         });

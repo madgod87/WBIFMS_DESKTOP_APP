@@ -6,6 +6,7 @@ import {
   ReceiptText,
   BarChart3,
   BookOpen,
+  FileSearch,
   Settings,
   Landmark,
   DatabaseBackup,
@@ -42,6 +43,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode; shortcut: s
   { id: "bills", label: "Bills Register", icon: <ReceiptText className="w-4 h-4" />, shortcut: "F4" },
   { id: "reports", label: "Reports Center", icon: <BarChart3 className="w-4 h-4" />, shortcut: "F5" },
   { id: "hoa-master", label: "HOA Master", icon: <BookOpen className="w-4 h-4" />, shortcut: "F6" },
+  { id: "eb02-scanner", label: "EB-02 Bill Scanner", icon: <FileSearch className="w-4 h-4" />, shortcut: "F8" },
   { id: "settings", label: "Settings & Backup", icon: <Settings className="w-4 h-4" />, shortcut: "F7" },
 ];
 
