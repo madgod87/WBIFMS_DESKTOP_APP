@@ -1,33 +1,87 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { FileSpreadsheet, Search, Users, Landmark, ShieldCheck } from "lucide-react";
+import {
+  ArrowLeft,
+  ExternalLink,
+  FileCheck2,
+  FileSpreadsheet,
+  FileText,
+  Landmark,
+  Search,
+  ShieldCheck,
+  TableProperties,
+  Users,
+} from "lucide-react";
 import { api } from "../api/client";
 import type {
   BillDeductionsReportRow,
   EmdBeneficiaryReportRow,
   PbaBeneficiaryReportRow,
+  WbjitMgnregaBillRow,
+  WbjitMgnregaGpRow,
+  WbjitMgnregaHeadRow,
   WbjitMgnregaReport,
 } from "../types/wbifms";
 import { formatDateDDMMYYYY, formatINR } from "../utils/format";
 import {
   ColumnFilterInput,
   matchesColumnFilter,
+  MultiSortBar,
   PageSizeOption,
   paginateRows,
+  type SortColumnOption,
+  type SortRule,
+  sortRowsMultiLayer,
   TablePagination,
 } from "./TableControls";
+import {
+  VbgramgGpAllotmentReportView,
+  VbgramgGpStatusReportView,
+} from "./VbgramgGpReports";
+import { buildAppTabUrl } from "../App";
 
 interface ReportsViewProps {
   financialYear: string;
+  initialReportId?: string | null;
+  onReportChange?: (id: string | null) => void;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }
 
-type ReportTab = "emd" | "pba" | "deductions" | "mgnrega";
+type ReportTab =
+  | "emd"
+  | "pba"
+  | "deductions"
+  | "mgnrega"
+  | "vbgramg-gp-allotment"
+  | "vbgramg-gp-status";
+
+const VALID_REPORT_TABS: ReportTab[] = [
+  "emd",
+  "pba",
+  "deductions",
+  "mgnrega",
+  "vbgramg-gp-allotment",
+  "vbgramg-gp-status",
+];
+
+function fmtNum(v: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(v) ? v : 0);
+}
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   financialYear,
+  initialReportId,
+  onReportChange,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<ReportTab>("emd");
+  const initialTab =
+    initialReportId && VALID_REPORT_TABS.includes(initialReportId as ReportTab)
+      ? (initialReportId as ReportTab)
+      : null;
+
+  const [tab, setTab] = useState<ReportTab | null>(initialTab);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -38,9 +92,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [mgnSubView, setMgnSubView] = useState<"gp" | "head" | "bills">("gp");
   const [mgnHoaFilter, setMgnHoaFilter] = useState<string>("ALL");
 
+  // Multi-layer sort rules (reset on tab switch)
+  const [sortRules, setSortRules] = useState<SortRule[]>([]);
+
   // Pagination (default 50 rows/page, toggleable to 100 or All)
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(50);
+
+  const selectTab = (next: ReportTab | null) => {
+    setTab(next);
+    setSortRules([]);
+    setPage(1);
+    onReportChange?.(next);
+  };
+
+  useEffect(() => {
+    if (initialReportId && VALID_REPORT_TABS.includes(initialReportId as ReportTab)) {
+      setTab(initialReportId as ReportTab);
+    }
+  }, [initialReportId]);
 
   // Column filters per report tab
   const [emdCols, setEmdCols] = useState({
@@ -101,32 +171,42 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   });
 
   useEffect(() => {
+    if (
+      !tab ||
+      tab === "vbgramg-gp-allotment" ||
+      tab === "vbgramg-gp-status"
+    ) {
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setPage(1);
-    Promise.all([
-      api.getEmdBeneficiariesReport(financialYear),
-      api.getPbaBeneficiariesReport(financialYear),
-      api.getBillDeductionsReport(financialYear),
-      api.getWbjitMgnregaReport(financialYear),
-    ])
-      .then(([emd, pba, deductions, mgn]) => {
-        if (cancelled) return;
-        setEmdRows(emd);
-        setPbaRows(pba);
-        setDeductionRows(deductions);
-        setMgnReport(mgn);
-      })
-      .catch((err) => {
-        if (!cancelled) onNotify(`Failed loading reports: ${String(err)}`, "error");
-      })
-      .finally(() => {
+    const loadActive = async () => {
+      try {
+        if (tab === "emd") {
+          const rows = await api.getEmdBeneficiariesReport(financialYear);
+          if (!cancelled) setEmdRows(rows);
+        } else if (tab === "pba") {
+          const rows = await api.getPbaBeneficiariesReport(financialYear);
+          if (!cancelled) setPbaRows(rows);
+        } else if (tab === "deductions") {
+          const rows = await api.getBillDeductionsReport(financialYear);
+          if (!cancelled) setDeductionRows(rows);
+        } else if (tab === "mgnrega") {
+          const rep = await api.getWbjitMgnregaReport(financialYear);
+          if (!cancelled) setMgnReport(rep);
+        }
+      } catch (err) {
+        if (!cancelled) onNotify(`Failed loading report: ${String(err)}`, "error");
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    };
+    void loadActive();
     return () => {
       cancelled = true;
     };
-  }, [financialYear]);
+  }, [financialYear, tab]);
 
   // Filtering runs over the ENTIRE database dataset returned for the FY
   const filteredEmd = useMemo(() => {
@@ -298,12 +378,111 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   }, [mgnReport, mgnHoaFilter, search, mgnBillCols]);
 
-  const emdPaged = paginateRows(filteredEmd, page, pageSize);
-  const pbaPaged = paginateRows(filteredPba, page, pageSize);
-  const dedPaged = paginateRows(filteredDeductions, page, pageSize);
-  const mgnGpPaged = paginateRows(filteredMgnGp, page, pageSize);
-  const mgnHeadPaged = paginateRows(filteredMgnHeads, page, pageSize);
-  const mgnBillPaged = paginateRows(filteredMgnBills, page, pageSize);
+  const emdSortCols: SortColumnOption<EmdBeneficiaryReportRow>[] = useMemo(
+    () => [
+      { key: "bill_no", label: "Bill No", type: "string", getValue: (r) => r.bill_no },
+      { key: "bill_date", label: "Bill Date", type: "date", getValue: (r) => r.bill_date },
+      { key: "agency", label: "Agency Name", type: "string", getValue: (r) => r.beneficiary_name },
+      { key: "hoa", label: "HOA", type: "string", getValue: (r) => r.hoa_accounting },
+      { key: "grn", label: "GRN Number", type: "string", getValue: (r) => r.grn_number },
+      { key: "amount", label: "Amount", type: "number", getValue: (r) => r.amount },
+    ],
+    []
+  );
+  const pbaSortCols: SortColumnOption<PbaBeneficiaryReportRow>[] = useMemo(
+    () => [
+      { key: "bill_no", label: "Bill No", type: "string", getValue: (r) => r.bill_no },
+      { key: "bill_date", label: "Bill Date", type: "date", getValue: (r) => r.bill_date },
+      { key: "beneficiary", label: "Beneficiary", type: "string", getValue: (r) => r.beneficiary_name },
+      { key: "hoa", label: "HOA", type: "string", getValue: (r) => r.hoa_accounting },
+      { key: "amount", label: "Amount", type: "number", getValue: (r) => r.amount },
+    ],
+    []
+  );
+  const dedSortCols: SortColumnOption<BillDeductionsReportRow>[] = useMemo(
+    () => [
+      { key: "bill_no", label: "Bill No", type: "string", getValue: (r) => r.bill_no },
+      { key: "bill_date", label: "Bill Date", type: "date", getValue: (r) => r.bill_date },
+      { key: "type", label: "Bill Type", type: "string", getValue: (r) => r.bill_type },
+      { key: "hoa", label: "HOA", type: "string", getValue: (r) => r.hoa_accounting },
+      { key: "gross", label: "Gross", type: "number", getValue: (r) => r.gross_amount },
+      { key: "net", label: "Net Payable", type: "number", getValue: (r) => r.net_amount },
+    ],
+    []
+  );
+  const mgnGpSortCols: SortColumnOption<WbjitMgnregaGpRow>[] = useMemo(
+    () => [
+      { key: "gp", label: "GP Name", type: "string", getValue: (r) => r.gp_name },
+      { key: "hoa", label: "HOA", type: "string", getValue: (r) => r.hoa_accounting },
+      { key: "net", label: "Net Allotted", type: "number", getValue: (r) => r.net_allotted },
+      { key: "billed", label: "Billed", type: "number", getValue: (r) => r.total_billed },
+      { key: "avail", label: "Available Bal", type: "number", getValue: (r) => r.available_balance },
+    ],
+    []
+  );
+  const mgnHeadSortCols: SortColumnOption<WbjitMgnregaHeadRow>[] = useMemo(
+    () => [
+      { key: "hoa", label: "HOA", type: "string", getValue: (r) => r.hoa_accounting },
+      { key: "net", label: "Net Allotted", type: "number", getValue: (r) => r.net_allotted },
+      { key: "billed", label: "Billed", type: "number", getValue: (r) => r.total_billed },
+      { key: "avail", label: "Available Bal", type: "number", getValue: (r) => r.available_balance },
+    ],
+    []
+  );
+  const mgnBillSortCols: SortColumnOption<WbjitMgnregaBillRow>[] = useMemo(
+    () => [
+      { key: "gp", label: "GP Name", type: "string", getValue: (r) => r.gp_name },
+      { key: "bill_no", label: "Bill No", type: "string", getValue: (r) => r.bill_no },
+      { key: "bill_date", label: "Bill Date", type: "date", getValue: (r) => r.bill_date },
+      { key: "hoa", label: "HOA", type: "string", getValue: (r) => r.hoa_accounting },
+      { key: "amount", label: "Amount", type: "number", getValue: (r) => r.amount },
+    ],
+    []
+  );
+
+  const sortedEmd = useMemo(
+    () => (tab === "emd" ? sortRowsMultiLayer(filteredEmd, sortRules, emdSortCols) : filteredEmd),
+    [tab, filteredEmd, sortRules, emdSortCols]
+  );
+  const sortedPba = useMemo(
+    () => (tab === "pba" ? sortRowsMultiLayer(filteredPba, sortRules, pbaSortCols) : filteredPba),
+    [tab, filteredPba, sortRules, pbaSortCols]
+  );
+  const sortedDeductions = useMemo(
+    () =>
+      tab === "deductions"
+        ? sortRowsMultiLayer(filteredDeductions, sortRules, dedSortCols)
+        : filteredDeductions,
+    [tab, filteredDeductions, sortRules, dedSortCols]
+  );
+  const sortedMgnGp = useMemo(
+    () =>
+      tab === "mgnrega" && mgnSubView === "gp"
+        ? sortRowsMultiLayer(filteredMgnGp, sortRules, mgnGpSortCols)
+        : filteredMgnGp,
+    [tab, mgnSubView, filteredMgnGp, sortRules, mgnGpSortCols]
+  );
+  const sortedMgnHeads = useMemo(
+    () =>
+      tab === "mgnrega" && mgnSubView === "head"
+        ? sortRowsMultiLayer(filteredMgnHeads, sortRules, mgnHeadSortCols)
+        : filteredMgnHeads,
+    [tab, mgnSubView, filteredMgnHeads, sortRules, mgnHeadSortCols]
+  );
+  const sortedMgnBills = useMemo(
+    () =>
+      tab === "mgnrega" && mgnSubView === "bills"
+        ? sortRowsMultiLayer(filteredMgnBills, sortRules, mgnBillSortCols)
+        : filteredMgnBills,
+    [tab, mgnSubView, filteredMgnBills, sortRules, mgnBillSortCols]
+  );
+
+  const emdPaged = paginateRows(sortedEmd, page, pageSize);
+  const pbaPaged = paginateRows(sortedPba, page, pageSize);
+  const dedPaged = paginateRows(sortedDeductions, page, pageSize);
+  const mgnGpPaged = paginateRows(sortedMgnGp, page, pageSize);
+  const mgnHeadPaged = paginateRows(sortedMgnHeads, page, pageSize);
+  const mgnBillPaged = paginateRows(sortedMgnBills, page, pageSize);
 
   const countActive = (obj: Record<string, string>) =>
     Object.values(obj).filter((v) => v.trim() !== "").length;
@@ -350,23 +529,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     try {
       let saved = "";
       if (tab === "emd") {
-        saved = await api.downloadFilteredEmdBeneficiariesExcel(financialYear, filteredEmd);
+        saved = await api.downloadFilteredEmdBeneficiariesExcel(financialYear, sortedEmd);
       } else if (tab === "pba") {
-        saved = await api.downloadFilteredPbaBeneficiariesExcel(financialYear, filteredPba);
+        saved = await api.downloadFilteredPbaBeneficiariesExcel(financialYear, sortedPba);
       } else if (tab === "deductions") {
         saved = await api.downloadFilteredBillDeductionsExcel(
           financialYear,
-          filteredDeductions
+          sortedDeductions
         );
       } else if (mgnReport) {
         const filteredReport: WbjitMgnregaReport = {
           financial_year: mgnReport.financial_year,
-          gp_rows: filteredMgnGp,
-          head_rows: filteredMgnHeads,
-          bill_rows: filteredMgnBills,
-          total_net_allotted: filteredMgnGp.reduce((s, r) => s + r.net_allotted, 0),
-          total_billed: filteredMgnGp.reduce((s, r) => s + r.total_billed, 0),
-          total_available_balance: filteredMgnGp.reduce(
+          gp_rows: sortedMgnGp,
+          head_rows: sortedMgnHeads,
+          bill_rows: sortedMgnBills,
+          total_net_allotted: sortedMgnGp.reduce((s, r) => s + r.net_allotted, 0),
+          total_billed: sortedMgnGp.reduce((s, r) => s + r.total_billed, 0),
+          total_available_balance: sortedMgnGp.reduce(
             (s, r) => s + r.available_balance,
             0
           ),
@@ -381,32 +560,455 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+  const handleExportPdf = async (isFiltered: boolean) => {
+    try {
+      let saved = "";
+      if (tab === "emd") {
+        const rows = isFiltered ? sortedEmd : sortRowsMultiLayer(emdRows, sortRules, emdSortCols);
+        saved = await api.downloadReportPdf({
+          filename_prefix: `EMD_Beneficiaries_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+          title: "EMD Released Beneficiaries Report",
+          subtitle: `Financial Year: ${financialYear} | Rows: ${rows.length}`,
+          landscape: true,
+          columns: [
+            { label: "Sl.", align: "right", width: 0.4 },
+            { label: "Bill No", align: "left", width: 1.0 },
+            { label: "Bill Date", align: "center", width: 0.85 },
+            { label: "Sanction No", align: "left", width: 0.9 },
+            { label: "HOA", align: "left", width: 1.65 },
+            { label: "Agency Name", align: "left", width: 1.8 },
+            { label: "GRN Number", align: "left", width: 1.1 },
+            { label: "Challan No & Date", align: "left", width: 1.2 },
+            { label: "Amount (Rs.)", align: "right", width: 1.05 },
+          ],
+          rows: rows.map((r, i) => [
+            String(i + 1),
+            r.bill_no,
+            r.bill_date,
+            r.sanction_order_no || "-",
+            r.hoa_accounting,
+            r.beneficiary_name,
+            r.grn_number || "-",
+            `${r.challan_no || "-"} (${r.challan_date || "-"})`,
+            fmtNum(r.amount),
+          ]),
+          totals: [
+            "",
+            "TOTAL",
+            "",
+            "",
+            "",
+            `${rows.length} entries`,
+            "",
+            "",
+            fmtNum(rows.reduce((s, r) => s + r.amount, 0)),
+          ],
+        });
+      } else if (tab === "pba") {
+        const rows = isFiltered ? sortedPba : sortRowsMultiLayer(pbaRows, sortRules, pbaSortCols);
+        saved = await api.downloadReportPdf({
+          filename_prefix: `PBA_Beneficiaries_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+          title: "PBA Beneficiaries Report",
+          subtitle: `Financial Year: ${financialYear} | Rows: ${rows.length}`,
+          landscape: true,
+          columns: [
+            { label: "Sl.", align: "right", width: 0.4 },
+            { label: "Bill No", align: "left", width: 1.0 },
+            { label: "Bill Date", align: "center", width: 0.85 },
+            { label: "Sanction No", align: "left", width: 0.9 },
+            { label: "HOA", align: "left", width: 1.7 },
+            { label: "Beneficiary Name", align: "left", width: 1.8 },
+            { label: "Purpose", align: "left", width: 1.9 },
+            { label: "Amount (Rs.)", align: "right", width: 1.05 },
+          ],
+          rows: rows.map((r, i) => [
+            String(i + 1),
+            r.bill_no,
+            r.bill_date,
+            r.sanction_order_no || "-",
+            r.hoa_accounting,
+            r.beneficiary_name,
+            r.purpose_text || "-",
+            fmtNum(r.amount),
+          ]),
+          totals: [
+            "",
+            "TOTAL",
+            "",
+            "",
+            "",
+            `${rows.length} beneficiaries`,
+            "",
+            fmtNum(rows.reduce((s, r) => s + r.amount, 0)),
+          ],
+        });
+      } else if (tab === "deductions") {
+        const rows = isFiltered
+          ? sortedDeductions
+          : sortRowsMultiLayer(deductionRows, sortRules, dedSortCols);
+        saved = await api.downloadReportPdf({
+          filename_prefix: `Bill_Deductions_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+          title: "Bill-Wise Deductions Report",
+          subtitle: `Financial Year: ${financialYear} | Bills: ${rows.length}`,
+          landscape: true,
+          columns: [
+            { label: "Sl.", align: "right", width: 0.38 },
+            { label: "Bill No", align: "left", width: 0.95 },
+            { label: "Date", align: "center", width: 0.8 },
+            { label: "Type", align: "left", width: 0.85 },
+            { label: "HOA", align: "left", width: 1.55 },
+            { label: "Gross (Rs.)", align: "right", width: 0.95 },
+            { label: "IT", align: "right", width: 0.75 },
+            { label: "CESS", align: "right", width: 0.75 },
+            { label: "CGST", align: "right", width: 0.75 },
+            { label: "SGST", align: "right", width: 0.75 },
+            { label: "SD", align: "right", width: 0.75 },
+            { label: "Net (Rs.)", align: "right", width: 0.95 },
+          ],
+          rows: rows.map((r, i) => [
+            String(i + 1),
+            r.bill_no,
+            formatDateDDMMYYYY(r.bill_date),
+            r.bill_type,
+            r.hoa_accounting,
+            fmtNum(r.gross_amount),
+            fmtNum(r.it_deduction),
+            fmtNum(r.cess_deduction),
+            fmtNum(r.cgst_deduction),
+            fmtNum(r.sgst_deduction),
+            fmtNum(r.sd_deduction),
+            fmtNum(r.net_amount),
+          ]),
+          totals: [
+            "",
+            "TOTAL",
+            "",
+            "",
+            `${rows.length} Bills`,
+            fmtNum(rows.reduce((s, r) => s + r.gross_amount, 0)),
+            fmtNum(rows.reduce((s, r) => s + r.it_deduction, 0)),
+            fmtNum(rows.reduce((s, r) => s + r.cess_deduction, 0)),
+            fmtNum(rows.reduce((s, r) => s + r.cgst_deduction, 0)),
+            fmtNum(rows.reduce((s, r) => s + r.sgst_deduction, 0)),
+            fmtNum(rows.reduce((s, r) => s + r.sd_deduction, 0)),
+            fmtNum(rows.reduce((s, r) => s + r.net_amount, 0)),
+          ],
+        });
+      } else if (tab === "mgnrega" && mgnReport) {
+        if (mgnSubView === "head") {
+          const rows = isFiltered ? sortedMgnHeads : mgnReport.head_rows;
+          saved = await api.downloadReportPdf({
+            filename_prefix: `WBJIT_MGNREGA_Heads_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+            title: "WBJIT MGNREGA Head-Wise Summary Report",
+            subtitle: `Financial Year: ${financialYear} | Heads: ${rows.length}`,
+            landscape: true,
+            columns: [
+              { label: "Sl.", align: "right", width: 0.4 },
+              { label: "Head of Account", align: "left", width: 2.0 },
+              { label: "Description", align: "left", width: 2.1 },
+              { label: "GPs", align: "right", width: 0.55 },
+              { label: "Allots", align: "right", width: 0.6 },
+              { label: "Net Allotted", align: "right", width: 1.15 },
+              { label: "Bills", align: "right", width: 0.55 },
+              { label: "Billed", align: "right", width: 1.15 },
+              { label: "Available Bal", align: "right", width: 1.15 },
+            ],
+            rows: rows.map((h, i) => [
+              String(i + 1),
+              h.hoa_accounting,
+              h.hoa_description || "-",
+              String(h.gp_count),
+              String(h.allotment_count),
+              fmtNum(h.net_allotted),
+              String(h.bill_count),
+              fmtNum(h.total_billed),
+              fmtNum(h.available_balance),
+            ]),
+            totals: [
+              "",
+              "TOTAL",
+              "",
+              "",
+              String(rows.reduce((s, r) => s + r.allotment_count, 0)),
+              fmtNum(rows.reduce((s, r) => s + r.net_allotted, 0)),
+              String(rows.reduce((s, r) => s + r.bill_count, 0)),
+              fmtNum(rows.reduce((s, r) => s + r.total_billed, 0)),
+              fmtNum(rows.reduce((s, r) => s + r.available_balance, 0)),
+            ],
+          });
+        } else if (mgnSubView === "bills") {
+          const rows = isFiltered ? sortedMgnBills : mgnReport.bill_rows;
+          saved = await api.downloadReportPdf({
+            filename_prefix: `WBJIT_MGNREGA_Bills_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+            title: "WBJIT MGNREGA Bill Ledger Report",
+            subtitle: `Financial Year: ${financialYear} | Bills: ${rows.length}`,
+            landscape: true,
+            columns: [
+              { label: "Sl.", align: "right", width: 0.4 },
+              { label: "Bill No", align: "left", width: 1.0 },
+              { label: "Date", align: "center", width: 0.85 },
+              { label: "HOA", align: "left", width: 1.75 },
+              { label: "Matched GP", align: "left", width: 1.3 },
+              { label: "Description", align: "left", width: 2.3 },
+              { label: "Source", align: "left", width: 0.9 },
+              { label: "Amount (Rs.)", align: "right", width: 1.05 },
+            ],
+            rows: rows.map((b, i) => [
+              String(i + 1),
+              b.bill_no,
+              b.bill_date,
+              b.hoa_accounting,
+              b.gp_name,
+              b.description,
+              b.match_source,
+              fmtNum(b.amount),
+            ]),
+            totals: [
+              "",
+              "TOTAL",
+              "",
+              "",
+              `${rows.length} Bills`,
+              "",
+              "",
+              fmtNum(rows.reduce((s, r) => s + r.amount, 0)),
+            ],
+          });
+        } else {
+          const rows = isFiltered ? sortedMgnGp : mgnReport.gp_rows;
+          saved = await api.downloadReportPdf({
+            filename_prefix: `WBJIT_MGNREGA_GP_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+            title: "WBJIT MGNREGA GP & Head Wise Report",
+            subtitle: `Financial Year: ${financialYear} | Rows: ${rows.length}`,
+            landscape: true,
+            columns: [
+              { label: "Sl.", align: "right", width: 0.4 },
+              { label: "GP Name", align: "left", width: 1.35 },
+              { label: "Head of Account", align: "left", width: 1.8 },
+              { label: "Agency", align: "left", width: 1.6 },
+              { label: "Allots", align: "right", width: 0.55 },
+              { label: "Net Allotted", align: "right", width: 1.15 },
+              { label: "Bills", align: "right", width: 0.55 },
+              { label: "Billed", align: "right", width: 1.15 },
+              { label: "Available Bal", align: "right", width: 1.15 },
+            ],
+            rows: rows.map((g, i) => [
+              String(i + 1),
+              g.gp_name,
+              g.hoa_accounting,
+              g.agency_name || "-",
+              String(g.allotment_count),
+              fmtNum(g.net_allotted),
+              String(g.bill_count),
+              fmtNum(g.total_billed),
+              fmtNum(g.available_balance),
+            ]),
+            totals: [
+              "",
+              "TOTAL",
+              "",
+              "",
+              String(rows.reduce((s, r) => s + r.allotment_count, 0)),
+              fmtNum(rows.reduce((s, r) => s + r.net_allotted, 0)),
+              String(rows.reduce((s, r) => s + r.bill_count, 0)),
+              fmtNum(rows.reduce((s, r) => s + r.total_billed, 0)),
+              fmtNum(rows.reduce((s, r) => s + r.available_balance, 0)),
+            ],
+          });
+        }
+      }
+      if (saved) {
+        onNotify(`Exported PDF: ${saved}`, "success");
+      }
+    } catch (err) {
+      onNotify(`PDF export failed: ${String(err)}`, "error");
+    }
+  };
+
+  const reportCards: {
+    id: ReportTab;
+    title: string;
+    subtitle: string;
+    badge: string;
+    icon: React.ReactNode;
+    accent: string;
+  }[] = [
+    {
+      id: "vbgramg-gp-allotment",
+      title: "VB-G RAM-G GP Allotment & Expenditure",
+      subtitle:
+        "GP-wise Allotment, Expenditure & Unspent Balance split by OTHERS (101), SC (789), ST (796), and Total with column selection & drilldown.",
+      badge: "NEW · GP Category",
+      icon: <TableProperties className="w-5 h-5 text-emerald-700" />,
+      accent: "border-emerald-200 hover:border-emerald-400 bg-emerald-50/35",
+    },
+    {
+      id: "vbgramg-gp-status",
+      title: "VB-G RAM-G GP FTO & Bill Status Tracker",
+      subtitle:
+        "GP-wise FTO count, Bill count, Submitted & Passed bills, FTO/Bill Hard Copy Pending, Ready & Send Today counts/amounts + Bills/FTO drilldown.",
+      badge: "NEW · Status & Hard Copy",
+      icon: <FileCheck2 className="w-5 h-5 text-indigo-700" />,
+      accent: "border-indigo-200 hover:border-indigo-400 bg-indigo-50/35",
+    },
+    {
+      id: "emd",
+      title: "1. EMD Released Beneficiaries",
+      subtitle:
+        "Agency-wise Earnest Money Deposit refund register with Challan No, Challan Date, GRN numbers, multi-sort, Excel & PDF export.",
+      badge: "EMD",
+      icon: <ShieldCheck className="w-5 h-5 text-teal-700" />,
+      accent: "border-teal-200 hover:border-teal-400 bg-teal-50/35",
+    },
+    {
+      id: "pba",
+      title: "2. PBA Beneficiaries",
+      subtitle:
+        "Payee-by-Account beneficiary disbursement list across HOAs and sanctions with filtering, multi-sort, Excel & PDF export.",
+      badge: "PBA",
+      icon: <Users className="w-5 h-5 text-sky-700" />,
+      accent: "border-sky-200 hover:border-sky-400 bg-sky-50/35",
+    },
+    {
+      id: "deductions",
+      title: "3. Bill-Wise Deductions",
+      subtitle:
+        "Complete IT, Labour CESS, CGST, SGST, and Security Deposit deduction summary across all bills in the Financial Year.",
+      badge: "Taxes & SD",
+      icon: <FileText className="w-5 h-5 text-violet-700" />,
+      accent: "border-violet-200 hover:border-violet-400 bg-violet-50/35",
+    },
+    {
+      id: "mgnrega",
+      title: "4. WBJIT MGNREGA (Head & GP Wise)",
+      subtitle:
+        "Allotment vs Expenditure ledger across MGNREGA Heads of Account, GPs, and matched Bills with sub-views & PDF export.",
+      badge: "MGNREGA Ledger",
+      icon: <Landmark className="w-5 h-5 text-amber-700" />,
+      accent: "border-amber-200 hover:border-amber-400 bg-amber-50/35",
+    },
+  ];
+
+  if (tab === null) {
+    return (
+      <div className="space-y-5">
         <div>
           <h2 className="text-xl font-bold text-navy-900">Reports Center</h2>
           <p className="text-sm text-slate-500">
-            Bill-wise deduction totals across all bill types, plus detailed EMD, PBA, and WBJIT MGNREGA registers. Excel export downloads the complete report.
+            Select a report below to load its data on demand (reduces RAM &amp; CPU usage), or open any report in a new browser tab.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-sm"
-          >
-            <FileSpreadsheet className="w-4 h-4" />
-            Export Full Report (.xlsx)
-          </button>
-          {hasActiveFilters && (
-            <button
-              onClick={handleExportFiltered}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 shadow-sm"
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {reportCards.map((card) => (
+            <div
+              key={card.id}
+              className={`rounded-2xl border p-5 shadow-xs transition-all flex flex-col justify-between gap-4 bg-white ${card.accent}`}
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              Export Filtered ({filteredRowCount})
-            </button>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="p-2.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
+                    {card.icon}
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">
+                    {card.badge}
+                  </span>
+                </div>
+                <h3 className="text-base font-bold text-navy-900">{card.title}</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">{card.subtitle}</p>
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 border-t border-slate-200/70">
+                <button
+                  type="button"
+                  onClick={() => selectTab(card.id)}
+                  className="flex-1 py-2 px-3 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold transition-colors"
+                >
+                  Open Report
+                </button>
+                <a
+                  href={buildAppTabUrl("reports", financialYear, card.id)}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open this report in a new browser tab"
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  New Tab
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => selectTab(null)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            All Reports
+          </button>
+          <div>
+            <h2 className="text-xl font-bold text-navy-900">Reports Center</h2>
+            <p className="text-xs text-slate-500">
+              Multi-layer sort, filter, and export full or filtered views to Excel (.xlsx) &amp; low-ink A4 PDF.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={buildAppTabUrl("reports", financialYear, tab)}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Open in New Tab
+          </a>
+          {tab !== "vbgramg-gp-allotment" && tab !== "vbgramg-gp-status" && (
+            <>
+              <button
+                onClick={handleExport}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-sm"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Export Excel
+              </button>
+              <button
+                onClick={() => void handleExportPdf(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-rose-700 text-white rounded-lg hover:bg-rose-800 shadow-sm"
+              >
+                <FileText className="w-4 h-4" />
+                Export PDF (A4)
+              </button>
+              {hasActiveFilters && (
+                <>
+                  <button
+                    onClick={handleExportFiltered}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 shadow-sm"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    Filtered Excel ({filteredRowCount})
+                  </button>
+                  <button
+                    onClick={() => void handleExportPdf(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50 shadow-sm"
+                  >
+                    <FileText className="w-4 h-4" />
+                    Filtered PDF ({filteredRowCount})
+                  </button>
+                </>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -415,67 +1017,83 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       <div className="inline-flex flex-wrap rounded-xl border border-slate-300 bg-white p-1 gap-1 shadow-sm">
         <button
           type="button"
-          onClick={() => {
-            setTab("emd");
-            setPage(1);
-          }}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+          onClick={() => selectTab("vbgramg-gp-allotment")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "vbgramg-gp-allotment"
+              ? "bg-emerald-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <TableProperties className="w-3.5 h-3.5" />
+          VB-G RAM-G GP Allotment/Exp
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab("vbgramg-gp-status")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "vbgramg-gp-status"
+              ? "bg-indigo-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <FileCheck2 className="w-3.5 h-3.5" />
+          VB-G RAM-G GP Status Tracker
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab("emd")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
             tab === "emd"
               ? "bg-teal-700 text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
           <ShieldCheck className="w-3.5 h-3.5" />
-          1. EMD Released Beneficiaries ({emdRows.length})
+          EMD Beneficiaries
         </button>
         <button
           type="button"
-          onClick={() => {
-            setTab("pba");
-            setPage(1);
-          }}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+          onClick={() => selectTab("pba")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
             tab === "pba"
-              ? "bg-indigo-700 text-white"
+              ? "bg-sky-700 text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
           <Users className="w-3.5 h-3.5" />
-          2. PBA Beneficiaries ({pbaRows.length})
+          PBA Beneficiaries
         </button>
         <button
           type="button"
-          onClick={() => {
-            setTab("deductions");
-            setPage(1);
-          }}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+          onClick={() => selectTab("deductions")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
             tab === "deductions"
-              ? "bg-emerald-700 text-white"
+              ? "bg-violet-700 text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          3. Bill-wise Deductions ({deductionRows.length})
+          Bill Deductions
         </button>
         <button
           type="button"
-          onClick={() => {
-            setTab("mgnrega");
-            setPage(1);
-          }}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors ${
+          onClick={() => selectTab("mgnrega")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
             tab === "mgnrega"
               ? "bg-amber-700 text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
           <Landmark className="w-3.5 h-3.5" />
-          4. WBJIT MGNREGA (Head &amp; GP Wise)
+          WBJIT MGNREGA
         </button>
       </div>
 
-      {/* Search Bar & Context Filters */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      {tab === "vbgramg-gp-allotment" ? (
+        <VbgramgGpAllotmentReportView financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "vbgramg-gp-status" ? (
+        <VbgramgGpStatusReportView financialYear={financialYear} onNotify={onNotify} />
+      ) : (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 text-sm font-semibold text-slate-700">
             {tab === "emd" && (
@@ -590,6 +1208,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
             />
           </div>
+        </div>
+
+        <div className="px-4 py-2 border-b border-slate-100">
+          {tab === "emd" && (
+            <MultiSortBar columns={emdSortCols} rules={sortRules} onChange={setSortRules} />
+          )}
+          {tab === "pba" && (
+            <MultiSortBar columns={pbaSortCols} rules={sortRules} onChange={setSortRules} />
+          )}
+          {tab === "deductions" && (
+            <MultiSortBar columns={dedSortCols} rules={sortRules} onChange={setSortRules} />
+          )}
+          {tab === "mgnrega" && mgnSubView === "gp" && (
+            <MultiSortBar columns={mgnGpSortCols} rules={sortRules} onChange={setSortRules} />
+          )}
+          {tab === "mgnrega" && mgnSubView === "head" && (
+            <MultiSortBar columns={mgnHeadSortCols} rules={sortRules} onChange={setSortRules} />
+          )}
+          {tab === "mgnrega" && mgnSubView === "bills" && (
+            <MultiSortBar columns={mgnBillSortCols} rules={sortRules} onChange={setSortRules} />
+          )}
         </div>
 
         {loading ? (
@@ -1141,6 +1780,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

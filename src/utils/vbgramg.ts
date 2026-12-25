@@ -190,8 +190,45 @@ export function descriptionForVbgramgBill(purpose: string, gpName: string): stri
   return p ? `${p} of ${suffix}` : suffix;
 }
 
+export function isMaterialOrAdminVbgramg(vbgramgBillType?: string): boolean {
+  const norm = (vbgramgBillType || "").trim().toLowerCase();
+  return norm === "materials bill" || norm === "admin bill";
+}
+
+export function computeFtoNetAmount(f: BillFtoInput): number {
+  const gross = Number(f.fto_amount) || 0;
+  const ded =
+    (Number(f.it_deduction) || 0) +
+    (Number(f.cess_deduction) || 0) +
+    (Number(f.cgst_deduction) || 0) +
+    (Number(f.sgst_deduction) || 0) +
+    (Number(f.sd_deduction) || 0);
+  return Math.round(Math.max(0, gross - ded) * 100) / 100;
+}
+
+export function sumFtoDeductions(ftos: BillFtoInput[]) {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const totalGross = r2(ftos.reduce((s, f) => s + (Number(f.fto_amount) || 0), 0));
+  const it = r2(ftos.reduce((s, f) => s + (Number(f.it_deduction) || 0), 0));
+  const cess = r2(ftos.reduce((s, f) => s + (Number(f.cess_deduction) || 0), 0));
+  const cgst = r2(ftos.reduce((s, f) => s + (Number(f.cgst_deduction) || 0), 0));
+  const sgst = r2(ftos.reduce((s, f) => s + (Number(f.sgst_deduction) || 0), 0));
+  const sd = r2(ftos.reduce((s, f) => s + (Number(f.sd_deduction) || 0), 0));
+  const totalDed = r2(it + cess + cgst + sgst + sd);
+  const totalNet = r2(Math.max(0, totalGross - totalDed));
+  return { it, cess, cgst, sgst, sd, totalDed, totalGross, totalNet };
+}
+
 export function makeDefaultFtoRows(count = 10): BillFtoInput[] {
-  return Array.from({ length: count }, () => ({ fto_no: "", fto_amount: 0 }));
+  return Array.from({ length: count }, () => ({
+    fto_no: "",
+    fto_amount: 0,
+    it_deduction: 0,
+    cess_deduction: 0,
+    cgst_deduction: 0,
+    sgst_deduction: 0,
+    sd_deduction: 0,
+  }));
 }
 
 export function sumFtoAmounts(ftos: BillFtoInput[]): number {
@@ -215,9 +252,22 @@ export function normalizeDisplayFtoRows(
   const copy = existing.map((f) => ({
     fto_no: f.fto_no || "",
     fto_amount: Number(f.fto_amount) || 0,
+    it_deduction: Number(f.it_deduction) || 0,
+    cess_deduction: Number(f.cess_deduction) || 0,
+    cgst_deduction: Number(f.cgst_deduction) || 0,
+    sgst_deduction: Number(f.sgst_deduction) || 0,
+    sd_deduction: Number(f.sd_deduction) || 0,
   }));
   while (copy.length < minRows) {
-    copy.push({ fto_no: "", fto_amount: 0 });
+    copy.push({
+      fto_no: "",
+      fto_amount: 0,
+      it_deduction: 0,
+      cess_deduction: 0,
+      cgst_deduction: 0,
+      sgst_deduction: 0,
+      sd_deduction: 0,
+    });
   }
   return copy;
 }

@@ -283,6 +283,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleBackupFullBundle = async () => {
+    try {
+      const saved = await api.downloadFullBackupBundle();
+      loadStatus();
+      onNotify(
+        `Full backup bundle (Database + Allotment PDFs + Restore Instructions) downloaded: ${saved}`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(`Full backup bundle failed: ${String(err)}`, "error");
+    }
+  };
+
   const handleRunAutoBackupNow = async () => {
     try {
       await api.saveSettings(settings);
@@ -936,10 +949,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={handleBackupDb}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-navy-900 text-white rounded-lg hover:bg-navy-800"
+              title="Download database only (.db)"
             >
               <DatabaseBackup className="w-4 h-4" />
-              Download Daily Backup (.db)
+              Database Only (.db)
+            </button>
+            <button
+              type="button"
+              onClick={handleBackupFullBundle}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-indigo-700 text-white rounded-lg hover:bg-indigo-800 shadow-xs"
+              title="Download database + all attached allotment PDFs + cross-PC restore instructions (.zip)"
+            >
+              <DatabaseBackup className="w-4 h-4" />
+              Full Backup with PDFs (.zip)
             </button>
             {settings.auto_backup_dir.trim() !== "" && (
               <button
@@ -954,15 +977,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-600">
-            <strong>Moving from another PC (Windows or Linux)?</strong> Upload a{" "}
-            <span className="font-mono">wbifms_backup_*.db</span> file to replace the active database (a safety copy is saved automatically before restoring).
+          <div className="text-xs text-slate-600 max-w-2xl space-y-1">
+            <div>
+              <strong>Moving to another computer (Windows or Linux)?</strong> Upload either a{" "}
+              <span className="font-mono">wbifms_backup_*.db</span> (database only) or{" "}
+              <span className="font-mono">wbifms_full_backup_with_pdfs_*.zip</span> (database + all stored allotment PDFs).
+              The ZIP bundle includes <span className="font-mono">RESTORE_INSTRUCTIONS.txt</span> with step-by-step instructions.
+            </div>
           </div>
           <div>
             <input
               ref={restoreInputRef}
               type="file"
-              accept=".db,.sqlite,.sqlite3"
+              accept=".db,.sqlite,.sqlite3,.zip"
               onChange={handleRestoreDb}
               className="hidden"
             />
@@ -973,7 +1000,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-900 rounded-lg hover:bg-amber-100 disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              {restoringDb ? "Restoring..." : "Restore from Backup (.db)"}
+              {restoringDb ? "Restoring..." : "Restore Backup (.db / .zip)"}
             </button>
           </div>
         </div>
@@ -1009,14 +1036,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Developer & Author Signature Card */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-slate-100 rounded-xl p-5 shadow-md border border-indigo-800/60 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="text-xs uppercase tracking-wider text-emerald-300 font-semibold">
-            Developer &amp; Maintainer
+        <div className="flex items-center gap-3.5">
+          <img
+            src="/sm-logo.png"
+            alt="SM Logo"
+            className="w-11 h-11 rounded-lg bg-white p-1 object-contain shadow-sm shrink-0"
+          />
+          <div>
+            <div className="text-xs uppercase tracking-wider text-emerald-300 font-semibold">
+              Developer &amp; Maintainer
+            </div>
+            <h3 className="text-lg font-bold font-mono text-white mt-0.5">madgod87</h3>
+            <p className="text-xs text-slate-300 mt-0.5">
+              WBIFMS Allotment, Bill &amp; Sanction Order Desktop App
+            </p>
           </div>
-          <h3 className="text-lg font-bold font-mono text-white mt-0.5">madgod87</h3>
-          <p className="text-xs text-slate-300 mt-0.5">
-            WBIFMS Allotment, Bill &amp; Sanction Order Desktop App
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <a

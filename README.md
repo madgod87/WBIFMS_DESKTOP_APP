@@ -25,7 +25,8 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
 - **WBIFMS Allotment PDF & Excel Parser**: Upload official `ddoWiseAllotment.pdf`, WBJIT `AllotmentList.xlsx` / `.xls` / `.csv` files directly in the browser. Automatically normalizes split HOAs and `DD/MM/YYYY` dates.
 - **Insert-Only Daily Uploads**: Re-uploading daily WBIFMS/WBJIT allotment files adds only new sanctions without overwriting your manually edited amounts or remarks.
 - **Editable Allotments & Remarks**: Add manual allotments or edit existing allotments (sanction ID, HOA, agency name, allotted amount, withdrawal, memo no, remarks) with a live projected **Remaining Balance** warning if reducing net allotment below already-billed expenditure.
-- **Live SQLite Closing Balance Views (`F1`)**: Real-time HOA closing balance dashboard (`Net Allotted − Expenditure = Closing Balance`), expandable to individual sanction ledgers, with **Export Closing Balance (.xlsx)** (multi-sheet with live `SUM(...)` formulas and Indian `₹` formatting).
+- **Allotment-Wise WBIFMS PDF Storage & Direct Printing**: Attach downloaded WBIFMS allotment PDF orders directly to each allotment row (`allotment_pdfs/` folder alongside `wbifms.db`), search any allotment in the Allotment Register, and view, print, download, or open its original PDF in a new tab.
+- **Live SQLite Closing Balance Views (`F1`)**: Real-time HOA closing balance dashboard (`Net Allotted − Expenditure = Closing Balance`), expandable to individual sanction ledgers, with **Export Excel (.xlsx)** and **Export PDF (A4)** (both full & filtered).
 
 ### Bill Entry, Bulk Excel Upload & Deductions
 - **5 Built-In Bill Types + Custom Bill Types**:
@@ -51,7 +52,7 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
 ### Bills Register, FTO Search, Status Tracking & Audit History
 - **Sorted by Bill Date by Default**: Bills Register sorts by `Bill Date` (with instant Newest/Oldest toggle) rather than creation order, and displays all linked FTO numbers inline per bill.
 - **Multi-Select Register (`F4`) & FTO Search / Marking**:
-  - Search bills directly by **FTO Number** (single or multi-row pasted lists from Excel) using the **Search / Mark by FTO No** bar (`+ Mark & Next FTO` / `Mark Shown`), or paste bill/FTO lists in bulk to build a selection across multiple searches.
+  - **Multi-Layer Sorting & Search**: Multi-layer sort (`By` -> `Then By`) across Bill Date, Bill No, GP Name, HOA, Bill Type, Sanction No, Status, File Prep, Gross & Net amounts, plus search by **FTO Number** (single or multi-row pasted lists from Excel using `+ Mark & Next FTO` / `Mark Shown`).
   - **Two-Status Filtering**: Filter the **Bill & File Status** column independently by **Bill Status** (`Prepared`, `Submitted`, `Passed`) and **File Prep Status** (`Pending`, `Send Today`, `Done`) simultaneously (e.g. `Bill: Submitted` + `File: Send Today`).
   - **VB-G RAM-G & WBJIT Status Tracking**: Bill Status (`Prepared` default) and File Preparation Status (`Pending` default) apply exclusively to VB-G RAM-G (`MGNREGA`) and WBJIT (`WBJIT_BILLS`) bills, with bulk status updates and date-stamped status change logs recorded in `bill_audit_history` and `audit_events`.
   - **VB-G RAM-G Excel Export**: Export selected bills via **VB-G RAM-G Excel** in the `BILL DATA` layout (`dd-mm-yyyy` Excel dates, Indian `₹` currency formatting on `FTO AMOUNT` & `BILL AMOUNT`, and `@` text mode on all other columns).
@@ -62,25 +63,30 @@ Cross-platform (**Windows & Linux**), offline desktop application for West Benga
   - Deleting a bill automatically releases its charged allotment balances via `ON DELETE CASCADE`.
 
 ### Sanction Order PDF Generation (Typst + Browser HTML Fallback)
-- High-contrast **Typst A4 Sanction Orders** (`templates/sanction_standard.typ`, `templates/sanction_beneficiary.typ`, `templates/sanction_emd.typ`, `templates/sanction_VBGRAMG.typ`) featuring the Govt. of India National Emblem (`templates/emblem.png`), Indian comma formatting, amount in words (`RupeesToWords`), deductions table, and keep-together DDO signature block.
+- High-contrast **Typst A4 Sanction Orders** (`templates/sanction_standard.typ`, `templates/sanction_beneficiary.typ`, `templates/sanction_emd.typ`, `templates/sanction_VBGRAMG.typ`) featuring the Govt. of India National Emblem (`templates/emblem.png`), Indian comma formatting, amount in words (`RupeesToWords`), FTO details + optional FTO-wise or Bill-wise deductions table, keep-together DDO signature block, **full black cell borders across all tables**, **no black background fills**, **repeating multi-page headers**, and **`Page X of Y` pagination** in the footer.
 - **Auto-Detection + Fallback**: Detects `typst.exe` beside the app, in system `PATH`, WinGet packages, or a custom configured path (shown live in **Settings**). If Typst is not installed, the built-in browser **Print / Save PDF** modal works immediately.
 
-### Reports Center, Column Filters & Pagination
-- **Reports Center (`F5`)**:
-  1. **EMD Beneficiaries** (with GRN, Challan No, Challan Date)
-  2. **PBA Beneficiaries** (with Purpose & Beneficiary details)
-  3. **Bill Deductions** (Gross, IT, CESS, CGST, SGST, SD, Net totals)
-  4. **WBJIT MGNREGA** (GP-wise, HOA Head-wise, and Bill-wise breakdown)
-- **Full-Database Filtering & Pagination**:
-  - Search box and **per-column filters** across Closing Balance, Allotment Register, Bills Register, all Reports Center tabs, and HOA Master (`50`, `100`, or `All` rows/page; supports text search and numeric comparisons like `>5000`, `>=0`, `<0`, `=0`).
-  - **Export Full Report (.xlsx)** always downloads the full dataset; when filters/search are active, a secondary **Export Filtered** button lets you export just the matching rows.
+### Reports Center, Multi-Layer Sorting, PDF Exports & Multi-Tab Support
+- **Lazy Reports Center (`F5`)**: Opening Reports Center displays selectable report cards **without loading any report automatically**, saving RAM and CPU until you click a report. Every sidebar section and report card also supports **Open in New Tab** (`?tab=...&fy=...&report=...`).
+- **6 Built-In Reports**:
+  1. **VB-G RAM-G GP Allotment & Expenditure (`OTHERS / SC / ST`)** — Strictly scoped to VB-G RAM-G bills (`MGNREGA`) and `-2505-` Heads of Account (`40-2505-02-101-011-00-31-02-V` OTHERS, `40-2505-02-789-011-00-31-02-V` SC, `40-2505-02-796-011-00-31-02-V` ST), and Total, with column selection, drilldown to Bills/Allotments, and Excel/PDF exports.
+  2. **VB-G RAM-G GP FTO & Bill Status Tracker** — Strictly scoped to VB-G RAM-G bills (`MGNREGA`), showing GP-wise counts and amounts for Total FTOs, Total Bills, Submitted Bills, Passed Bills, FTO Hard Copy Pending (`Pending`), Bill Hard Copy Pending (`Pending`), Bill Ready (`Submitted` + `Done`), and Bill Send Today (`Send Today`), with **custom column selection before Excel/PDF export** and interactive **Bills List / FTO List drilldown modals** (exportable to Excel & PDF).
+  3. **EMD Released Beneficiaries** (with GRN, Challan No, Challan Date)
+  4. **PBA Beneficiaries** (with Purpose & Beneficiary details)
+  5. **Bill-Wise Deductions** (Gross, IT, CESS, CGST, SGST, SD, Net totals)
+  6. **WBJIT MGNREGA** (GP-wise, HOA Head-wise, and Bill-wise breakdown)
+- **Low-Ink A4 PDF Exports Across Every Report & Register**: Export Full or Filtered A4 PDFs from Closing Balance, Allotment Register, Bills Register, and all 6 Reports (including drilldown lists). All report PDFs use **white backgrounds (zero ink waste)**, **bold headers & totals**, **full cell borders**, **automatic cell wrapping** for long HOAs & 22-digit FTO numbers, **repeating headers on multi-page tables**, the **`SM` monogram footer emblem (`templates/madgod_logo.png`) + `Page X of Y` footer** (while Sanction Orders show `Page X of Y` only).
+- **Full-Database Filtering, Multi-Layer Sorting & Pagination**:
+  - Multi-layer sorting (`By` -> `Then By`) across Closing Balance, Allotment Register, Bills Register, all Reports Center views, and Drilldown Modals, alongside search boxes, per-column filters (`>5000`, `<0`, `=0`), and `50` / `100` / `All` pagination.
+  - Both full and filtered datasets export cleanly to Excel (`.xlsx`) and A4 PDF (`.pdf`).
 
 ### Financial Year Lifecycle & Database Safety
 - **Auto-Detected Active FY**: Opens on the current Indian Financial Year (`April–March`, e.g. `2026-2027`) by default.
 - **Create, Edit & Safe Delete FYs**: Create new Financial Years (`+ New FY`), rename/edit existing Financial Years across all bills/allotments/audit logs, and delete unused Financial Years. **Financial years containing bill data cannot be deleted—only edited.**
-- **Backup, Restore, Access Import & Safe Reset**:
+- **Dual Backup (`DB Only` & `Full Bundle with Allotment PDFs`), Restore, Access Import & Safe Reset**:
   - Blank office database out of the box (no pre-filled office details; each office sets its own profile locally).
-  - One-click `.db` backup download, configurable **Auto-Backup Folder** (runs daily on startup), `.db` restore (with automatic pre-restore safety snapshot), MS Access (`.accdb` / `.mdb` / CSV) importer, and **Delete All Data** (automatically creates a full `.db` backup before clearing records while keeping office settings).
+  - **Two backup formats**: Download **Database Only (`.db`)** or **Full Backup with Allotment PDFs (`.zip`)** containing `wbifms.db`, `allotment_pdfs/`, `manifest.json`, and `RESTORE_INSTRUCTIONS.txt` for moving to another computer cleanly.
+  - Configurable **Auto-Backup Folder** (runs daily on startup), one-click `.db` / `.zip` restore in Settings (with automatic pre-restore safety snapshot), MS Access (`.accdb` / `.mdb` / CSV) importer, and **Delete All Data**.
 
 ---
 

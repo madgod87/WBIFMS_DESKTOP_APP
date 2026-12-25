@@ -3,11 +3,14 @@ import {
   billMatchesFtoTokens,
   billMatchesGlobalSearch,
   billMatchesStatusFilters,
+  computeFtoNetAmount,
   descriptionForVbgramgBill,
+  isMaterialOrAdminVbgramg,
   matchBillsByFtoNumbers,
   parsePastedNumber,
   purposeForVbgramgType,
   sumFtoAmounts,
+  sumFtoDeductions,
   supportsBillAndFileStatus,
   VBGRAMG_BILL_TYPES,
   VBGRAMG_GP_NAMES,
@@ -111,5 +114,46 @@ describe("VB-G RAM-G helpers", () => {
     expect(billMatchesStatusFilters(subSend, "Submitted", "")).toBe(true);
     expect(billMatchesStatusFilters(subSend, "", "Send Today")).toBe(true);
     expect(billMatchesStatusFilters(std, "Prepared", "")).toBe(false);
+  });
+
+  it("computes FTO-wise deductions and nets cleanly for Material and Admin bills", () => {
+    expect(isMaterialOrAdminVbgramg("Materials Bill")).toBe(true);
+    expect(isMaterialOrAdminVbgramg("Admin Bill")).toBe(true);
+    expect(isMaterialOrAdminVbgramg("Wage Bill")).toBe(false);
+    expect(isMaterialOrAdminVbgramg("SSK Bill")).toBe(false);
+
+    const ftos = [
+      {
+        fto_no: "FTO-1",
+        fto_amount: 10000,
+        it_deduction: 200,
+        cess_deduction: 100,
+        cgst_deduction: 50,
+        sgst_deduction: 50,
+        sd_deduction: 500,
+      },
+      {
+        fto_no: "FTO-2",
+        fto_amount: 5000,
+        it_deduction: 100,
+        cess_deduction: 0,
+        cgst_deduction: 0,
+        sgst_deduction: 0,
+        sd_deduction: 0,
+      },
+    ];
+    expect(computeFtoNetAmount(ftos[0])).toBe(9100);
+    expect(computeFtoNetAmount(ftos[1])).toBe(4900);
+    const summary = sumFtoDeductions(ftos);
+    expect(summary).toEqual({
+      it: 300,
+      cess: 100,
+      cgst: 50,
+      sgst: 50,
+      sd: 500,
+      totalDed: 1000,
+      totalGross: 15000,
+      totalNet: 14000,
+    });
   });
 });

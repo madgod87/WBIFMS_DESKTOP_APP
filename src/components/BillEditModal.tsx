@@ -12,8 +12,10 @@ import { formatDateDDMMYYYY, formatINR } from "../utils/format";
 import {
   BILL_STATUS_OPTIONS,
   FILE_PREP_STATUS_OPTIONS,
+  isMaterialOrAdminVbgramg,
   normalizeDisplayFtoRows,
   sumFtoAmounts,
+  sumFtoDeductions,
   supportsBillAndFileStatus,
   VBGRAMG_BILL_TYPES,
   VBGRAMG_GP_NAMES,
@@ -54,6 +56,7 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
     purpose_text: bill.purpose_text,
     gp_name: bill.gp_name || "",
     vbgramg_bill_type: bill.vbgramg_bill_type || "",
+    deduction_mode: bill.deduction_mode || "BILL_WISE",
     bill_status: bill.bill_status || "Prepared",
     file_prep_status: bill.file_prep_status || "Pending",
     it_deduction: bill.it_deduction,
@@ -69,7 +72,15 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
       challan_date,
     })),
     ftos: normalizeDisplayFtoRows(
-      (bill.ftos || []).map((f) => ({ fto_no: f.fto_no, fto_amount: f.fto_amount })),
+      (bill.ftos || []).map((f) => ({
+        fto_no: f.fto_no,
+        fto_amount: f.fto_amount,
+        it_deduction: f.it_deduction || 0,
+        cess_deduction: f.cess_deduction || 0,
+        cgst_deduction: f.cgst_deduction || 0,
+        sgst_deduction: f.sgst_deduction || 0,
+        sd_deduction: f.sd_deduction || 0,
+      })),
       10
     ),
     allotment_charges: bill.allotment_charges.map(({ allotment_key, amount_charged }) => ({
@@ -111,6 +122,23 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
     }));
   };
 
+  const typeChanged = form.bill_type !== bill.bill_type;
+  const isEmdBill =
+    billTypes.find((type) => type.code === form.bill_type)?.entry_mode === "EMD";
+  const isVbgramgBill =
+    form.bill_type === "MGNREGA" ||
+    Boolean(form.gp_name) ||
+    Boolean(form.vbgramg_bill_type) ||
+    (bill.ftos && bill.ftos.length > 0);
+  const isWageBill = form.vbgramg_bill_type === "Wage Bill";
+  const allowFtoWise = isVbgramgBill && isMaterialOrAdminVbgramg(form.vbgramg_bill_type);
+  const isFtoWiseMode = allowFtoWise && form.deduction_mode === "FTO_WISE";
+  const ftoDeds = useMemo(
+    () => sumFtoDeductions((form.ftos || []) as BillFtoInput[]),
+    [form.ftos]
+  );
+  const effectiveDeductions = isWageBill ? 0 : isFtoWiseMode ? ftoDeds.totalDed : deductions;
+
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault();
     setSaving(true);
@@ -120,18 +148,24 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
         .map((f) => ({
           fto_no: f.fto_no.trim(),
           fto_amount: Math.round((Number(f.fto_amount) || 0) * 100) / 100,
+          it_deduction: isFtoWiseMode ? Math.round((Number(f.it_deduction) || 0) * 100) / 100 : 0,
+          cess_deduction: isFtoWiseMode ? Math.round((Number(f.cess_deduction) || 0) * 100) / 100 : 0,
+          cgst_deduction: isFtoWiseMode ? Math.round((Number(f.cgst_deduction) || 0) * 100) / 100 : 0,
+          sgst_deduction: isFtoWiseMode ? Math.round((Number(f.sgst_deduction) || 0) * 100) / 100 : 0,
+          sd_deduction: isFtoWiseMode ? Math.round((Number(f.sd_deduction) || 0) * 100) / 100 : 0,
         }));
       const isWage = form.vbgramg_bill_type === "Wage Bill";
       const usesStatus = supportsBillAndFileStatus(form.bill_type);
       const payload: CreateBillRequest = {
         ...form,
+        deduction_mode: isFtoWiseMode ? "FTO_WISE" : "BILL_WISE",
         bill_status: usesStatus ? form.bill_status || "Prepared" : "",
         file_prep_status: usesStatus ? form.file_prep_status || "Pending" : "",
-        it_deduction: isWage ? 0 : form.it_deduction,
-        cess_deduction: isWage ? 0 : form.cess_deduction,
-        cgst_deduction: isWage ? 0 : form.cgst_deduction,
-        sgst_deduction: isWage ? 0 : form.sgst_deduction,
-        sd_deduction: isWage ? 0 : form.sd_deduction,
+        it_deduction: isWage ? 0 : isFtoWiseMode ? ftoDeds.it : form.it_deduction,
+        cess_deduction: isWage ? 0 : isFtoWiseMode ? ftoDeds.cess : form.cess_deduction,
+        cgst_deduction: isWage ? 0 : isFtoWiseMode ? ftoDeds.cgst : form.cgst_deduction,
+        sgst_deduction: isWage ? 0 : isFtoWiseMode ? ftoDeds.sgst : form.sgst_deduction,
+        sd_deduction: isWage ? 0 : isFtoWiseMode ? ftoDeds.sd : form.sd_deduction,
         ftos: cleanFtos,
       };
       const saved = await api.updateBill({ original_bill_id: bill.bill_id, bill: payload });
@@ -142,16 +176,6 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
       setSaving(false);
     }
   };
-
-  const typeChanged = form.bill_type !== bill.bill_type;
-  const isEmdBill =
-    billTypes.find((type) => type.code === form.bill_type)?.entry_mode === "EMD";
-  const isVbgramgBill =
-    form.bill_type === "MGNREGA" ||
-    Boolean(form.gp_name) ||
-    Boolean(form.vbgramg_bill_type) ||
-    (bill.ftos && bill.ftos.length > 0);
-  const isWageBill = form.vbgramg_bill_type === "Wage Bill";
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Edit bill">
@@ -246,8 +270,23 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
                       setForm((cur) => ({
                         ...cur,
                         vbgramg_bill_type: next,
+                        deduction_mode: isMaterialOrAdminVbgramg(next)
+                          ? cur.deduction_mode || "BILL_WISE"
+                          : "BILL_WISE",
                         ...(next === "Wage Bill"
                           ? { it_deduction: 0, cess_deduction: 0, cgst_deduction: 0, sgst_deduction: 0, sd_deduction: 0 }
+                          : {}),
+                        ...(!isMaterialOrAdminVbgramg(next)
+                          ? {
+                              ftos: (cur.ftos || []).map((f) => ({
+                                ...f,
+                                it_deduction: 0,
+                                cess_deduction: 0,
+                                cgst_deduction: 0,
+                                sgst_deduction: 0,
+                                sd_deduction: 0,
+                              })),
+                            }
                           : {}),
                       }));
                     }}
@@ -286,9 +325,74 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
 
           {isVbgramgBill && (
             <section className="space-y-2">
+              {allowFtoWise && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+                  <span className="font-semibold text-indigo-950">
+                    Deduction Entry Mode ({form.vbgramg_bill_type}):
+                  </span>
+                  <div className="inline-flex rounded-md border border-indigo-300 bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForm((cur) => ({
+                          ...cur,
+                          deduction_mode: "FTO_WISE",
+                          it_deduction: 0,
+                          cess_deduction: 0,
+                          cgst_deduction: 0,
+                          sgst_deduction: 0,
+                          sd_deduction: 0,
+                        }));
+                      }}
+                      className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                        isFtoWiseMode
+                          ? "bg-indigo-700 text-white"
+                          : "text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      FTO Wise
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const s = sumFtoDeductions((form.ftos || []) as BillFtoInput[]);
+                        setForm((cur) => ({
+                          ...cur,
+                          deduction_mode: "BILL_WISE",
+                          ...(s.totalDed > 0
+                            ? {
+                                it_deduction: s.it,
+                                cess_deduction: s.cess,
+                                cgst_deduction: s.cgst,
+                                sgst_deduction: s.sgst,
+                                sd_deduction: s.sd,
+                              }
+                            : {}),
+                          ftos: (cur.ftos || []).map((f) => ({
+                            ...f,
+                            it_deduction: 0,
+                            cess_deduction: 0,
+                            cgst_deduction: 0,
+                            sgst_deduction: 0,
+                            sd_deduction: 0,
+                          })),
+                        }));
+                      }}
+                      className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                        !isFtoWiseMode
+                          ? "bg-indigo-700 text-white"
+                          : "text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      Total Bill Wise
+                    </button>
+                  </div>
+                </div>
+              )}
               <FtoSpreadsheetGrid
                 rows={(form.ftos || []) as BillFtoInput[]}
                 compact
+                showDeductionColumns={isFtoWiseMode}
                 onChange={(nextFtos) => {
                   const total = sumFtoAmounts(nextFtos);
                   setForm((cur) => ({
@@ -408,6 +512,10 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
             <h3 className="text-sm font-semibold">Deductions</h3>
             {isWageBill ? (
               <p className="text-xs text-emerald-700">Wage Bill: no deductions applicable.</p>
+            ) : isFtoWiseMode ? (
+              <p className="text-xs text-indigo-800">
+                FTO-wise deductions enabled: edit IT, CESS, CGST, SGST, and SD directly in each FTO row above.
+              </p>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
                 {([
@@ -424,7 +532,7 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
                 ))}
               </div>
             )}
-            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions {formatINR(isWageBill ? 0 : deductions)} · Net {formatINR(gross - (isWageBill ? 0 : deductions))}</p>
+            <p className="text-xs text-slate-600">Gross {formatINR(gross)} · Deductions {formatINR(effectiveDeductions)} · Net {formatINR(Math.max(0, gross - effectiveDeductions))}</p>
           </section>
         </div>
         <div className="flex justify-end gap-2 border-t px-5 py-4">

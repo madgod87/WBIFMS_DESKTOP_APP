@@ -7,13 +7,21 @@ import {
   ArrowDownCircle,
   IndianRupee,
   FileSpreadsheet,
+  FileText,
   ChevronDown,
   ChevronRight,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { AllotmentRecord, DashboardStats } from "../types/wbifms";
+import type { AllotmentRecord, DashboardStats, HoaClosingBalance } from "../types/wbifms";
 import { formatINR } from "../utils/format";
-import { ColumnFilterInput, matchesColumnFilter } from "./TableControls";
+import {
+  ColumnFilterInput,
+  matchesColumnFilter,
+  MultiSortBar,
+  type SortColumnOption,
+  type SortRule,
+  sortRowsMultiLayer,
+} from "./TableControls";
 
 interface DashboardViewProps {
   financialYear: string;
@@ -38,6 +46,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [expandedHoa, setExpandedHoa] = useState<string | null>(null);
   const [hoaAllotments, setHoaAllotments] = useState<AllotmentRecord[]>([]);
+  const [sortRules, setSortRules] = useState<SortRule[]>([]);
 
   const loadData = async () => {
     setLoading(true);
@@ -116,6 +125,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
   const hasActiveFilters = search.trim() !== "" || activeColFilterCount > 0;
 
+  const sortColumns: SortColumnOption<HoaClosingBalance>[] = [
+    { key: "hoa", label: "Head of Account", type: "string", getValue: (r) => r.hoa_accounting },
+    { key: "desc", label: "Description", type: "string", getValue: (r) => r.hoa_description },
+    { key: "net", label: "Net Allotted", type: "number", getValue: (r) => r.total_net_allotted },
+    { key: "exp", label: "Expenditure", type: "number", getValue: (r) => r.total_expenditure },
+    { key: "closing", label: "Closing Balance", type: "number", getValue: (r) => r.closing_balance },
+    { key: "count", label: "Allotments", type: "number", getValue: (r) => r.allotment_count },
+  ];
+  const sortedFiltered = sortRowsMultiLayer(filtered, sortRules, sortColumns);
+
+  const fmtNum = (n: number) =>
+    new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0);
+
+  const handleExportPdf = async (rowsToExport: HoaClosingBalance[], isFiltered: boolean) => {
+    try {
+      const totNet = rowsToExport.reduce((s, r) => s + r.total_net_allotted, 0);
+      const totExp = rowsToExport.reduce((s, r) => s + r.total_expenditure, 0);
+      const totClose = rowsToExport.reduce((s, r) => s + r.closing_balance, 0);
+      const totCount = rowsToExport.reduce((s, r) => s + r.allotment_count, 0);
+      const saved = await api.downloadReportPdf({
+        filename_prefix: `Closing_Balance_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+        title: "Head of Account Wise Closing Balance Report",
+        subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
+          isFiltered ? ` | Filtered (${rowsToExport.length} HOAs)` : ` | Total HOAs: ${rowsToExport.length}`
+        }`,
+        landscape: false,
+        columns: [
+          { label: "Sl.", align: "right", width: 0.45 },
+          { label: "Head of Account", align: "left", width: 2.0 },
+          { label: "Description", align: "left", width: 2.3 },
+          { label: "Allots", align: "right", width: 0.6 },
+          { label: "Net Allotted (Rs.)", align: "right", width: 1.2 },
+          { label: "Expenditure (Rs.)", align: "right", width: 1.2 },
+          { label: "Closing Balance (Rs.)", align: "right", width: 1.25 },
+        ],
+        rows: rowsToExport.map((r, i) => [
+          String(i + 1),
+          r.hoa_accounting,
+          r.hoa_description || "-",
+          String(r.allotment_count),
+          fmtNum(r.total_net_allotted),
+          fmtNum(r.total_expenditure),
+          fmtNum(r.closing_balance),
+        ]),
+        totals: [
+          "",
+          "TOTAL",
+          "",
+          String(totCount),
+          fmtNum(totNet),
+          fmtNum(totExp),
+          fmtNum(totClose),
+        ],
+      });
+      onNotify(`Downloaded ${saved}`, "success");
+    } catch (err) {
+      onNotify(`PDF export failed: ${String(err)}`, "error");
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -140,16 +209,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-sm"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            Export Closing Balance (.xlsx)
+            Export Excel (.xlsx)
+          </button>
+          <button
+            onClick={() => void handleExportPdf(sortedFiltered, false)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-rose-700 text-white rounded-lg hover:bg-rose-800 shadow-sm"
+          >
+            <FileText className="w-4 h-4" />
+            Export PDF (A4)
           </button>
           {hasActiveFilters && (
-            <button
-              onClick={handleExportFilteredExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 shadow-sm"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              Export Filtered ({filtered.length})
-            </button>
+            <>
+              <button
+                onClick={handleExportFilteredExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50 shadow-sm"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Filtered Excel ({filtered.length})
+              </button>
+              <button
+                onClick={() => void handleExportPdf(sortedFiltered, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50 shadow-sm"
+              >
+                <FileText className="w-4 h-4" />
+                Filtered PDF ({filtered.length})
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -249,6 +334,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
+        <div className="px-4 py-2 border-b border-slate-100">
+          <MultiSortBar columns={sortColumns} rules={sortRules} onChange={setSortRules} />
+        </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
@@ -305,7 +394,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.length === 0 ? (
+              {sortedFiltered.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-400">
                     No allotment data found for this Financial Year. Import a WBIFMS{" "}
@@ -314,7 +403,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filtered.map((h) => {
+                sortedFiltered.map((h) => {
                   const isExpanded = expandedHoa === h.hoa_accounting;
                   const lowBalance = h.closing_balance < 0;
                   return (

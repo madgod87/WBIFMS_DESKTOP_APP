@@ -7,6 +7,7 @@ import {
   formatINRCompact,
   rupeesToWordsClient,
 } from "../utils/format";
+import { computeFtoNetAmount, isMaterialOrAdminVbgramg } from "../utils/vbgramg";
 
 interface SanctionPrintModalProps {
   bills: BillDetail[];
@@ -159,6 +160,31 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         const mode = billTypes.find((type) => type.code === b.bill_type)?.entry_mode ?? "STANDARD";
         const isEmd = mode === "EMD";
         const isBeneficiary = mode === "BENEFICIARY";
+        const isVbgramg =
+          b.bill_type === "MGNREGA" || b.bill_type === "VBGRAMG";
+        const allowFtoDedCols =
+          isVbgramg && isMaterialOrAdminVbgramg(b.vbgramg_bill_type);
+        const ftos = b.ftos || [];
+        const ftoTotals = ftos.reduce(
+          (acc, f) => ({
+            gross: acc.gross + (Number(f.fto_amount) || 0),
+            it: acc.it + (Number(f.it_deduction) || 0),
+            cess: acc.cess + (Number(f.cess_deduction) || 0),
+            cgst: acc.cgst + (Number(f.cgst_deduction) || 0),
+            sgst: acc.sgst + (Number(f.sgst_deduction) || 0),
+            sd: acc.sd + (Number(f.sd_deduction) || 0),
+            net: acc.net + computeFtoNetAmount(f),
+          }),
+          { gross: 0, it: 0, cess: 0, cgst: 0, sgst: 0, sd: 0, net: 0 }
+        );
+        const showFtoIt = allowFtoDedCols && ftoTotals.it > 0.004;
+        const showFtoCess = allowFtoDedCols && ftoTotals.cess > 0.004;
+        const showFtoCgst = allowFtoDedCols && ftoTotals.cgst > 0.004;
+        const showFtoSgst = allowFtoDedCols && ftoTotals.sgst > 0.004;
+        const showFtoSd = allowFtoDedCols && ftoTotals.sd > 0.004;
+        const showFtoDeductions =
+          showFtoIt || showFtoCess || showFtoCgst || showFtoSgst || showFtoSd;
+
         const deductions = [
           { label: "Income Tax (IT)", amount: b.it_deduction },
           { label: "CESS", amount: b.cess_deduction },
@@ -181,11 +207,25 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
             )} nos agencies`;
         const hasPurposeLine =
           isEmd || (!isEmd && !isBeneficiary && b.purpose_text.trim() !== "");
-        const pages = paginateBeneficiaries(b.beneficiaries, isEmd, hasPurposeLine, hasDeductions);
+        const pages = paginateBeneficiaries(
+          b.beneficiaries,
+          isEmd,
+          hasPurposeLine,
+          hasDeductions || ftos.length > 0
+        );
         return {
           bill: b,
           isEmd,
           isBeneficiary,
+          isVbgramg,
+          ftos,
+          ftoTotals,
+          showFtoIt,
+          showFtoCess,
+          showFtoCgst,
+          showFtoSgst,
+          showFtoSd,
+          showFtoDeductions,
           deductions,
           hasDeductions,
           totalCompact,
@@ -318,6 +358,15 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                 bill,
                 isEmd,
                 isBeneficiary,
+                isVbgramg,
+                ftos,
+                ftoTotals,
+                showFtoIt,
+                showFtoCess,
+                showFtoCgst,
+                showFtoSgst,
+                showFtoSd,
+                showFtoDeductions,
                 deductions,
                 hasDeductions,
                 totalCompact,
@@ -334,10 +383,11 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       {pages.length}
                     </div>
                     <div
-                      className={`a4-sheet mx-auto bg-white text-black font-medium w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13.5px] leading-[1.45] ${
+                      className={`a4-sheet relative flex flex-col mx-auto bg-white text-black font-medium w-[210mm] min-h-[296mm] px-[16mm] py-[15mm] shadow-md border border-slate-300 font-serif text-[13.5px] leading-[1.45] ${
                         !isAbsoluteLast ? "a4-sheet-break" : ""
                       }`}
                     >
+                      <div className="flex-1">
                   {page.isFirst && (
                     <>
                       {/* Header: Top-left Bill No + Centered Emblem & Office */}
@@ -416,7 +466,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                   )}
 
                   {!page.onlyFooter && (
-                    <table className="w-full border-collapse text-[12.5px] mb-2">
+                    <table className="w-full border-collapse border border-black text-[12.5px] mb-2">
                       <colgroup>
                         <col className="w-16" />
                         {isEmd ? (
@@ -431,71 +481,69 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                         )}
                         <col className="w-28" />
                       </colgroup>
-                      {page.isFirst && (
-                        <thead>
-                          <tr className="border-y border-black">
-                            <th className="py-1.5 px-2 text-right font-bold w-16 whitespace-nowrap">
-                              SL. NO
-                            </th>
-                            {isEmd ? (
-                              <>
-                                <th className="py-1.5 px-2 text-left font-bold">
-                                  AGENCY NAME
-                                </th>
-                                <th className="py-1.5 px-2 text-left font-bold whitespace-nowrap">
-                                  CHALLAN NO
-                                </th>
-                                <th className="py-1.5 px-2 text-center font-bold whitespace-nowrap">
-                                  CHALLAN DATE
-                                </th>
-                                <th className="py-1.5 px-2 text-left font-bold whitespace-nowrap">
-                                  GRN NUMBER
-                                </th>
-                              </>
-                            ) : (
-                              <th className="py-1.5 px-2 text-left font-bold">
-                                DESCRIPTION
+                      <thead>
+                        <tr className="border border-black">
+                          <th className="border border-black py-1.5 px-2 text-right font-bold w-16 whitespace-nowrap">
+                            SL. NO
+                          </th>
+                          {isEmd ? (
+                            <>
+                              <th className="border border-black py-1.5 px-2 text-left font-bold">
+                                AGENCY NAME
                               </th>
-                            )}
-                            <th className="py-1.5 px-2 text-right font-bold w-28">
-                              AMOUNT
+                              <th className="border border-black py-1.5 px-2 text-left font-bold whitespace-nowrap">
+                                CHALLAN NO
+                              </th>
+                              <th className="border border-black py-1.5 px-2 text-center font-bold whitespace-nowrap">
+                                CHALLAN DATE
+                              </th>
+                              <th className="border border-black py-1.5 px-2 text-left font-bold whitespace-nowrap">
+                                GRN NUMBER
+                              </th>
+                            </>
+                          ) : (
+                            <th className="border border-black py-1.5 px-2 text-left font-bold">
+                              DESCRIPTION
                             </th>
-                          </tr>
-                        </thead>
-                      )}
+                          )}
+                          <th className="border border-black py-1.5 px-2 text-right font-bold w-28">
+                            AMOUNT
+                          </th>
+                        </tr>
+                      </thead>
                       <tbody>
                         {page.rows.map(({ item: b, slNo }) => (
                           <tr key={b.id} className="align-top">
-                            <td className="py-1 px-2 text-right w-16">{slNo}</td>
-                            <td className="py-1 px-2">{b.beneficiary_name}</td>
+                            <td className="border border-black py-1 px-2 text-right w-16">{slNo}</td>
+                            <td className="border border-black py-1 px-2">{b.beneficiary_name}</td>
                             {isEmd && (
                               <>
-                                <td className="py-1 px-2">{b.challan_no || "—"}</td>
-                                <td className="py-1 px-2 text-center whitespace-nowrap">
+                                <td className="border border-black py-1 px-2">{b.challan_no || "—"}</td>
+                                <td className="border border-black py-1 px-2 text-center whitespace-nowrap">
                                   {b.challan_date ? formatDateDDMMYYYY(b.challan_date) : "—"}
                                 </td>
-                                <td className="py-1 px-2 break-all">
+                                <td className="border border-black py-1 px-2 break-all">
                                   {b.grn_number || "—"}
                                 </td>
                               </>
                             )}
-                            <td className="py-1 px-2 text-right whitespace-nowrap w-28">
+                            <td className="border border-black py-1 px-2 text-right whitespace-nowrap w-28">
                               {formatINRCompact(b.amount)}
                             </td>
                           </tr>
                         ))}
                         {page.isLast && (
-                          <tr>
-                            <td></td>
-                            <td className="py-1.5 px-2 pl-8">TOTAL</td>
+                          <tr className="font-bold">
+                            <td className="border border-black py-1.5 px-2"></td>
+                            <td className="border border-black py-1.5 px-2 pl-8 font-bold">TOTAL</td>
                             {isEmd && (
                               <>
-                                <td></td>
-                                <td></td>
-                                <td></td>
+                                <td className="border border-black"></td>
+                                <td className="border border-black"></td>
+                                <td className="border border-black"></td>
                               </>
                             )}
-                            <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                            <td className="border border-black py-1.5 px-2 text-right whitespace-nowrap font-bold">
                               {totalCompact}
                             </td>
                           </tr>
@@ -512,7 +560,110 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                           <span>{totalCompact}</span>
                         </div>
                       )}
-                      {hasDeductions && (
+                      {isVbgramg && ftos.length > 0 && (
+                        <table
+                          className={`w-full border-collapse border border-black my-2 ${
+                            showFtoDeductions ? "text-[10.5px]" : "text-[12px]"
+                          }`}
+                        >
+                          <thead>
+                            <tr>
+                              <th className="border border-black py-1 px-1.5 text-right font-bold w-12">SL NO.</th>
+                              <th className="border border-black py-1 px-1.5 text-left font-bold">FTO NO.</th>
+                              <th className="border border-black py-1 px-1.5 text-right font-bold">
+                                {showFtoDeductions ? "GROSS" : "FTO AMOUNT"}
+                              </th>
+                              {showFtoIt && <th className="border border-black py-1 px-1.5 text-right font-bold">IT</th>}
+                              {showFtoCess && <th className="border border-black py-1 px-1.5 text-right font-bold">CESS</th>}
+                              {showFtoCgst && <th className="border border-black py-1 px-1.5 text-right font-bold">CGST</th>}
+                              {showFtoSgst && <th className="border border-black py-1 px-1.5 text-right font-bold">SGST</th>}
+                              {showFtoSd && <th className="border border-black py-1 px-1.5 text-right font-bold">SD</th>}
+                              {showFtoDeductions && (
+                                <th className="border border-black py-1 px-1.5 text-right font-bold">NET AMOUNT</th>
+                              )}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ftos.map((f, fIdx) => (
+                              <tr key={`${f.fto_no}-${fIdx}`}>
+                                <td className="border border-black py-1 px-1.5 text-right">{fIdx + 1}</td>
+                                <td className="border border-black py-1 px-1.5 font-mono">{f.fto_no}</td>
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                  {formatINRCompact(f.fto_amount)}
+                                </td>
+                                {showFtoIt && (
+                                  <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                    {formatINRCompact(f.it_deduction || 0)}
+                                  </td>
+                                )}
+                                {showFtoCess && (
+                                  <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                    {formatINRCompact(f.cess_deduction || 0)}
+                                  </td>
+                                )}
+                                {showFtoCgst && (
+                                  <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                    {formatINRCompact(f.cgst_deduction || 0)}
+                                  </td>
+                                )}
+                                {showFtoSgst && (
+                                  <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                    {formatINRCompact(f.sgst_deduction || 0)}
+                                  </td>
+                                )}
+                                {showFtoSd && (
+                                  <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                    {formatINRCompact(f.sd_deduction || 0)}
+                                  </td>
+                                )}
+                                {showFtoDeductions && (
+                                  <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap">
+                                    {formatINRCompact(computeFtoNetAmount(f))}
+                                  </td>
+                                )}
+                              </tr>
+                            ))}
+                            <tr className="font-bold">
+                              <td className="border border-black py-1 px-1.5"></td>
+                              <td className="border border-black py-1 px-1.5 font-bold">TOTAL</td>
+                              <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                {formatINRCompact(ftoTotals.gross)}
+                              </td>
+                              {showFtoIt && (
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                  {formatINRCompact(ftoTotals.it)}
+                                </td>
+                              )}
+                              {showFtoCess && (
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                  {formatINRCompact(ftoTotals.cess)}
+                                </td>
+                              )}
+                              {showFtoCgst && (
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                  {formatINRCompact(ftoTotals.cgst)}
+                                </td>
+                              )}
+                              {showFtoSgst && (
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                  {formatINRCompact(ftoTotals.sgst)}
+                                </td>
+                              )}
+                              {showFtoSd && (
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                  {formatINRCompact(ftoTotals.sd)}
+                                </td>
+                              )}
+                              {showFtoDeductions && (
+                                <td className="border border-black py-1 px-1.5 text-right whitespace-nowrap font-bold">
+                                  {formatINRCompact(ftoTotals.net)}
+                                </td>
+                              )}
+                            </tr>
+                          </tbody>
+                        </table>
+                      )}
+                      {hasDeductions && !showFtoDeductions && (
                         <div className="ml-auto mb-3 w-72 text-[11px]">
                           {deductions.map((deduction) => (
                             <div key={deduction.label} className="flex justify-between">
@@ -543,6 +694,10 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                       </div>
                     </>
                   )}
+                      </div>
+                      <div className="pt-2 mt-4 border-t border-black flex justify-end text-[10.5px] font-sans">
+                        <span>Page {pageIdx + 1} of {pages.length}</span>
+                      </div>
                 </div>
               </div>
                 );

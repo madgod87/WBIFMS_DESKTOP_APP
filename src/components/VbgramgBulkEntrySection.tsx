@@ -10,9 +10,11 @@ import type {
 import { formatINR, sanitizeHoaClient, todayDDMMYYYY } from "../utils/format";
 import {
   descriptionForVbgramgBill,
+  isMaterialOrAdminVbgramg,
   makeDefaultFtoRows,
   purposeForVbgramgType,
   sumFtoAmounts,
+  sumFtoDeductions,
   VBGRAMG_BILL_TYPES,
   VBGRAMG_GP_NAMES,
 } from "../utils/vbgramg";
@@ -39,6 +41,7 @@ interface BulkVbgramgRow {
   purpose: string;
   description: string;
   descriptionCustom: boolean;
+  deductionMode: "BILL_WISE" | "FTO_WISE";
   ftos: BillFtoInput[];
   itDeduction: number;
   cessDeduction: number;
@@ -70,6 +73,7 @@ function createEmptyBulkBill(
     purpose,
     description: descriptionForVbgramgBill(purpose, gpName),
     descriptionCustom: false,
+    deductionMode: isMaterialOrAdminVbgramg(defaultType) ? "FTO_WISE" : "BILL_WISE",
     ftos: makeDefaultFtoRows(10),
     itDeduction: 0,
     cessDeduction: 0,
@@ -120,13 +124,73 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
       patch.description = descriptionForVbgramgBill(newPurpose, row.gpName);
     }
     if (newType === "Wage Bill") {
+      patch.deductionMode = "BILL_WISE";
       patch.itDeduction = 0;
       patch.cessDeduction = 0;
       patch.cgstDeduction = 0;
       patch.sgstDeduction = 0;
       patch.sdDeduction = 0;
+      patch.ftos = row.ftos.map((f) => ({
+        ...f,
+        it_deduction: 0,
+        cess_deduction: 0,
+        cgst_deduction: 0,
+        sgst_deduction: 0,
+        sd_deduction: 0,
+      }));
+    } else if (!isMaterialOrAdminVbgramg(newType)) {
+      patch.deductionMode = "BILL_WISE";
+      patch.ftos = row.ftos.map((f) => ({
+        ...f,
+        it_deduction: 0,
+        cess_deduction: 0,
+        cgst_deduction: 0,
+        sgst_deduction: 0,
+        sd_deduction: 0,
+      }));
+    } else if (!isMaterialOrAdminVbgramg(row.vbgramgBillType)) {
+      patch.deductionMode = "FTO_WISE";
     }
     updateRow(row.localId, patch);
+  };
+
+  const handleDeductionModeChange = (
+    row: BulkVbgramgRow,
+    mode: "BILL_WISE" | "FTO_WISE"
+  ) => {
+    if (row.deductionMode === mode) return;
+    if (mode === "BILL_WISE") {
+      const s = sumFtoDeductions(row.ftos);
+      updateRow(row.localId, {
+        deductionMode: "BILL_WISE",
+        ...(s.totalDed > 0
+          ? {
+              itDeduction: s.it,
+              cessDeduction: s.cess,
+              cgstDeduction: s.cgst,
+              sgstDeduction: s.sgst,
+              sdDeduction: s.sd,
+            }
+          : {}),
+        ftos: row.ftos.map((f) => ({
+          ...f,
+          it_deduction: 0,
+          cess_deduction: 0,
+          cgst_deduction: 0,
+          sgst_deduction: 0,
+          sd_deduction: 0,
+        })),
+      });
+    } else {
+      updateRow(row.localId, {
+        deductionMode: "FTO_WISE",
+        itDeduction: 0,
+        cessDeduction: 0,
+        cgstDeduction: 0,
+        sgstDeduction: 0,
+        sdDeduction: 0,
+      });
+    }
   };
 
   const handleGpChange = (row: BulkVbgramgRow, newGp: string) => {
@@ -195,9 +259,32 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
         return;
       }
       const total = sumFtoAmounts(cleanFtos);
+      const isFtoWise =
+        isMaterialOrAdminVbgramg(r.vbgramgBillType) && r.deductionMode === "FTO_WISE";
+      if (isFtoWise) {
+        for (const f of cleanFtos) {
+          const ftoGross = Number(f.fto_amount) || 0;
+          const ftoDed =
+            (Number(f.it_deduction) || 0) +
+            (Number(f.cess_deduction) || 0) +
+            (Number(f.cgst_deduction) || 0) +
+            (Number(f.sgst_deduction) || 0) +
+            (Number(f.sd_deduction) || 0);
+          if (ftoDed > ftoGross + 0.004) {
+            onNotify(
+              `${label}: FTO '${f.fto_no}' deductions (${formatINR(ftoDed)}) exceed FTO gross (${formatINR(ftoGross)}).`,
+              "error"
+            );
+            return;
+          }
+        }
+      }
+      const ftoSum = sumFtoDeductions(cleanFtos);
       const dedTotal =
         r.vbgramgBillType === "Wage Bill"
           ? 0
+          : isFtoWise
+          ? ftoSum.totalDed
           : (Number(r.itDeduction) || 0) +
             (Number(r.cessDeduction) || 0) +
             (Number(r.cgstDeduction) || 0) +
@@ -216,14 +303,22 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
     const errors: string[] = [];
 
     for (const r of validCandidates) {
+      const isFtoWise =
+        isMaterialOrAdminVbgramg(r.vbgramgBillType) && r.deductionMode === "FTO_WISE";
       const cleanFtos = r.ftos
         .filter((f) => f.fto_no.trim() !== "" && (Number(f.fto_amount) || 0) > 0)
         .map((f) => ({
           fto_no: f.fto_no.trim(),
           fto_amount: Math.round((Number(f.fto_amount) || 0) * 100) / 100,
+          it_deduction: isFtoWise ? Math.round((Number(f.it_deduction) || 0) * 100) / 100 : 0,
+          cess_deduction: isFtoWise ? Math.round((Number(f.cess_deduction) || 0) * 100) / 100 : 0,
+          cgst_deduction: isFtoWise ? Math.round((Number(f.cgst_deduction) || 0) * 100) / 100 : 0,
+          sgst_deduction: isFtoWise ? Math.round((Number(f.sgst_deduction) || 0) * 100) / 100 : 0,
+          sd_deduction: isFtoWise ? Math.round((Number(f.sd_deduction) || 0) * 100) / 100 : 0,
         }));
       const total = sumFtoAmounts(cleanFtos);
       const isWage = r.vbgramgBillType === "Wage Bill";
+      const ftoSum = sumFtoDeductions(cleanFtos);
       const desc =
         r.description.trim() || descriptionForVbgramgBill(r.purpose, r.gpName);
 
@@ -239,13 +334,14 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
           purpose_text: r.purpose.trim(),
           gp_name: r.gpName,
           vbgramg_bill_type: r.vbgramgBillType,
+          deduction_mode: isFtoWise ? "FTO_WISE" : "BILL_WISE",
           bill_status: "Prepared",
           file_prep_status: "Pending",
-          it_deduction: isWage ? 0 : Number(r.itDeduction) || 0,
-          cess_deduction: isWage ? 0 : Number(r.cessDeduction) || 0,
-          cgst_deduction: isWage ? 0 : Number(r.cgstDeduction) || 0,
-          sgst_deduction: isWage ? 0 : Number(r.sgstDeduction) || 0,
-          sd_deduction: isWage ? 0 : Number(r.sdDeduction) || 0,
+          it_deduction: isWage ? 0 : isFtoWise ? ftoSum.it : Number(r.itDeduction) || 0,
+          cess_deduction: isWage ? 0 : isFtoWise ? ftoSum.cess : Number(r.cessDeduction) || 0,
+          cgst_deduction: isWage ? 0 : isFtoWise ? ftoSum.cgst : Number(r.cgstDeduction) || 0,
+          sgst_deduction: isWage ? 0 : isFtoWise ? ftoSum.sgst : Number(r.sgstDeduction) || 0,
+          sd_deduction: isWage ? 0 : isFtoWise ? ftoSum.sd : Number(r.sdDeduction) || 0,
           beneficiaries: [
             {
               beneficiary_name: desc,
@@ -340,8 +436,13 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
         {rows.map((row, idx) => {
           const billTotal = sumFtoAmounts(row.ftos);
           const isWage = row.vbgramgBillType === "Wage Bill";
+          const allowFtoWise = isMaterialOrAdminVbgramg(row.vbgramgBillType);
+          const isFtoWise = allowFtoWise && row.deductionMode === "FTO_WISE";
+          const ftoDeds = sumFtoDeductions(row.ftos);
           const dedTotal = isWage
             ? 0
+            : isFtoWise
+            ? ftoDeds.totalDed
             : (Number(row.itDeduction) || 0) +
               (Number(row.cessDeduction) || 0) +
               (Number(row.cgstDeduction) || 0) +
@@ -519,9 +620,42 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
                 </label>
               </div>
 
+              {allowFtoWise && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+                  <span className="font-semibold text-indigo-950">
+                    Deduction Entry Mode ({row.vbgramgBillType}): How would you like to enter deductions?
+                  </span>
+                  <div className="inline-flex rounded-md border border-indigo-300 bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleDeductionModeChange(row, "FTO_WISE")}
+                      className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                        row.deductionMode === "FTO_WISE"
+                          ? "bg-indigo-700 text-white"
+                          : "text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      FTO Wise (Per-FTO Deductions)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeductionModeChange(row, "BILL_WISE")}
+                      className={`px-3 py-1 text-xs font-semibold rounded transition-colors ${
+                        row.deductionMode === "BILL_WISE"
+                          ? "bg-indigo-700 text-white"
+                          : "text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      Total Bill Wise
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <FtoSpreadsheetGrid
                 rows={row.ftos}
                 compact
+                showDeductionColumns={isFtoWise}
                 onChange={(nextFtos) => updateRow(row.localId, { ftos: nextFtos })}
               />
 
@@ -529,6 +663,16 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
                 <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>Wage Bill selected: no deductions apply.</span>
+                </div>
+              ) : isFtoWise ? (
+                <div className="bg-white rounded-lg border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Deductions ({row.vbgramgBillType} · FTO-Wise Totals)
+                  </span>
+                  <span className="font-mono text-slate-700">
+                    Gross: {formatINR(billTotal)} · IT: {formatINR(ftoDeds.it)} · CESS: {formatINR(ftoDeds.cess)} · CGST: {formatINR(ftoDeds.cgst)} · SGST: {formatINR(ftoDeds.sgst)} · SD: {formatINR(ftoDeds.sd)} · Net:{" "}
+                    <strong className="text-emerald-800">{formatINR(netPayable)}</strong>
+                  </span>
                 </div>
               ) : (
                 <div className="bg-white rounded-lg border border-slate-200 p-3 space-y-2">

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Creates a subprocess command that hides console windows on Windows (`CREATE_NO_WINDOW`).
-fn silent_command<S: AsRef<OsStr>>(program: S) -> Command {
+pub(crate) fn silent_command<S: AsRef<OsStr>>(program: S) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
@@ -61,7 +61,37 @@ struct SanctionTemplatePayload<'a> {
     net_amount_inr: String,
     beneficiary_count: usize,
     beneficiaries: Vec<TemplateBeneficiary<'a>>,
+    vbgramg_bill_type: &'a str,
+    deduction_mode: &'a str,
+    fto_count: usize,
+    show_fto_it: bool,
+    show_fto_cess: bool,
+    show_fto_cgst: bool,
+    show_fto_sgst: bool,
+    show_fto_sd: bool,
+    show_fto_deductions: bool,
+    fto_total_gross_inr: String,
+    fto_total_it_inr: String,
+    fto_total_cess_inr: String,
+    fto_total_cgst_inr: String,
+    fto_total_sgst_inr: String,
+    fto_total_sd_inr: String,
+    fto_total_net_inr: String,
+    ftos: Vec<TemplateFto<'a>>,
     allotments: Vec<TemplateAllotment<'a>>,
+}
+
+#[derive(Serialize)]
+struct TemplateFto<'a> {
+    sl_no: usize,
+    fto_no: &'a str,
+    gross_amount_inr: String,
+    it_inr: String,
+    cess_inr: String,
+    cgst_inr: String,
+    sgst_inr: String,
+    sd_inr: String,
+    net_amount_inr: String,
 }
 
 #[derive(Serialize)]
@@ -170,7 +200,7 @@ pub fn resolve_emblem_bytes(settings: &AppSettings, db_path: &Path) -> Option<(S
     None
 }
 
-fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
+pub fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
     let trimmed = configured_path.trim();
     if !trimmed.is_empty() {
         let p = PathBuf::from(trimmed);
@@ -366,6 +396,7 @@ fn template_preview_bill(bill_type: &str, entry_mode: &str) -> BillDetail {
         purpose_text: "Sample purpose for bill type template preview".into(),
         gp_name: String::new(),
         vbgramg_bill_type: String::new(),
+        deduction_mode: String::new(),
         bill_status: "Prepared".into(),
         file_prep_status: "Pending".into(),
         bill_status_updated_at: String::new(),
@@ -489,6 +520,42 @@ fn build_payload<'a>(
         )
     };
 
+    let allow_fto_ded_cols = bill.vbgramg_bill_type.eq_ignore_ascii_case("Materials Bill")
+        || bill.vbgramg_bill_type.eq_ignore_ascii_case("Admin Bill");
+    let fto_gross_sum: f64 = bill.ftos.iter().map(|f| f.fto_amount).sum();
+    let fto_it_sum: f64 = bill.ftos.iter().map(|f| f.it_deduction).sum();
+    let fto_cess_sum: f64 = bill.ftos.iter().map(|f| f.cess_deduction).sum();
+    let fto_cgst_sum: f64 = bill.ftos.iter().map(|f| f.cgst_deduction).sum();
+    let fto_sgst_sum: f64 = bill.ftos.iter().map(|f| f.sgst_deduction).sum();
+    let fto_sd_sum: f64 = bill.ftos.iter().map(|f| f.sd_deduction).sum();
+    let fto_net_sum: f64 = bill
+        .ftos
+        .iter()
+        .map(|f| {
+            if f.net_amount > 0.0
+                || (f.it_deduction + f.cess_deduction + f.cgst_deduction + f.sgst_deduction + f.sd_deduction)
+                    > 0.0
+            {
+                (f.fto_amount
+                    - f.it_deduction
+                    - f.cess_deduction
+                    - f.cgst_deduction
+                    - f.sgst_deduction
+                    - f.sd_deduction)
+                    .max(0.0)
+            } else {
+                f.fto_amount
+            }
+        })
+        .sum();
+    let show_fto_it = allow_fto_ded_cols && fto_it_sum > 0.004;
+    let show_fto_cess = allow_fto_ded_cols && fto_cess_sum > 0.004;
+    let show_fto_cgst = allow_fto_ded_cols && fto_cgst_sum > 0.004;
+    let show_fto_sgst = allow_fto_ded_cols && fto_sgst_sum > 0.004;
+    let show_fto_sd = allow_fto_ded_cols && fto_sd_sum > 0.004;
+    let show_fto_deductions =
+        show_fto_it || show_fto_cess || show_fto_cgst || show_fto_sgst || show_fto_sd;
+
     SanctionTemplatePayload {
         office_name: &settings.office_name,
         office_address: &settings.office_address,
@@ -533,6 +600,47 @@ fn build_payload<'a>(
                 grn_number: &b.grn_number,
                 challan_no: &b.challan_no,
                 challan_date: format_pdf_date(&b.challan_date),
+            })
+            .collect(),
+        vbgramg_bill_type: &bill.vbgramg_bill_type,
+        deduction_mode: &bill.deduction_mode,
+        fto_count: bill.ftos.len(),
+        show_fto_it,
+        show_fto_cess,
+        show_fto_cgst,
+        show_fto_sgst,
+        show_fto_sd,
+        show_fto_deductions,
+        fto_total_gross_inr: format_inr_compact(fto_gross_sum),
+        fto_total_it_inr: format_inr_compact(fto_it_sum),
+        fto_total_cess_inr: format_inr_compact(fto_cess_sum),
+        fto_total_cgst_inr: format_inr_compact(fto_cgst_sum),
+        fto_total_sgst_inr: format_inr_compact(fto_sgst_sum),
+        fto_total_sd_inr: format_inr_compact(fto_sd_sum),
+        fto_total_net_inr: format_inr_compact(fto_net_sum),
+        ftos: bill
+            .ftos
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let net = (f.fto_amount
+                    - f.it_deduction
+                    - f.cess_deduction
+                    - f.cgst_deduction
+                    - f.sgst_deduction
+                    - f.sd_deduction)
+                    .max(0.0);
+                TemplateFto {
+                    sl_no: i + 1,
+                    fto_no: &f.fto_no,
+                    gross_amount_inr: format_inr_compact(f.fto_amount),
+                    it_inr: format_inr_compact(f.it_deduction),
+                    cess_inr: format_inr_compact(f.cess_deduction),
+                    cgst_inr: format_inr_compact(f.cgst_deduction),
+                    sgst_inr: format_inr_compact(f.sgst_deduction),
+                    sd_inr: format_inr_compact(f.sd_deduction),
+                    net_amount_inr: format_inr_compact(net),
+                }
             })
             .collect(),
         allotments: bill
@@ -789,7 +897,8 @@ mod tests {
                 financial_year: "2026-2027".into(),
                 purpose_text: "".into(),
                 gp_name: String::new(),
-                vbgramg_bill_type: String::new(),
+                vbgramg_bill_type: if btype == "MGNREGA" { "Materials Bill".into() } else { String::new() },
+                deduction_mode: if btype == "MGNREGA" { "FTO_WISE".into() } else { String::new() },
                 bill_status: "Prepared".into(),
                 file_prep_status: "Pending".into(),
                 bill_status_updated_at: String::new(),
@@ -811,12 +920,50 @@ mod tests {
                     challan_no: "8443114167".into(),
                     challan_date: "29/07/2026".into(),
                 }],
-                ftos: Vec::new(),
+                ftos: if btype == "MGNREGA" {
+                    vec![
+                        crate::models::BillFtoRow {
+                            id: 1,
+                            bill_id: 4,
+                            fto_no: "2026121817054414369706".into(),
+                            fto_amount: 5826.0,
+                            it_deduction: 50.0,
+                            cess_deduction: 0.0,
+                            cgst_deduction: 25.0,
+                            sgst_deduction: 25.0,
+                            sd_deduction: 0.0,
+                            net_amount: 5726.0,
+                        },
+                        crate::models::BillFtoRow {
+                            id: 2,
+                            bill_id: 4,
+                            fto_no: "2026121817054714369746".into(),
+                            fto_amount: 5000.0,
+                            it_deduction: 0.0,
+                            cess_deduction: 0.0,
+                            cgst_deduction: 0.0,
+                            sgst_deduction: 0.0,
+                            sd_deduction: 0.0,
+                            net_amount: 5000.0,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                },
                 allotment_charges: vec![],
                 created_at: "".into(),
             };
             let payload = build_payload(&bill, &settings, String::new());
             assert_eq!(payload.total_amount_words, bill.total_amount_words);
+            if btype == "MGNREGA" {
+                assert_eq!(payload.ftos.len(), 2);
+                assert!(payload.show_fto_deductions);
+                assert!(payload.show_fto_it);
+                assert!(!payload.show_fto_cess);
+                assert!(payload.show_fto_cgst);
+                assert!(payload.show_fto_sgst);
+                assert!(!payload.show_fto_sd);
+            }
             if it_deduction > 0.0 {
                 assert_eq!(payload.deductions.len(), 1);
                 assert_eq!(payload.deductions[0].label, "Income Tax (IT)");

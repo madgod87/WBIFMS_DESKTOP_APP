@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { matchesColumnFilter, paginateRows } from "./TableControls";
+import {
+  matchesColumnFilter,
+  paginateRows,
+  sortRowsMultiLayer,
+  type SortColumnOption,
+} from "./TableControls";
 
 describe("matchesColumnFilter", () => {
   it("matches case-insensitive substrings for text columns", () => {
@@ -51,5 +56,44 @@ describe("paginateRows", () => {
     expect(empty.visibleRows).toEqual([]);
     expect(empty.startIndex).toBe(0);
     expect(empty.endIndex).toBe(0);
+  });
+});
+
+describe("sortRowsMultiLayer", () => {
+  interface SampleRow {
+    gp: string;
+    date: string;
+    amount: number;
+  }
+
+  const rows: SampleRow[] = [
+    { gp: "JOANIA", date: "15/02/2026", amount: 500 },
+    { gp: "DOGACHHI", date: "02/01/2026", amount: 1200 },
+    { gp: "JOANIA", date: "05/03/2026", amount: 900 },
+    { gp: "JOANIA", date: "15/02/2026", amount: 1500 },
+  ];
+
+  const cols: SortColumnOption<SampleRow>[] = [
+    { key: "gp", label: "GP", type: "string", getValue: (r) => r.gp },
+    { key: "date", label: "Date", type: "date", getValue: (r) => r.date },
+    { key: "amount", label: "Amount", type: "number", getValue: (r) => r.amount },
+  ];
+
+  it("sorts across multiple layers (GP asc -> Date asc -> Amount desc)", () => {
+    const sorted = sortRowsMultiLayer(
+      rows,
+      [
+        { key: "gp", dir: "asc" },
+        { key: "date", dir: "asc" },
+        { key: "amount", dir: "desc" },
+      ],
+      cols
+    );
+    expect(sorted).toEqual([
+      { gp: "DOGACHHI", date: "02/01/2026", amount: 1200 },
+      { gp: "JOANIA", date: "15/02/2026", amount: 1500 },
+      { gp: "JOANIA", date: "15/02/2026", amount: 500 },
+      { gp: "JOANIA", date: "05/03/2026", amount: 900 },
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import {
   Download,
   Printer,
   FileSpreadsheet,
+  FileText,
   Pencil,
   History,
   ArrowRightLeft,
@@ -35,8 +36,12 @@ import { BillAuditHistoryModal } from "./BillAuditHistoryModal";
 import {
   ColumnFilterInput,
   matchesColumnFilter,
+  MultiSortBar,
   PageSizeOption,
   paginateRows,
+  type SortColumnOption,
+  type SortRule,
+  sortRowsMultiLayer,
   TablePagination,
 } from "./TableControls";
 
@@ -83,6 +88,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(50);
+  const [sortRules, setSortRules] = useState<SortRule[]>([]);
 
   const loadBills = async () => {
     try {
@@ -174,6 +180,67 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
+  const handleExportRegisterPdf = async (rowsToExport: BillSummary[], isFiltered: boolean) => {
+    try {
+      const fmtNum = (v: number) =>
+        new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v || 0);
+      const totalGross = rowsToExport.reduce((s, b) => s + b.total_amount, 0);
+      const totalNet = rowsToExport.reduce((s, b) => s + b.net_amount, 0);
+      const saved = await api.downloadReportPdf({
+        filename_prefix: `Bill_Register_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+        title: "Bills Register Report",
+        subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
+          isFiltered ? ` | Filtered (${rowsToExport.length} bills)` : ` | Total Bills: ${rowsToExport.length}`
+        }`,
+        landscape: true,
+        columns: [
+          { label: "Sl.", align: "right", width: 0.35 },
+          { label: "Bill No", align: "left", width: 1.0 },
+          { label: "Date", align: "center", width: 0.78 },
+          { label: "Type", align: "left", width: 0.95 },
+          { label: "Sanction No", align: "left", width: 0.7 },
+          { label: "Head of Account", align: "left", width: 1.95 },
+          { label: "GP / Payee / Purpose", align: "left", width: 1.75 },
+          { label: "FTOs", align: "left", width: 1.75 },
+          { label: "Status / File", align: "left", width: 0.95 },
+          { label: "Gross (Rs.)", align: "right", width: 0.95 },
+          { label: "Net (Rs.)", align: "right", width: 0.95 },
+        ],
+        rows: rowsToExport.map((b, i) => [
+          String(i + 1),
+          b.bill_no,
+          formatDateDDMMYYYY(b.bill_date),
+          b.vbgramg_bill_type ? `${b.bill_type} (${b.vbgramg_bill_type})` : b.bill_type,
+          b.sanction_order_no || "-",
+          b.hoa_accounting,
+          [b.gp_name, b.purpose_text].filter(Boolean).join(" - ") || "-",
+          b.fto_numbers_csv || "-",
+          supportsBillAndFileStatus(b.bill_type)
+            ? `${b.bill_status || "Prepared"} / ${b.file_prep_status || "Pending"}`
+            : "-",
+          fmtNum(b.total_amount),
+          fmtNum(b.net_amount),
+        ]),
+        totals: [
+          "",
+          "TOTAL",
+          "",
+          `${rowsToExport.length} Bills`,
+          "",
+          "",
+          "",
+          "",
+          "",
+          fmtNum(totalGross),
+          fmtNum(totalNet),
+        ],
+      });
+      onNotify(`Downloaded PDF: ${saved}`, "success");
+    } catch (err) {
+      onNotify(`PDF export failed: ${String(err)}`, "error");
+    }
+  };
+
   const filtered = bills.filter((b) => {
     if (billTypeFilter !== "ALL" && b.bill_type !== billTypeFilter) {
       return false;
@@ -195,8 +262,22 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     );
   });
 
-  const sortedFiltered =
+  const billSortColumns: SortColumnOption<BillSummary>[] = [
+    { key: "bill_date", label: "Bill Date", type: "date", getValue: (b) => b.bill_date },
+    { key: "bill_no", label: "Bill No", type: "string", getValue: (b) => b.bill_no },
+    { key: "gp_name", label: "GP Name", type: "string", getValue: (b) => b.gp_name },
+    { key: "hoa", label: "Head of Account", type: "string", getValue: (b) => b.hoa_accounting },
+    { key: "bill_type", label: "Bill Type", type: "string", getValue: (b) => b.vbgramg_bill_type || b.bill_type },
+    { key: "sanction_no", label: "Sanction No", type: "string", getValue: (b) => b.sanction_order_no },
+    { key: "bill_status", label: "Bill Status", type: "string", getValue: (b) => b.bill_status },
+    { key: "file_prep", label: "File Prep Status", type: "string", getValue: (b) => b.file_prep_status },
+    { key: "gross", label: "Gross Amount", type: "number", getValue: (b) => b.total_amount },
+    { key: "net", label: "Net Amount", type: "number", getValue: (b) => b.net_amount },
+  ];
+
+  const baseDateOrdered =
     billDateSort === "desc" ? filtered : [...filtered].reverse();
+  const sortedFiltered = sortRowsMultiLayer(baseDateOrdered, sortRules, billSortColumns);
 
   const activeColFilterCount =
     Object.values(colFilters).filter((v) => v.trim() !== "").length +
@@ -518,16 +599,32 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            Export Bill Register (.xlsx)
+            Export Excel (.xlsx)
+          </button>
+          <button
+            onClick={() => void handleExportRegisterPdf(sortedFiltered, false)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-rose-700 text-white rounded-lg hover:bg-rose-800"
+          >
+            <FileText className="w-4 h-4" />
+            Export PDF (A4)
           </button>
           {hasActiveFilters && (
-            <button
-              onClick={handleExportFilteredRegister}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              Export Filtered ({filtered.length})
-            </button>
+            <>
+              <button
+                onClick={handleExportFilteredRegister}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Filtered Excel ({filtered.length})
+              </button>
+              <button
+                onClick={() => void handleExportRegisterPdf(sortedFiltered, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50"
+              >
+                <FileText className="w-4 h-4" />
+                Filtered PDF ({filtered.length})
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -794,6 +891,17 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               + Mark Search Results ({filtered.length})
             </button>
           )}
+        </div>
+
+        <div className="px-4 py-2 border-b border-slate-200 bg-white">
+          <MultiSortBar
+            columns={billSortColumns}
+            rules={sortRules}
+            onChange={(rules) => {
+              setSortRules(rules);
+              setPage(1);
+            }}
+          />
         </div>
 
         <details className="border-b border-slate-200 px-4 py-3">

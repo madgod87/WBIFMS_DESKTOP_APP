@@ -29,6 +29,10 @@ export interface AllotmentRecord {
   total_billed: number;
   remaining_balance: number;
   imported_at: string;
+  has_pdf?: boolean;
+  pdf_filename?: string;
+  pdf_size_bytes?: number;
+  pdf_uploaded_at?: string;
 }
 
 export interface UpdateAllotmentRequest {
@@ -151,11 +155,22 @@ export interface BillTypeConfig {
 export interface BillFtoInput {
   fto_no: string;
   fto_amount: number;
+  it_deduction?: number;
+  cess_deduction?: number;
+  cgst_deduction?: number;
+  sgst_deduction?: number;
+  sd_deduction?: number;
 }
 
 export interface BillFtoRow extends BillFtoInput {
   id: number;
   bill_id: number;
+  it_deduction: number;
+  cess_deduction: number;
+  cgst_deduction: number;
+  sgst_deduction: number;
+  sd_deduction: number;
+  net_amount: number;
 }
 
 export type BillStatus = "Prepared" | "Submitted" | "Passed";
@@ -166,6 +181,7 @@ export type VbgramgBillType =
   | "Skilled Labour Bill"
   | "Materials Bill"
   | "Admin Bill";
+export type DeductionMode = "BILL_WISE" | "FTO_WISE";
 
 export interface CreateBillRequest {
   bill_no: string;
@@ -178,6 +194,7 @@ export interface CreateBillRequest {
   purpose_text: string;
   gp_name?: string;
   vbgramg_bill_type?: string;
+  deduction_mode?: string;
   bill_status?: string;
   file_prep_status?: string;
   it_deduction: number;
@@ -209,6 +226,7 @@ export interface BillSummary {
   purpose_text: string;
   gp_name: string;
   vbgramg_bill_type: string;
+  deduction_mode: string;
   bill_status: string;
   file_prep_status: string;
   bill_status_updated_at: string;
@@ -240,6 +258,7 @@ export interface BillDetail {
   purpose_text: string;
   gp_name: string;
   vbgramg_bill_type: string;
+  deduction_mode: string;
   bill_status: string;
   file_prep_status: string;
   bill_status_updated_at: string;
@@ -338,6 +357,7 @@ export interface DatabaseRestoreSummary {
   hoas_count: number;
   allotments_count: number;
   bills_count: number;
+  pdfs_restored?: number;
   message: string;
 }
 
@@ -441,4 +461,127 @@ export interface TypstStatus {
   installed: boolean;
   path: string;
   version: string;
+}
+
+export interface ReportPdfColumn {
+  label: string;
+  align?: "left" | "right" | "center";
+  width?: number;
+}
+
+export interface ReportPdfRequest {
+  filename_prefix: string;
+  title: string;
+  subtitle: string;
+  landscape?: boolean;
+  columns: ReportPdfColumn[];
+  rows: string[][];
+  totals?: string[] | null;
+}
+
+export interface ReportExcelRequest {
+  filename_prefix: string;
+  sheet_name: string;
+  title: string;
+  subtitle: string;
+  columns: ReportPdfColumn[];
+  rows: string[][];
+  totals?: string[] | null;
+}
+
+export interface VbgramgGpAllotmentExpRow {
+  gp_name: string;
+  others_allotted: number;
+  others_expenditure: number;
+  others_unspent: number;
+  sc_allotted: number;
+  sc_expenditure: number;
+  sc_unspent: number;
+  st_allotted: number;
+  st_expenditure: number;
+  st_unspent: number;
+  total_allotted: number;
+  total_expenditure: number;
+  total_unspent: number;
+  allotment_count: number;
+  bill_count: number;
+}
+
+export interface VbgramgGpAllotmentItem {
+  gp_name: string;
+  category: string;
+  allotment_key: string;
+  wbifms_allotment_id: string;
+  hoa_accounting: string;
+  allotment_date: string;
+  memo_no: string;
+  agency_name: string;
+  net_allotted: number;
+}
+
+export interface VbgramgGpBillItem {
+  gp_name: string;
+  category: string;
+  bill_id: number;
+  bill_no: string;
+  bill_date: string;
+  sanction_order_no: string;
+  hoa_accounting: string;
+  vbgramg_bill_type: string;
+  bill_status: string;
+  file_prep_status: string;
+  fto_count: number;
+  fto_numbers_csv: string;
+  total_amount: number;
+  net_amount: number;
+}
+
+export interface VbgramgGpAllotmentExpReport {
+  financial_year: string;
+  rows: VbgramgGpAllotmentExpRow[];
+  totals: VbgramgGpAllotmentExpRow;
+  drilldown_allotments: VbgramgGpAllotmentItem[];
+  drilldown_bills: VbgramgGpBillItem[];
+}
+
+export interface VbgramgGpStatusRow {
+  gp_name: string;
+  fto_count: number;
+  bill_count: number;
+  total_bill_amount: number;
+  submitted_bill_count: number;
+  submitted_bill_amount: number;
+  passed_bill_count: number;
+  passed_bill_amount: number;
+  fto_hard_copy_pending_count: number;
+  fto_hard_copy_pending_amount: number;
+  bill_hard_copy_pending_count: number;
+  bill_hard_copy_pending_amount: number;
+  bill_hard_copy_ready_count: number;
+  bill_hard_copy_ready_amount: number;
+  bill_send_today_count: number;
+  bill_send_today_amount: number;
+}
+
+export interface VbgramgGpFtoItem {
+  gp_name: string;
+  bill_id: number;
+  bill_no: string;
+  bill_date: string;
+  sanction_order_no: string;
+  hoa_accounting: string;
+  vbgramg_bill_type: string;
+  bill_status: string;
+  file_prep_status: string;
+  fto_no: string;
+  fto_amount: number;
+  net_amount: number;
+}
+
+export interface VbgramgGpStatusReport {
+  financial_year: string;
+  rows: VbgramgGpStatusRow[];
+  totals: VbgramgGpStatusRow;
+  drilldown_bills: VbgramgGpBillItem[];
+  drilldown_ftos: VbgramgGpFtoItem[];
 }

@@ -1,6 +1,6 @@
 use crate::models::{
     AllotmentRecord, BillDeductionsReportRow, BillDetail, BillSummary, EmdBeneficiaryReportRow,
-    HoaClosingBalance, PbaBeneficiaryReportRow, WbjitMgnregaReport,
+    HoaClosingBalance, PbaBeneficiaryReportRow, ReportExcelRequest, WbjitMgnregaReport,
 };
 use rust_xlsxwriter::{Color, ExcelDateTime, Format, FormatAlign, FormatBorder, Formula, Workbook};
 
@@ -884,7 +884,7 @@ fn parse_naive_date_flex(raw: &str) -> Option<chrono::NaiveDate> {
 
 /// Exports selected bills in the exact VB-G RAM-G `BILL DATA` Excel format:
 /// - Date columns (`BILL DATE`, `SANCTION DATE`) stored as Excel dates formatted `dd"-"mm"-"yyyy`
-/// - Amount columns (`FTO AMOUNT`, `BILL AMOUNT`) formatted as currency
+/// - Amount columns (`FTO AMOUNT`, `BILL AMOUNT`) stored as plain numeric `0.00` (no commas or `₹`)
 /// - All other fields stored in text mode (`@`)
 pub fn export_vbgramg_bills_excel_bytes(bills: &[BillDetail]) -> Result<Vec<u8>, String> {
     use chrono::Datelike;
@@ -923,7 +923,7 @@ pub fn export_vbgramg_bills_excel_bytes(bills: &[BillDetail]) -> Result<Vec<u8>,
         .set_border(FormatBorder::Thin)
         .set_align(FormatAlign::Right)
         .set_align(FormatAlign::VerticalCenter)
-        .set_num_format(INR_EXCEL_FMT);
+        .set_num_format("0.00");
 
     let headers = [
         ("SL NO", 9.0),
@@ -1074,4 +1074,132 @@ pub fn export_vbgramg_bills_excel_bytes(bills: &[BillDetail]) -> Result<Vec<u8>,
     workbook
         .save_to_buffer()
         .map_err(|e| format!("Failed generating VB-G RAM-G Excel: {}", e))
+}
+
+pub fn export_dynamic_report_excel_bytes(
+    office_name: &str,
+    req: &ReportExcelRequest,
+) -> Result<Vec<u8>, String> {
+    if req.columns.is_empty() {
+        return Err("Select at least one column before exporting Excel.".into());
+    }
+    let mut workbook = Workbook::new();
+    let (title_fmt, subtitle_fmt, header_fmt, cell_text, _cell_num, total_label, _total_num) =
+        make_styles();
+    let plain_num_fmt = Format::new()
+        .set_font_size(10)
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Right)
+        .set_num_format("0.00");
+    let total_plain_num = Format::new()
+        .set_bold()
+        .set_font_size(10)
+        .set_background_color(Color::RGB(0xECFDF5))
+        .set_border(FormatBorder::Thin)
+        .set_align(FormatAlign::Right)
+        .set_num_format("0.00");
+
+    let safe_sheet: String = req
+        .sheet_name
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':'))
+        .take(31)
+        .collect();
+    let sheet_title = if safe_sheet.trim().is_empty() {
+        "Report".to_string()
+    } else {
+        safe_sheet
+    };
+
+    let sheet = workbook.add_worksheet();
+    sheet.set_name(&sheet_title).map_err(|e| e.to_string())?;
+    sheet.set_freeze_panes(4, 0).map_err(|e| e.to_string())?;
+
+    let heading = if office_name.trim().is_empty() {
+        req.title.clone()
+    } else {
+        format!("{} — {}", office_name.trim(), req.title)
+    };
+    sheet
+        .write_string_with_format(0, 0, heading, &title_fmt)
+        .map_err(|e| e.to_string())?;
+    sheet
+        .write_string_with_format(1, 0, &req.subtitle, &subtitle_fmt)
+        .map_err(|e| e.to_string())?;
+
+    for (col_idx, col) in req.columns.iter().enumerate() {
+        sheet
+            .write_string_with_format(3, col_idx as u16, &col.label, &header_fmt)
+            .map_err(|e| e.to_string())?;
+        let width = (col.width * 13.0).clamp(11.0, 38.0);
+        sheet
+            .set_column_width(col_idx as u16, width)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let try_parse_num = |s: &str| -> Option<f64> {
+        let t = s.trim().replace(['₹', ','], "");
+        if t.is_empty() {
+            return None;
+        }
+        if t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+            t.parse::<f64>().ok().filter(|v| v.is_finite())
+        } else {
+            None
+        }
+    };
+
+    let mut r: u32 = 4;
+    for row in &req.rows {
+        for (col_idx, col) in req.columns.iter().enumerate() {
+            let val = row.get(col_idx).map(String::as_str).unwrap_or("");
+            if col.align == "right" {
+                if let Some(num) = try_parse_num(val) {
+                    if val.trim().contains('.') {
+                        sheet
+                            .write_number_with_format(r, col_idx as u16, num, &plain_num_fmt)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        sheet
+                            .write_number_with_format(r, col_idx as u16, num, &cell_text)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    continue;
+                }
+            }
+            sheet
+                .write_string_with_format(r, col_idx as u16, val, &cell_text)
+                .map_err(|e| e.to_string())?;
+        }
+        r += 1;
+    }
+
+    if let Some(totals) = &req.totals {
+        if !totals.is_empty() {
+            for (col_idx, col) in req.columns.iter().enumerate() {
+                let val = totals.get(col_idx).map(String::as_str).unwrap_or("");
+                if col.align == "right" {
+                    if let Some(num) = try_parse_num(val) {
+                        if val.trim().contains('.') {
+                            sheet
+                                .write_number_with_format(r, col_idx as u16, num, &total_plain_num)
+                                .map_err(|e| e.to_string())?;
+                        } else {
+                            sheet
+                                .write_number_with_format(r, col_idx as u16, num, &total_label)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        continue;
+                    }
+                }
+                sheet
+                    .write_string_with_format(r, col_idx as u16, val, &total_label)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating Excel report: {}", e))
 }

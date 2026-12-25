@@ -754,7 +754,7 @@ pub fn import_standard_batch_excel(
             beneficiaries: item.beneficiaries,
             ftos: Vec::new(),
             allotment_charges,
-            allow_overdraft: false,
+            ..Default::default()
         };
         match create_bill(conn, &req) {
             Ok(detail) => created_bill_nos.push(detail.bill_no),
@@ -1470,7 +1470,7 @@ PBA BENEFICIARY ID- WB1 NAME- TEST,10000.00,100,50,0,0,500\n";
                 }],
                 ftos: Vec::new(),
                 allotment_charges: Vec::new(),
-                allow_overdraft: false,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1558,6 +1558,18 @@ PBA BENEFICIARY ID- WB1 NAME- TEST,10000.00,100,50,0,0,500\n";
         assert_eq!(table.date(&table.rows[0], &["billdate"]).0, "28/10/2026");
         assert_eq!(table.text(&table.rows[1], &["billnumber"]), "01000495959");
         assert_eq!(table.text(&table.rows[1], &["status"]), "SUBMITTED");
+
+        // Confirm exported Excel amounts contain no commas or rupee symbols
+        let mut cal = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(&exported)).unwrap();
+        let ws = cal.worksheet_range("BILL DATA").unwrap();
+        for row in ws.rows().skip(1) {
+            for col_idx in [8usize, 10usize] {
+                if let Some(cell) = row.get(col_idx) {
+                    let s = cell.to_string();
+                    assert!(!s.contains('₹') && !s.contains(','), "Unexpected symbol in amount: {}", s);
+                }
+            }
+        }
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1687,6 +1699,7 @@ pub fn sync_vbgramg_fto_excel(
                 existing.ftos.push(BillFtoInput {
                     fto_no,
                     fto_amount: round2(fto_amount),
+                    ..Default::default()
                 });
             }
         } else {
@@ -1696,6 +1709,7 @@ pub fn sync_vbgramg_fto_excel(
                 ftos.push(BillFtoInput {
                     fto_no,
                     fto_amount: round2(fto_amount),
+                    ..Default::default()
                 });
             }
             grouped.insert(
@@ -1915,7 +1929,7 @@ pub fn sync_vbgramg_fto_excel(
                 }],
                 ftos: item.ftos,
                 allotment_charges: Vec::new(),
-                allow_overdraft: false,
+                ..Default::default()
             };
             match create_bill(conn, &req) {
                 Ok(created) => {

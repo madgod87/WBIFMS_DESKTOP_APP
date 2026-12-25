@@ -7,8 +7,8 @@ use crate::bill_excel::{
 use crate::db;
 use crate::excel_export::{
     export_bill_deductions_bytes, export_bill_register_bytes, export_closing_balance_bytes,
-    export_emd_beneficiaries_bytes, export_pba_beneficiaries_bytes, export_vbgramg_bills_excel_bytes,
-    export_wbjit_mgnrega_bytes,
+    export_dynamic_report_excel_bytes, export_emd_beneficiaries_bytes,
+    export_pba_beneficiaries_bytes, export_vbgramg_bills_excel_bytes, export_wbjit_mgnrega_bytes,
 };
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
@@ -17,16 +17,19 @@ use crate::models::{
     DashboardStats, DatabaseRestoreSummary, DatabaseStatus, DeactivateBillTypeRequest,
     DeleteAllDataResult, EmdBeneficiaryReportRow, ExcelRowsParseResult, HoaClosingBalance,
     HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
-    PdfParsePreview, SanctionPdfResult, TypstStatus, UpdateAllotmentRequest, UpdateBillRequest,
-    VbgramgFtoSyncSummary, WbjitMgnregaReport,
+    PdfParsePreview, ReportExcelRequest, ReportPdfRequest, SanctionPdfResult, TypstStatus,
+    UpdateAllotmentRequest, UpdateBillRequest, VbgramgFtoSyncSummary,
+    VbgramgGpAllotmentExpReport, VbgramgGpStatusReport, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
+use crate::report_pdf::generate_report_pdf_bytes;
 use crate::rupees_to_words::rupees_to_words;
 use crate::sanction_pdf::{
     detect_typst_status, generate_batch_sanction_pdf_bytes_with_templates,
     generate_bill_type_template_preview, generate_sanction_order_pdf_bytes_with_templates,
     resolve_emblem_bytes, sanitize_windows_name, validate_bill_type_template,
 };
+use crate::zip_bundle::{build_zip_archive, extract_zip_archive};
 use crate::AppState;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
@@ -172,6 +175,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/allotments/preview", post(preview_allotment_upload))
         .route("/api/allotments/commit", post(commit_parsed_allotments))
         .route("/api/allotments/manual", post(add_manual_allotment))
+        .route(
+            "/api/allotments/pdf",
+            post(upload_allotment_pdf)
+                .get(download_allotment_pdf)
+                .delete(delete_allotment_pdf),
+        )
         .route("/api/allotments", get(list_allotments).put(update_allotment))
         .route(
             "/api/bills",
@@ -236,6 +245,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/reports/wbjit-mgnrega", get(get_wbjit_mgnrega_report))
         .route(
+            "/api/reports/vbgramg-gp-allotment",
+            get(get_vbgramg_gp_allotment_report),
+        )
+        .route(
+            "/api/reports/vbgramg-gp-status",
+            get(get_vbgramg_gp_status_report),
+        )
+        .route("/api/export/report-pdf", post(export_dynamic_report_pdf))
+        .route("/api/export/report-excel", post(export_dynamic_report_excel))
+        .route(
             "/api/export/emd-beneficiaries",
             get(export_emd_beneficiaries_excel),
         )
@@ -288,6 +307,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/database/path", get(get_database_path))
         .route("/api/database/status", get(get_database_status))
         .route("/api/database/backup", get(backup_database))
+        .route("/api/database/backup-bundle", get(backup_database_bundle))
         .route("/api/database/backup-now", post(run_backup_now))
         .route("/api/database/restore", post(restore_database))
         .route("/api/database/delete-all", post(delete_all_data))
@@ -296,7 +316,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/database/import-access-file",
             post(import_access_file_handler),
         )
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
         .layer(middleware::from_fn(local_origin_guard))
         .with_state(state)
         .fallback(serve_frontend)
@@ -572,6 +592,97 @@ async fn list_allotments(
 ) -> ApiResult<Vec<AllotmentRecord>> {
     run_db(state, move |conn, _| {
         db::list_allotments(conn, q.fy.as_deref(), q.hoa.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AllotmentKeyQuery {
+    allotment_key: String,
+    inline: Option<u8>,
+}
+
+async fn upload_allotment_pdf(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<AllotmentRecord> {
+    let mut allotment_key: Option<String> = None;
+    let mut filename = String::new();
+    let mut file_bytes: Option<Vec<u8>> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart error: {}", e)))?
+    {
+        match field.name() {
+            Some("allotment_key") => {
+                allotment_key = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| db_err(format!("Failed reading allotment_key: {}", e)))?,
+                );
+            }
+            Some("file") => {
+                filename = field.file_name().unwrap_or("allotment.pdf").to_string();
+                file_bytes = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|e| db_err(format!("Failed reading PDF bytes: {}", e)))?
+                        .to_vec(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let key = allotment_key.ok_or_else(|| db_err("Missing allotment_key.".into()))?;
+    let bytes = file_bytes.ok_or_else(|| db_err("Please select a PDF file.".into()))?;
+    run_db(state, move |conn, db_path| {
+        db::save_allotment_pdf(conn, db_path, &key, &filename, &bytes)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn download_allotment_pdf(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AllotmentKeyQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let key = q.allotment_key;
+    let (filename, bytes) = run_db(state, move |conn, db_path| {
+        db::get_allotment_pdf_bytes(conn, db_path, &key).map_err(db_err)
+    })
+    .await?;
+    let disposition = if q.inline.unwrap_or(0) == 1 {
+        format!("inline; filename=\"{}\"", filename.replace('"', "_"))
+    } else {
+        format!("attachment; filename=\"{}\"", filename.replace('"', "_"))
+    };
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn delete_allotment_pdf(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AllotmentKeyQuery>,
+) -> ApiResult<AllotmentRecord> {
+    let key = q.allotment_key;
+    run_db(state, move |conn, db_path| {
+        db::delete_allotment_pdf(conn, db_path, &key)
             .map(Json)
             .map_err(db_err)
     })
@@ -1223,6 +1334,66 @@ async fn get_wbjit_mgnrega_report(
     .await
 }
 
+async fn get_vbgramg_gp_allotment_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<VbgramgGpAllotmentExpReport> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    run_db(state, move |conn, _| {
+        db::report_vbgramg_gp_allotment_exp(conn, &fy)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn get_vbgramg_gp_status_report(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<VbgramgGpStatusReport> {
+    let fy = q.fy.unwrap_or_else(|| "ALL".to_string());
+    run_db(state, move |conn, _| {
+        db::report_vbgramg_gp_status(conn, &fy)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn export_dynamic_report_pdf(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReportPdfRequest>,
+) -> Result<Response, (StatusCode, String)> {
+    let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
+    let safe_prefix = sanitize_windows_name(&req.filename_prefix);
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
+    let bytes = run_blocking(move || generate_report_pdf_bytes(&req, &settings).map_err(db_err))
+        .await?;
+    attachment_response(
+        bytes,
+        "application/pdf",
+        &format!("{}_{}.pdf", safe_prefix, stamp),
+    )
+}
+
+async fn export_dynamic_report_excel(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ReportExcelRequest>,
+) -> Result<Response, (StatusCode, String)> {
+    let office_name = get_office_name(state).await?;
+    let safe_prefix = sanitize_windows_name(&req.filename_prefix);
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
+    let bytes = run_blocking(move || {
+        export_dynamic_report_excel_bytes(&office_name, &req).map_err(internal_err)
+    })
+    .await?;
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("{}_{}.xlsx", safe_prefix, stamp),
+    )
+}
+
 async fn export_emd_beneficiaries_excel(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FyQuery>,
@@ -1673,6 +1844,75 @@ async fn backup_database(
     )
 }
 
+const BACKUP_BUNDLE_INSTRUCTIONS: &str = "\
+WBIFMS DESKTOP APP — FULL BACKUP & RESTORE INSTRUCTIONS (WINDOWS & LINUX)
+==========================================================================
+
+This ZIP archive contains TWO parts of your office records:
+  1. wbifms.db            -> Complete SQLite database (allotments, bills, FTOs, HOAs, statuses, history, settings)
+  2. allotment_pdfs/      -> Every WBIFMS allotment PDF attached inside the software
+  3. allotment_pdfs/manifest.json -> Index mapping allotment keys to PDF files
+
+HOW TO RESTORE ON ANOTHER COMPUTER:
+
+Method A — One-Click Restore Inside WBIFMS Desktop (Recommended):
+  1. Install / open wbifms-desktop on the destination computer.
+  2. Go to [F7] Settings & Backup.
+  3. Under 'Portable Daily Backup & Restore', click 'Restore from Backup (.db / .zip)'.
+  4. Choose this entire .zip file directly (no manual extraction required!).
+  5. Both wbifms.db and every file in allotment_pdfs/ will be restored automatically
+     after saving an automatic safety backup of the existing computer's database.
+
+Method B — Manual Copy (If restoring before starting the app):
+  1. Ensure wbifms-desktop.exe is completely closed (Quit from the system tray icon).
+  2. Extract wbifms.db and the allotment_pdfs/ folder into the app data directory:
+       - Windows: %LOCALAPPDATA%\\gov.wb\\wbifms-desktop\\data\\
+       - Linux:   ~/.local/share/wbifms-desktop/
+  3. Remove any old wbifms.db-wal or wbifms.db-shm files in that folder if present.
+  4. Start wbifms-desktop — all bills, allotments, statuses, FTOs, and attached PDFs will be ready.
+";
+
+async fn backup_database_bundle(
+    State(state): State<Arc<AppState>>,
+) -> Result<Response, (StatusCode, String)> {
+    let (db_bytes, pdf_files, manifest_json) = run_db(state, |conn, db_path| {
+        let db_bytes = db::export_portable_backup_bytes(conn).map_err(internal_err)?;
+        let metas = db::list_allotment_pdfs(conn).map_err(db_err)?;
+        let pdf_dir = db::allotment_pdfs_dir(db_path);
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for m in &metas {
+            let p = pdf_dir.join(&m.stored_filename);
+            if p.is_file() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    files.push((format!("allotment_pdfs/{}", m.stored_filename), bytes));
+                }
+            }
+        }
+        let manifest_json = serde_json::to_vec_pretty(&metas).map_err(|e| internal_err(e.to_string()))?;
+        Ok((db_bytes, files, manifest_json))
+    })
+    .await?;
+
+    let zip_bytes = run_blocking(move || {
+        let mut entries: Vec<(&str, &[u8])> = Vec::with_capacity(pdf_files.len() + 3);
+        entries.push(("wbifms.db", &db_bytes));
+        entries.push(("RESTORE_INSTRUCTIONS.txt", BACKUP_BUNDLE_INSTRUCTIONS.as_bytes()));
+        entries.push(("allotment_pdfs/manifest.json", &manifest_json));
+        for (name, content) in &pdf_files {
+            entries.push((name.as_str(), content.as_slice()));
+        }
+        build_zip_archive(&entries).map_err(internal_err)
+    })
+    .await?;
+
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
+    attachment_response(
+        zip_bytes,
+        "application/zip",
+        &format!("wbifms_full_backup_with_pdfs_{}.zip", stamp),
+    )
+}
+
 async fn run_backup_now(State(state): State<Arc<AppState>>) -> ApiResult<TextOutput> {
     run_db(state, |conn, _| {
         let path = db::run_daily_auto_backup(conn, true)
@@ -1699,21 +1939,49 @@ async fn restore_database(
             let data = field
                 .bytes()
                 .await
-                .map_err(|e| db_err(format!("Failed reading uploaded .db: {}", e)))?;
+                .map_err(|e| db_err(format!("Failed reading uploaded backup: {}", e)))?;
             file_bytes = Some(data.to_vec());
         }
     }
 
-    let bytes = file_bytes.ok_or_else(|| db_err("Please select a .db backup file.".into()))?;
-    if !bytes.starts_with(b"SQLite format 3\0") {
+    let bytes = file_bytes.ok_or_else(|| db_err("Please select a .db or .zip backup file.".into()))?;
+    let (db_bytes, bundle_pdfs): (Vec<u8>, Vec<(String, Vec<u8>)>) = if bytes.starts_with(b"PK\x03\x04") {
+        let entries = run_blocking(move || extract_zip_archive(&bytes).map_err(db_err)).await?;
+        let mut found_db: Option<Vec<u8>> = None;
+        let mut pdfs: Vec<(String, Vec<u8>)> = Vec::new();
+        for (rel_path, content) in entries {
+            let lower = rel_path.to_ascii_lowercase();
+            if lower == "wbifms.db" || (!rel_path.contains('/') && lower.ends_with(".db")) {
+                found_db = Some(content);
+            } else if lower.starts_with("allotment_pdfs/") && lower.ends_with(".pdf") {
+                if let Some(fname) = std::path::Path::new(&rel_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                {
+                    pdfs.push((fname.to_string(), content));
+                }
+            }
+        }
+        let extracted_db = found_db.ok_or_else(|| {
+            db_err("Uploaded .zip backup does not contain 'wbifms.db'.".into())
+        })?;
+        (extracted_db, pdfs)
+    } else if bytes.starts_with(b"SQLite format 3\0") {
+        (bytes, Vec::new())
+    } else {
         return Err(db_err(
-            "Selected file is not a valid SQLite (.db) database.".into(),
+            "Selected file is neither a valid SQLite (.db) database nor a WBIFMS .zip backup bundle."
+                .into(),
         ));
+    };
+
+    if !db_bytes.starts_with(b"SQLite format 3\0") {
+        return Err(db_err("Extracted database file is not valid SQLite format.".into()));
     }
 
     let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
     let temp_upload = std::env::temp_dir().join(format!("wbifms_restore_{}.db", stamp));
-    std::fs::write(&temp_upload, &bytes)
+    std::fs::write(&temp_upload, &db_bytes)
         .map_err(|e| internal_err(format!("Failed staging restore file: {}", e)))?;
 
     let validation = db::validate_backup_sqlite(&temp_upload);
@@ -1763,6 +2031,18 @@ async fn restore_database(
     }
     let _ = std::fs::remove_file(&temp_upload);
 
+    let mut pdfs_restored = 0usize;
+    if !bundle_pdfs.is_empty() {
+        let pdf_dir = db::allotment_pdfs_dir(&state.db_path);
+        std::fs::create_dir_all(&pdf_dir)
+            .map_err(|e| internal_err(format!("Failed creating allotment_pdfs dir: {}", e)))?;
+        for (fname, content) in bundle_pdfs {
+            if std::fs::write(pdf_dir.join(&fname), content).is_ok() {
+                pdfs_restored += 1;
+            }
+        }
+    }
+
     let new_conn = db::open_and_init_db(&state.db_path)
         .map_err(|e| internal_err(format!("Restored DB initialization failed: {}", e)))?;
     *db_guard = new_conn;
@@ -1771,10 +2051,18 @@ async fn restore_database(
         hoas_count,
         allotments_count,
         bills_count,
-        message: format!(
-            "Database restored cleanly ({} HOAs, {} Allotments, {} Bills).",
-            hoas_count, allotments_count, bills_count
-        ),
+        pdfs_restored,
+        message: if pdfs_restored > 0 {
+            format!(
+                "Backup bundle restored cleanly ({} HOAs, {} Allotments, {} Bills, {} Allotment PDFs).",
+                hoas_count, allotments_count, bills_count, pdfs_restored
+            )
+        } else {
+            format!(
+                "Database restored cleanly ({} HOAs, {} Allotments, {} Bills).",
+                hoas_count, allotments_count, bills_count
+            )
+        },
     }))
 }
 

@@ -17,8 +17,10 @@ import {
   GitBranch,
   MessageCircle,
   Globe,
+  ExternalLink,
 } from "lucide-react";
 import type { NavTab } from "../types/wbifms";
+import { buildAppTabUrl } from "../App";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -219,27 +221,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
           return (
-            <button
-              key={item.id}
-              onClick={() => onSelect(item.id)}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-all ${
-                active
-                  ? "bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-semibold shadow-md shadow-emerald-950/40"
-                  : "text-slate-300 hover:bg-white/10 hover:text-white"
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                {item.icon}
-                {item.label}
-              </span>
-              <span
-                className={`text-[10px] px-1.5 py-0.5 rounded ${
-                  active ? "bg-black/20 text-emerald-50" : "bg-white/5 text-slate-400"
+            <div key={item.id} className="group flex items-center gap-1">
+              <button
+                onClick={() => onSelect(item.id)}
+                className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-all ${
+                  active
+                    ? "bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-semibold shadow-md shadow-emerald-950/40"
+                    : "text-slate-300 hover:bg-white/10 hover:text-white"
                 }`}
               >
-                {item.shortcut}
-              </span>
-            </button>
+                <span className="flex items-center gap-2.5 truncate">
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                    active ? "bg-black/20 text-emerald-50" : "bg-white/5 text-slate-400"
+                  }`}
+                >
+                  {item.shortcut}
+                </span>
+              </button>
+              <a
+                href={buildAppTabUrl(item.id, financialYear)}
+                target="_blank"
+                rel="noreferrer"
+                title={`Open ${item.label} in new browser tab`}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 opacity-60 group-hover:opacity-100 transition-opacity shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
           );
         })}
       </nav>
@@ -267,7 +279,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="pt-1.5 border-t border-white/10 space-y-1.5">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">Crafted by</span>
-            <span className="font-mono font-semibold text-emerald-300">madgod87</span>
+            <span className="inline-flex items-center gap-1.5 font-mono font-semibold text-emerald-300">
+              <img src="/sm-logo.png" alt="SM" className="w-4 h-4 rounded-sm bg-white p-0.5 object-contain" />
+              madgod87
+            </span>
           </div>
           <div className="flex items-center justify-between gap-1 text-[10px]">
             <a

@@ -3,6 +3,10 @@
 #set page(
   paper: "a4",
   margin: (top: 15mm, bottom: 18mm, left: 16mm, right: 16mm),
+  footer: context [
+    #set text(size: 8.5pt, fill: black)
+    #align(right)[Page #counter(page).display() of #counter(page).final().first()]
+  ],
 )
 
 #set text(font: ("Georgia", "Times New Roman", "Liberation Serif", "Libertinus Serif"), size: 10.5pt, fill: black, stroke: 0.18pt + black)
@@ -72,20 +76,19 @@
 #table(
   columns: (50pt, 1fr, 105pt),
   align: (right, left, right),
-  stroke: none,
+  stroke: 0.65pt + black,
+  fill: none,
   inset: (x: 5pt, y: 4.5pt),
-  table.hline(stroke: 0.85pt + black),
   table.header(
-    repeat: false,
+    repeat: true,
     [*SL. NO*], [*DESCRIPTION*], [*AMOUNT*],
-    table.hline(stroke: 0.85pt + black),
   ),
   ..data.beneficiaries.map(b => (
     [#b.sl_no],
     [#b.beneficiary_name],
     [#b.amount_inr],
   )).flatten(),
-  [], [#h(24pt) TOTAL], [#data.total_amount_inr],
+  [], [*TOTAL*], [*#data.total_amount_inr*],
 )
 
 #v(2pt)
@@ -93,13 +96,13 @@
   #table(
     columns: (1fr, 105pt),
     align: (left, right),
-    stroke: none,
-    inset: (x: 5pt, y: 2pt),
+    stroke: 0.65pt + black,
+    fill: none,
+    inset: (x: 5pt, y: 2.5pt),
     ..data.deductions.map(d => (
       [#d.label],
       [#d.amount_inr],
     )).flatten(),
-    table.hline(stroke: 0.85pt + black),
     [*Net Payable*], [*#data.net_amount_inr*],
   )
   #v(2pt)

@@ -26,6 +26,23 @@ pub struct AllotmentRecord {
     pub total_billed: f64,
     pub remaining_balance: f64,
     pub imported_at: String,
+    #[serde(default)]
+    pub has_pdf: bool,
+    #[serde(default)]
+    pub pdf_filename: String,
+    #[serde(default)]
+    pub pdf_size_bytes: i64,
+    #[serde(default)]
+    pub pdf_uploaded_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllotmentPdfMeta {
+    pub allotment_key: String,
+    pub original_filename: String,
+    pub stored_filename: String,
+    pub size_bytes: i64,
+    pub uploaded_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,21 +174,43 @@ pub struct BillAllotmentChargeRow {
     pub amount_charged: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BillFtoInput {
     pub fto_no: String,
     pub fto_amount: f64,
+    #[serde(default)]
+    pub it_deduction: f64,
+    #[serde(default)]
+    pub cess_deduction: f64,
+    #[serde(default)]
+    pub cgst_deduction: f64,
+    #[serde(default)]
+    pub sgst_deduction: f64,
+    #[serde(default)]
+    pub sd_deduction: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BillFtoRow {
     pub id: i64,
     pub bill_id: i64,
     pub fto_no: String,
     pub fto_amount: f64,
+    #[serde(default)]
+    pub it_deduction: f64,
+    #[serde(default)]
+    pub cess_deduction: f64,
+    #[serde(default)]
+    pub cgst_deduction: f64,
+    #[serde(default)]
+    pub sgst_deduction: f64,
+    #[serde(default)]
+    pub sd_deduction: f64,
+    #[serde(default)]
+    pub net_amount: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateBillRequest {
     pub bill_no: String,
     pub bill_date: String,
@@ -185,6 +224,8 @@ pub struct CreateBillRequest {
     pub gp_name: String,
     #[serde(default)]
     pub vbgramg_bill_type: String,
+    #[serde(default)]
+    pub deduction_mode: String,
     #[serde(default)]
     pub bill_status: String,
     #[serde(default)]
@@ -243,6 +284,8 @@ pub struct BillSummary {
     #[serde(default)]
     pub vbgramg_bill_type: String,
     #[serde(default)]
+    pub deduction_mode: String,
+    #[serde(default)]
     pub bill_status: String,
     #[serde(default)]
     pub file_prep_status: String,
@@ -282,6 +325,8 @@ pub struct BillDetail {
     pub gp_name: String,
     #[serde(default)]
     pub vbgramg_bill_type: String,
+    #[serde(default)]
+    pub deduction_mode: String,
     #[serde(default)]
     pub bill_status: String,
     #[serde(default)]
@@ -408,6 +453,8 @@ pub struct DatabaseRestoreSummary {
     pub hoas_count: i64,
     pub allotments_count: i64,
     pub bills_count: i64,
+    #[serde(default)]
+    pub pdfs_restored: usize,
     pub message: String,
 }
 
@@ -528,4 +575,146 @@ pub struct AssignAllotmentRequest {
     pub allotment_key: String,
     #[serde(default)]
     pub allow_overdraft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportPdfColumn {
+    pub label: String,
+    #[serde(default)]
+    pub align: String,
+    #[serde(default = "default_col_width")]
+    pub width: f64,
+}
+
+fn default_col_width() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportPdfRequest {
+    pub filename_prefix: String,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(default)]
+    pub landscape: bool,
+    pub columns: Vec<ReportPdfColumn>,
+    pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub totals: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportExcelRequest {
+    pub filename_prefix: String,
+    pub sheet_name: String,
+    pub title: String,
+    pub subtitle: String,
+    pub columns: Vec<ReportPdfColumn>,
+    pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub totals: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpAllotmentExpRow {
+    pub gp_name: String,
+    pub others_allotted: f64,
+    pub others_expenditure: f64,
+    pub others_unspent: f64,
+    pub sc_allotted: f64,
+    pub sc_expenditure: f64,
+    pub sc_unspent: f64,
+    pub st_allotted: f64,
+    pub st_expenditure: f64,
+    pub st_unspent: f64,
+    pub total_allotted: f64,
+    pub total_expenditure: f64,
+    pub total_unspent: f64,
+    pub allotment_count: usize,
+    pub bill_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpAllotmentItem {
+    pub gp_name: String,
+    pub category: String,
+    pub allotment_key: String,
+    pub wbifms_allotment_id: String,
+    pub hoa_accounting: String,
+    pub allotment_date: String,
+    pub memo_no: String,
+    pub agency_name: String,
+    pub net_allotted: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpBillItem {
+    pub gp_name: String,
+    pub category: String,
+    pub bill_id: i64,
+    pub bill_no: String,
+    pub bill_date: String,
+    pub sanction_order_no: String,
+    pub hoa_accounting: String,
+    pub vbgramg_bill_type: String,
+    pub bill_status: String,
+    pub file_prep_status: String,
+    pub fto_count: usize,
+    pub fto_numbers_csv: String,
+    pub total_amount: f64,
+    pub net_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpAllotmentExpReport {
+    pub financial_year: String,
+    pub rows: Vec<VbgramgGpAllotmentExpRow>,
+    pub totals: VbgramgGpAllotmentExpRow,
+    pub drilldown_allotments: Vec<VbgramgGpAllotmentItem>,
+    pub drilldown_bills: Vec<VbgramgGpBillItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpStatusRow {
+    pub gp_name: String,
+    pub fto_count: usize,
+    pub bill_count: usize,
+    pub total_bill_amount: f64,
+    pub submitted_bill_count: usize,
+    pub submitted_bill_amount: f64,
+    pub passed_bill_count: usize,
+    pub passed_bill_amount: f64,
+    pub fto_hard_copy_pending_count: usize,
+    pub fto_hard_copy_pending_amount: f64,
+    pub bill_hard_copy_pending_count: usize,
+    pub bill_hard_copy_pending_amount: f64,
+    pub bill_hard_copy_ready_count: usize,
+    pub bill_hard_copy_ready_amount: f64,
+    pub bill_send_today_count: usize,
+    pub bill_send_today_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpFtoItem {
+    pub gp_name: String,
+    pub bill_id: i64,
+    pub bill_no: String,
+    pub bill_date: String,
+    pub sanction_order_no: String,
+    pub hoa_accounting: String,
+    pub vbgramg_bill_type: String,
+    pub bill_status: String,
+    pub file_prep_status: String,
+    pub fto_no: String,
+    pub fto_amount: f64,
+    pub net_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbgramgGpStatusReport {
+    pub financial_year: String,
+    pub rows: Vec<VbgramgGpStatusRow>,
+    pub totals: VbgramgGpStatusRow,
+    pub drilldown_bills: Vec<VbgramgGpBillItem>,
+    pub drilldown_ftos: Vec<VbgramgGpFtoItem>,
 }

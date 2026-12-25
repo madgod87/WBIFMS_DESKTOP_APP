@@ -19,9 +19,41 @@ interface Toast {
   type: "success" | "error" | "info";
 }
 
+const VALID_TABS: NavTab[] = [
+  "dashboard",
+  "allotments",
+  "bill-entry",
+  "bills",
+  "reports",
+  "hoa-master",
+  "settings",
+];
+
+function readInitialUrlState(): { tab: NavTab; fy: string | null; report: string | null } {
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get("tab") as NavTab | null;
+  const tab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : "dashboard";
+  const fy = params.get("fy")?.trim() || null;
+  const report = params.get("report")?.trim() || null;
+  return { tab, fy, report };
+}
+
+export function buildAppTabUrl(tab: NavTab, fy: string, report?: string | null): string {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.searchParams.set("tab", tab);
+  if (fy) url.searchParams.set("fy", fy);
+  if (tab === "reports" && report) url.searchParams.set("report", report);
+  return url.toString();
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
-  const [financialYear, setFinancialYear] = useState<string>(currentIndianFY());
+  const initialUrl = readInitialUrlState();
+  const [activeTab, setActiveTab] = useState<NavTab>(initialUrl.tab);
+  const [financialYear, setFinancialYear] = useState<string>(initialUrl.fy || currentIndianFY());
+  const [initialReportKey, setInitialReportKey] = useState<string | null>(
+    initialUrl.tab === "reports" ? initialUrl.report : null
+  );
   const [availableFYs, setAvailableFYs] = useState<string[]>([currentIndianFY()]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [quickBillHoa, setQuickBillHoa] = useState<string | undefined>(undefined);
@@ -64,6 +96,11 @@ export default function App() {
   useEffect(() => {
     loadGlobalMeta();
   }, []);
+
+  useEffect(() => {
+    const nextUrl = buildAppTabUrl(activeTab, financialYear, activeTab === "reports" ? initialReportKey : null);
+    window.history.replaceState(null, "", nextUrl);
+  }, [activeTab, financialYear, initialReportKey]);
 
   // F1-F6 keyboard navigation for fast office usage
   useEffect(() => {
@@ -242,6 +279,8 @@ export default function App() {
             <ReportsView
               key={`reports-${refreshTick}`}
               financialYear={financialYear}
+              initialReportId={initialReportKey}
+              onReportChange={(id) => setInitialReportKey(id)}
               onNotify={notify}
             />
           )}

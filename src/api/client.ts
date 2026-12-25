@@ -23,10 +23,14 @@ import type {
   ParsedAllotmentRow,
   PbaBeneficiaryReportRow,
   PdfParsePreview,
+  ReportExcelRequest,
+  ReportPdfRequest,
   SanctionPdfResult,
   TypstStatus,
   UpdateAllotmentRequest,
   VbgramgFtoSyncSummary,
+  VbgramgGpAllotmentExpReport,
+  VbgramgGpStatusReport,
   WbjitMgnregaReport,
   UpdateBillRequest,
 } from "../types/wbifms";
@@ -182,6 +186,27 @@ export const api = {
     const qs = params.toString();
     return requestJson<AllotmentRecord[]>(`/api/allotments${qs ? `?${qs}` : ""}`);
   },
+
+  uploadAllotmentPdf: (allotmentKey: string, file: File) => {
+    const form = new FormData();
+    form.append("allotment_key", allotmentKey);
+    form.append("file", file);
+    return requestJson<AllotmentRecord>("/api/allotments/pdf", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  getAllotmentPdfViewUrl: (allotmentKey: string, inline = true) =>
+    `/api/allotments/pdf?allotment_key=${encodeURIComponent(allotmentKey)}&inline=${
+      inline ? "1" : "0"
+    }`,
+
+  deleteAllotmentPdf: (allotmentKey: string) =>
+    requestJson<AllotmentRecord>(
+      `/api/allotments/pdf?allotment_key=${encodeURIComponent(allotmentKey)}`,
+      { method: "DELETE" }
+    ),
 
   createBill: (request: CreateBillRequest) =>
     requestJson<BillDetail>("/api/bills", {
@@ -391,6 +416,36 @@ export const api = {
       `/api/reports/wbjit-mgnrega?fy=${encodeURIComponent(financialYear || "ALL")}`
     ),
 
+  getVbgramgGpAllotmentReport: (financialYear?: string) =>
+    requestJson<VbgramgGpAllotmentExpReport>(
+      `/api/reports/vbgramg-gp-allotment?fy=${encodeURIComponent(financialYear || "ALL")}`
+    ),
+
+  getVbgramgGpStatusReport: (financialYear?: string) =>
+    requestJson<VbgramgGpStatusReport>(
+      `/api/reports/vbgramg-gp-status?fy=${encodeURIComponent(financialYear || "ALL")}`
+    ),
+
+  downloadReportPdf: (req: ReportPdfRequest) => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const prefix = req.filename_prefix.replace(/[^0-9A-Za-z_-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/report-pdf",
+      `${prefix}_${stamp}.pdf`,
+      req
+    );
+  },
+
+  downloadReportExcel: (req: ReportExcelRequest) => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const prefix = req.filename_prefix.replace(/[^0-9A-Za-z_-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/report-excel",
+      `${prefix}_${stamp}.xlsx`,
+      req
+    );
+  },
+
   downloadEmdBeneficiariesExcel: (financialYear: string) => {
     const safeFy = financialYear.replace(/[^0-9A-Za-z-]/g, "_");
     return downloadFile(
@@ -529,6 +584,14 @@ export const api = {
   downloadDatabaseBackup: () => {
     const stamp = new Date().toISOString().slice(0, 10);
     return downloadFile("/api/database/backup", `wbifms_backup_${stamp}.db`);
+  },
+
+  downloadFullBackupBundle: () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    return downloadFile(
+      "/api/database/backup-bundle",
+      `wbifms_full_backup_with_pdfs_${stamp}.zip`
+    );
   },
 
   runAutoBackupNow: async () => {

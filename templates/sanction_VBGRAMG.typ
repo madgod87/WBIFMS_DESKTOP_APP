@@ -3,6 +3,10 @@
 #set page(
   paper: "a4",
   margin: (top: 15mm, bottom: 18mm, left: 16mm, right: 16mm),
+  footer: context [
+    #set text(size: 8.5pt, fill: black)
+    #align(right)[Page #counter(page).display() of #counter(page).final().first()]
+  ],
 )
 
 #set text(font: ("Georgia", "Times New Roman", "Liberation Serif", "Libertinus Serif"), size: 10.5pt, fill: black, stroke: 0.18pt + black)
@@ -76,34 +80,119 @@
 #table(
   columns: (50pt, 1fr, 105pt),
   align: (right, left, right),
-  stroke: none,
+  stroke: 0.65pt + black,
+  fill: none,
   inset: (x: 5pt, y: 4.5pt),
-  table.hline(stroke: 0.85pt + black),
   table.header(
-    repeat: false,
+    repeat: true,
     [*SL. NO*], [*DESCRIPTION*], [*AMOUNT*],
-    table.hline(stroke: 0.85pt + black),
   ),
   ..data.beneficiaries.map(b => (
     [#b.sl_no],
     [#b.beneficiary_name],
     [#b.amount_inr],
   )).flatten(),
-  [], [#h(24pt) TOTAL], [#data.total_amount_inr],
+  [], [*TOTAL*], [*#data.total_amount_inr*],
 )
 
-#v(2pt)
-#if data.deductions_present [
+#if data.ftos.len() > 0 [
+  #v(6pt)
+  #if data.show_fto_deductions [
+    #set text(size: 8.5pt)
+    #let fto_cols = (
+      28pt,
+      1fr,
+      64pt,
+      ..if data.show_fto_it { (48pt,) } else { () },
+      ..if data.show_fto_cess { (48pt,) } else { () },
+      ..if data.show_fto_cgst { (48pt,) } else { () },
+      ..if data.show_fto_sgst { (48pt,) } else { () },
+      ..if data.show_fto_sd { (48pt,) } else { () },
+      64pt,
+    )
+    #let fto_align = (
+      right,
+      left,
+      right,
+      ..if data.show_fto_it { (right,) } else { () },
+      ..if data.show_fto_cess { (right,) } else { () },
+      ..if data.show_fto_cgst { (right,) } else { () },
+      ..if data.show_fto_sgst { (right,) } else { () },
+      ..if data.show_fto_sd { (right,) } else { () },
+      right,
+    )
+    #table(
+      columns: fto_cols,
+      align: fto_align,
+      stroke: 0.65pt + black,
+      fill: none,
+      inset: (x: 3.5pt, y: 3.5pt),
+      table.header(
+        repeat: true,
+        [*SL NO.*],
+        [*FTO NO.*],
+        [*GROSS*],
+        ..if data.show_fto_it { ([*IT*],) } else { () },
+        ..if data.show_fto_cess { ([*CESS*],) } else { () },
+        ..if data.show_fto_cgst { ([*CGST*],) } else { () },
+        ..if data.show_fto_sgst { ([*SGST*],) } else { () },
+        ..if data.show_fto_sd { ([*SD*],) } else { () },
+        [*NET AMOUNT*],
+      ),
+      ..data.ftos.map(f => (
+        [#f.sl_no],
+        [#f.fto_no],
+        [#f.gross_amount_inr],
+        ..if data.show_fto_it { ([#f.it_inr],) } else { () },
+        ..if data.show_fto_cess { ([#f.cess_inr],) } else { () },
+        ..if data.show_fto_cgst { ([#f.cgst_inr],) } else { () },
+        ..if data.show_fto_sgst { ([#f.sgst_inr],) } else { () },
+        ..if data.show_fto_sd { ([#f.sd_inr],) } else { () },
+        [#f.net_amount_inr],
+      )).flatten(),
+      [],
+      [*TOTAL*],
+      [*#data.fto_total_gross_inr*],
+      ..if data.show_fto_it { ([*#data.fto_total_it_inr*],) } else { () },
+      ..if data.show_fto_cess { ([*#data.fto_total_cess_inr*],) } else { () },
+      ..if data.show_fto_cgst { ([*#data.fto_total_cgst_inr*],) } else { () },
+      ..if data.show_fto_sgst { ([*#data.fto_total_sgst_inr*],) } else { () },
+      ..if data.show_fto_sd { ([*#data.fto_total_sd_inr*],) } else { () },
+      [*#data.fto_total_net_inr*],
+    )
+  ] else [
+    #table(
+      columns: (50pt, 1fr, 105pt),
+      align: (right, left, right),
+      stroke: 0.65pt + black,
+      fill: none,
+      inset: (x: 5pt, y: 3.5pt),
+      table.header(
+        repeat: true,
+        [*SL NO.*], [*FTO NO.*], [*FTO AMOUNT*],
+      ),
+      ..data.ftos.map(f => (
+        [#f.sl_no],
+        [#f.fto_no],
+        [#f.gross_amount_inr],
+      )).flatten(),
+      [], [*TOTAL*], [*#data.fto_total_gross_inr*],
+    )
+  ]
+]
+
+#v(4pt)
+#if data.deductions_present and not data.show_fto_deductions [
   #table(
     columns: (1fr, 105pt),
     align: (left, right),
-    stroke: none,
-    inset: (x: 5pt, y: 2pt),
+    stroke: 0.65pt + black,
+    fill: none,
+    inset: (x: 5pt, y: 2.5pt),
     ..data.deductions.map(d => (
       [#d.label],
       [#d.amount_inr],
     )).flatten(),
-    table.hline(stroke: 0.85pt + black),
     [*Net Payable*], [*#data.net_amount_inr*],
   )
   #v(2pt)

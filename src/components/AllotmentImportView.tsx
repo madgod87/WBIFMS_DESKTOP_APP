@@ -9,6 +9,12 @@ import {
   Pencil,
   Search,
   X,
+  FileText,
+  Printer,
+  Trash2,
+  Paperclip,
+  Download,
+  ExternalLink,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -26,8 +32,12 @@ import {
 import {
   ColumnFilterInput,
   matchesColumnFilter,
+  MultiSortBar,
   PageSizeOption,
   paginateRows,
+  type SortColumnOption,
+  type SortRule,
+  sortRowsMultiLayer,
   TablePagination,
 } from "./TableControls";
 
@@ -79,8 +89,16 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(50);
+  const [sortRules, setSortRules] = useState<SortRule[]>([]);
   const [editingAllot, setEditingAllot] = useState<UpdateAllotmentRequest | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Allotment PDF attachment & viewer modal
+  const pdfAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [pdfTargetKey, setPdfTargetKey] = useState<string | null>(null);
+  const [uploadingPdfKey, setUploadingPdfKey] = useState<string | null>(null);
+  const [viewingPdfAllot, setViewingPdfAllot] = useState<AllotmentRecord | null>(null);
 
   const loadAllotments = async () => {
     try {
@@ -120,7 +138,123 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   });
 
   const activeColFilterCount = Object.values(colFilters).filter((v) => v.trim() !== "").length;
-  const { visibleRows: visibleAllotments } = paginateRows(filteredAllotments, page, pageSize);
+  const hasActiveAllotFilters = search.trim() !== "" || activeColFilterCount > 0;
+
+  const sortColumns: SortColumnOption<AllotmentRecord>[] = [
+    { key: "id", label: "Allotment ID", type: "string", getValue: (r) => r.wbifms_allotment_id },
+    { key: "agency", label: "Agency Name", type: "string", getValue: (r) => r.agency_name },
+    { key: "hoa", label: "Head of Account", type: "string", getValue: (r) => r.hoa_accounting },
+    { key: "date", label: "Date", type: "date", getValue: (r) => r.allotment_date },
+    { key: "memo", label: "Memo", type: "string", getValue: (r) => r.memo_no },
+    { key: "net", label: "Net Allotted", type: "number", getValue: (r) => r.net_allotted },
+    { key: "billed", label: "Billed", type: "number", getValue: (r) => r.total_billed },
+    { key: "remaining", label: "Remaining", type: "number", getValue: (r) => r.remaining_balance },
+  ];
+  const sortedAllotments = sortRowsMultiLayer(filteredAllotments, sortRules, sortColumns);
+  const { visibleRows: visibleAllotments } = paginateRows(sortedAllotments, page, pageSize);
+
+  const handleAttachPdfClick = (allotmentKey: string) => {
+    setPdfTargetKey(allotmentKey);
+    pdfAttachInputRef.current?.click();
+  };
+
+  const handlePdfAttachSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    const targetKey = pdfTargetKey;
+    setPdfTargetKey(null);
+    if (!file || !targetKey) return;
+    setUploadingPdfKey(targetKey);
+    try {
+      const updated = await api.uploadAllotmentPdf(targetKey, file);
+      setAllotments((prev) =>
+        prev.map((a) => (a.allotment_key === targetKey ? updated : a))
+      );
+      onNotify(
+        `Attached PDF "${updated.pdf_filename || file.name}" to allotment ${updated.wbifms_allotment_id}.`,
+        "success"
+      );
+    } catch (err) {
+      onNotify(`Failed attaching PDF: ${String(err)}`, "error");
+    } finally {
+      setUploadingPdfKey(null);
+    }
+  };
+
+  const handleDeleteAllotmentPdf = async (a: AllotmentRecord) => {
+    if (!window.confirm(`Remove attached PDF for allotment ${a.wbifms_allotment_id}?`)) {
+      return;
+    }
+    try {
+      const updated = await api.deleteAllotmentPdf(a.allotment_key);
+      setAllotments((prev) =>
+        prev.map((row) => (row.allotment_key === a.allotment_key ? updated : row))
+      );
+      if (viewingPdfAllot?.allotment_key === a.allotment_key) {
+        setViewingPdfAllot(null);
+      }
+      onNotify(`Removed PDF from allotment ${a.wbifms_allotment_id}.`, "info");
+    } catch (err) {
+      onNotify(`Failed deleting PDF: ${String(err)}`, "error");
+    }
+  };
+
+  const handleExportAllotmentsPdf = async (rowsToExport: AllotmentRecord[], isFiltered: boolean) => {
+    try {
+      const fmtNum = (n: number) =>
+        new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0);
+      const totNet = rowsToExport.reduce((s, r) => s + r.net_allotted, 0);
+      const totBilled = rowsToExport.reduce((s, r) => s + r.total_billed, 0);
+      const totRem = rowsToExport.reduce((s, r) => s + r.remaining_balance, 0);
+      const saved = await api.downloadReportPdf({
+        filename_prefix: `Allotment_Register_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+        title: "WBIFMS / WBJIT Allotment Register Report",
+        subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
+          isFiltered ? ` | Filtered (${rowsToExport.length} records)` : ` | Total Records: ${rowsToExport.length}`
+        }`,
+        landscape: true,
+        columns: [
+          { label: "Sl.", align: "right", width: 0.4 },
+          { label: "Allotment / Sanction ID", align: "left", width: 1.45 },
+          { label: "Agency Name", align: "left", width: 1.45 },
+          { label: "Head of Account", align: "left", width: 1.75 },
+          { label: "Date", align: "center", width: 0.85 },
+          { label: "Memo", align: "left", width: 0.9 },
+          { label: "Net Allotted (Rs.)", align: "right", width: 1.05 },
+          { label: "Billed (Rs.)", align: "right", width: 1.0 },
+          { label: "Remaining (Rs.)", align: "right", width: 1.05 },
+          { label: "Remarks", align: "left", width: 1.1 },
+        ],
+        rows: rowsToExport.map((r, i) => [
+          String(i + 1),
+          r.wbifms_allotment_id,
+          r.agency_name || "-",
+          r.hoa_accounting,
+          r.allotment_date,
+          r.memo_no || "-",
+          fmtNum(r.net_allotted),
+          fmtNum(r.total_billed),
+          fmtNum(r.remaining_balance),
+          r.remarks || "-",
+        ]),
+        totals: [
+          "",
+          "TOTAL",
+          "",
+          "",
+          "",
+          `${rowsToExport.length} Allots`,
+          fmtNum(totNet),
+          fmtNum(totBilled),
+          fmtNum(totRem),
+          "",
+        ],
+      });
+      onNotify(`Downloaded PDF: ${saved}`, "success");
+    } catch (err) {
+      onNotify(`Allotment PDF export failed: ${String(err)}`, "error");
+    }
+  };
 
   const [editingTotalBilled, setEditingTotalBilled] = useState(0);
 
@@ -597,25 +731,67 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
       )}
 
       {/* Existing Allotments Ledger */}
+      <input
+        ref={pdfAttachInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        onChange={(e) => void handlePdfAttachSelected(e)}
+        className="hidden"
+      />
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-semibold text-slate-800">
-            Allotment Register ({filteredAllotments.length}
-            {filteredAllotments.length !== allotments.length ? ` of ${allotments.length}` : ""})
-          </h3>
-          <div className="relative w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Search ID, Agency, HOA, Memo, Remarks..."
-              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-            />
+          <div>
+            <h3 className="font-semibold text-slate-800">
+              Allotment Register ({sortedAllotments.length}
+              {sortedAllotments.length !== allotments.length ? ` of ${allotments.length}` : ""})
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Search any allotment to attach, view, or print its downloaded WBIFMS PDF order.
+            </p>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportAllotmentsPdf(sortedAllotments, false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Export Allotments PDF
+            </button>
+            {hasActiveAllotFilters && (
+              <button
+                type="button"
+                onClick={() => void handleExportAllotmentsPdf(sortedAllotments, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Filtered PDF ({sortedAllotments.length})
+              </button>
+            )}
+            <div className="relative w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search ID, Agency, HOA, Memo, Remarks..."
+                className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+        <div className="px-4 py-2 border-b border-slate-100">
+          <MultiSortBar
+            columns={sortColumns}
+            rules={sortRules}
+            onChange={(rules) => {
+              setSortRules(rules);
+              setPage(1);
+            }}
+          />
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -630,6 +806,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                 <th className="py-2.5 px-3 text-right">Billed</th>
                 <th className="py-2.5 px-3 text-right">Remaining</th>
                 <th className="py-2.5 px-3 text-left">Remarks</th>
+                <th className="py-2.5 px-3 text-left">Allotment PDF</th>
                 <th className="py-2.5 px-3 text-right">Edit</th>
               </tr>
               <tr className="bg-slate-100/80 border-t border-slate-200">
@@ -699,13 +876,14 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                     placeholder="Remarks..."
                   />
                 </th>
+                <th className="py-1.5 px-2"></th>
                 <th className="py-1.5 px-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleAllotments.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-8 text-center text-slate-400">
+                  <td colSpan={11} className="py-8 text-center text-slate-400">
                     {allotments.length === 0 ? "No allotments stored yet." : "No allotments match your search/column filters."}
                   </td>
                 </tr>
@@ -736,6 +914,48 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                     </td>
                     <td className="py-2 px-3 text-xs text-slate-600 max-w-[200px]">
                       {a.remarks || <span className="text-slate-300">—</span>}
+                    </td>
+                    <td className="py-2 px-3 text-xs whitespace-nowrap">
+                      {a.has_pdf ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewingPdfAllot(a)}
+                            title={`View / Print ${a.pdf_filename || "Allotment PDF"}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-medium"
+                          >
+                            <Printer className="w-3 h-3" />
+                            View / Print
+                          </button>
+                          <button
+                            type="button"
+                            disabled={uploadingPdfKey === a.allotment_key}
+                            onClick={() => handleAttachPdfClick(a.allotment_key)}
+                            title="Replace attached PDF"
+                            className="p-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-100"
+                          >
+                            <Paperclip className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteAllotmentPdf(a)}
+                            title="Remove attached PDF"
+                            className="p-1 rounded border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={uploadingPdfKey === a.allotment_key}
+                          onClick={() => handleAttachPdfClick(a.allotment_key)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-dashed border-slate-300 text-slate-600 hover:border-indigo-400 hover:text-indigo-700 hover:bg-indigo-50/50"
+                        >
+                          <Paperclip className="w-3 h-3" />
+                          {uploadingPdfKey === a.allotment_key ? "Uploading..." : "Attach PDF"}
+                        </button>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-right">
                       <button
@@ -958,6 +1178,77 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Allotment PDF Viewer & Print Modal */}
+      {viewingPdfAllot && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 p-4 flex items-center justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Allotment PDF viewer"
+        >
+          <div className="w-full max-w-5xl h-[90vh] bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+            <div className="px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-navy-900 text-sm">
+                  Allotment PDF — {viewingPdfAllot.wbifms_allotment_id}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {viewingPdfAllot.pdf_filename || "allotment.pdf"} · HOA: {viewingPdfAllot.hoa_accounting}
+                  {viewingPdfAllot.agency_name ? ` · ${viewingPdfAllot.agency_name}` : ""}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      pdfIframeRef.current?.contentWindow?.focus();
+                      pdfIframeRef.current?.contentWindow?.print();
+                    } catch {
+                      window.open(api.getAllotmentPdfViewUrl(viewingPdfAllot.allotment_key, true), "_blank");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-navy-900 text-white rounded-lg hover:bg-navy-800"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print PDF
+                </button>
+                <a
+                  href={api.getAllotmentPdfViewUrl(viewingPdfAllot.allotment_key, true)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-lg hover:bg-indigo-100"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open in New Tab
+                </a>
+                <a
+                  href={api.getAllotmentPdfViewUrl(viewingPdfAllot.allotment_key, false)}
+                  download={viewingPdfAllot.pdf_filename || `${viewingPdfAllot.wbifms_allotment_id}.pdf`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg hover:bg-emerald-100"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setViewingPdfAllot(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-600"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <iframe
+              ref={pdfIframeRef}
+              src={api.getAllotmentPdfViewUrl(viewingPdfAllot.allotment_key, true)}
+              title={`Allotment PDF ${viewingPdfAllot.wbifms_allotment_id}`}
+              className="flex-1 w-full bg-slate-200 border-0"
+            />
+          </div>
         </div>
       )}
     </div>
