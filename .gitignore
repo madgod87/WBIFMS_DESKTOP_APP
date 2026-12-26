@@ -4,6 +4,8 @@ server/target/
 *.db
 *.db-wal
 *.db-shm
+*.wbenc
+installer/output/
 __pycache__/
 *.pyc
 .DS_Store

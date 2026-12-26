@@ -10,18 +10,21 @@ use crate::pdf_parser::sanitize_hoa;
 use regex::Regex;
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Extracts a 1-to-4 digit numeric-only bill number (ignoring prefixes/suffixes like
 /// `PBA/KGR-I`, `PBG/KGR-I`, `PNRDIOSMS`, `/26-27`, leading zeros).
 /// Returns `None` for 5+ digit numbers (such as 11-digit WBJIT / VB-G RAM-G `01000*` bills).
 pub fn extract_numeric_bill_no(raw: &str) -> Option<String> {
+    static FY_RE: OnceLock<Regex> = OnceLock::new();
+    static DIGITS_RE: OnceLock<Regex> = OnceLock::new();
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let fy_re = Regex::new(r"/\d{2}-\d{2}$").unwrap();
+    let fy_re = FY_RE.get_or_init(|| Regex::new(r"/\d{2}-\d{2}$").unwrap());
     let before_fy = fy_re.replace(trimmed, "");
-    let digits_re = Regex::new(r"\d+").unwrap();
+    let digits_re = DIGITS_RE.get_or_init(|| Regex::new(r"\d+").unwrap());
     let m = digits_re.find(&before_fy)?;
     let num_str = m.as_str();
     if num_str.is_empty() || num_str.len() > 4 {
@@ -355,10 +358,13 @@ fn parse_eb02_compact(
     };
 
     // Each row match starts at `<TVMajor>/<TVSeq> & <TVDate>` and ends at `<HOA>`
-    let row_re = Regex::new(
-        r"(?is)(\d{4}/\d+\s*&\s*\d{2}/\d{2}/\d{4})\s*(\d{2}/\d{2}/\d{4})\s*(\d+)\s*(\d{2}/\d{2}/\d{4})\s*([\d,\.]+?)\s*(TR-\d+[A-Z]?)\s*(e-?Billing|HRMS)\s*(.+?)\s*(\d{2}/\d{2}/\d{4})\s*(20\d{12})\s*(\d{2}-\d{4}-\d{2}-\d{3}-\d{2}-\d{3}-\d{2}-\d{2}-[VCN0])",
-    )
-    .unwrap();
+    static ROW_RE: OnceLock<Regex> = OnceLock::new();
+    let row_re = ROW_RE.get_or_init(|| {
+        Regex::new(
+            r"(?is)(\d{4}/\d+\s*&\s*\d{2}/\d{2}/\d{4})\s*(\d{2}/\d{2}/\d{4})\s*(\d+)\s*(\d{2}/\d{2}/\d{4})\s*([\d,\.]+?)\s*(TR-\d+[A-Z]?)\s*(e-?Billing|HRMS)\s*(.+?)\s*(\d{2}/\d{2}/\d{4})\s*(20\d{12})\s*(\d{2}-\d{4}-\d{2}-\d{3}-\d{2}-\d{3}-\d{2}-\d{2}-[VCN0])",
+        )
+        .unwrap()
+    });
 
     let matches: Vec<regex::Captures<'_>> = row_re.captures_iter(&normalized).collect();
     if matches.is_empty() {
@@ -366,11 +372,15 @@ fn parse_eb02_compact(
     }
 
     // Extract raw footer string after `Total Number of Bill passed during the period:`
-    let total_footer_re = Regex::new(
-        r"(?is)Total\s+Number\s+of\s+Bill\s+passed\s+during\s+the\s+period\s*:?\s*([\d,\.]+)",
-    )
-    .unwrap();
-    let total_start_re = Regex::new(r"(?is)Total\s*:").unwrap();
+    static TOTAL_FOOTER_RE: OnceLock<Regex> = OnceLock::new();
+    static TOTAL_START_RE: OnceLock<Regex> = OnceLock::new();
+    let total_footer_re = TOTAL_FOOTER_RE.get_or_init(|| {
+        Regex::new(
+            r"(?is)Total\s+Number\s+of\s+Bill\s+passed\s+during\s+the\s+period\s*:?\s*([\d,\.]+)",
+        )
+        .unwrap()
+    });
+    let total_start_re = TOTAL_START_RE.get_or_init(|| Regex::new(r"(?is)Total\s*:").unwrap());
     let last_hoa_end = matches.last().unwrap().get(0).unwrap().end();
     let footer_raw = total_footer_re
         .captures(&normalized)
@@ -384,6 +394,10 @@ fn parse_eb02_compact(
         reference_no: String,
         module: String,
         tr_form_no: String,
+        token_no: String,
+        token_date: String,
+        tv_no: String,
+        tv_date: String,
         net_gross: String,
         bt_tail: String,
         hoa_raw: String,
@@ -394,6 +408,12 @@ fn parse_eb02_compact(
     for idx in 0..matches.len() {
         let caps = &matches[idx];
         let full_m = caps.get(0).unwrap();
+        let tv_pair = caps[1].to_string();
+        let mut tv_split = tv_pair.split('&');
+        let tv_no = tv_split.next().unwrap_or("").trim().to_string();
+        let tv_date = tv_split.next().unwrap_or("").trim().to_string();
+        let token_date = caps[2].trim().to_string();
+        let token_no = caps[3].trim().to_string();
         let net_gross = caps[5].to_string();
         let tr_form_no = caps[6].to_string();
         let module_raw = caps[7].to_string();
@@ -479,6 +499,10 @@ fn parse_eb02_compact(
             reference_no,
             module,
             tr_form_no,
+            token_no,
+            token_date,
+            tv_no,
+            tv_date,
             net_gross,
             bt_tail,
             hoa_raw,
@@ -495,8 +519,8 @@ fn parse_eb02_compact(
         if !seen_refs.insert(p.reference_no.clone()) {
             continue;
         }
-        let (gross_amount, by_transfer, net_amount) =
-            if let Some((g_p, b_p, n_p, _chq, exact)) = solve_compact_amounts(&p.net_gross, &p.bt_tail) {
+        let (gross_amount, by_transfer, net_amount, cheque_no) =
+            if let Some((g_p, b_p, n_p, chq, exact)) = solve_compact_amounts(&p.net_gross, &p.bt_tail) {
                 sum_gross_p += g_p;
                 sum_bt_p += b_p;
                 sum_net_p += n_p;
@@ -506,13 +530,13 @@ fn parse_eb02_compact(
                         p.sl_no, p.raw_bill_no, p.reference_no, p.net_gross, p.bt_tail
                     ));
                 }
-                (g_p as f64 / 100.0, b_p as f64 / 100.0, n_p as f64 / 100.0)
+                (g_p as f64 / 100.0, b_p as f64 / 100.0, n_p as f64 / 100.0, chq)
             } else {
                 warnings.push(format!(
                     "Row {} ({}, ref {}): Could not decode Gross/ByTransfer/Net (raw='{}', tail='{}').",
                     p.sl_no, p.raw_bill_no, p.reference_no, p.net_gross, p.bt_tail
                 ));
-                (0.0, 0.0, 0.0)
+                (0.0, 0.0, 0.0, String::new())
             };
 
         let hoa_accounting = sanitize_hoa(&p.hoa_raw);
@@ -535,6 +559,11 @@ fn parse_eb02_compact(
             reference_no: p.reference_no,
             module: p.module,
             tr_form_no: p.tr_form_no,
+            token_no: p.token_no,
+            token_date: p.token_date,
+            tv_no: p.tv_no,
+            tv_date: p.tv_date,
+            cheque_no,
             gross_amount,
             by_transfer,
             net_amount,
@@ -542,8 +571,10 @@ fn parse_eb02_compact(
             hoa_accounting,
             financial_year,
             already_exists: false,
+            matched_bill_id: 0,
             matched_bill_no: String::new(),
             matched_bill_type: String::new(),
+            mismatch_fields: Vec::new(),
             suggested_bill_type,
             suggested_purpose,
             suggested_description,
@@ -861,6 +892,11 @@ pub fn parse_eb02_text(raw_text: &str) -> (String, String, Option<usize>, Vec<Eb
             reference_no,
             module,
             tr_form_no,
+            token_no: String::new(),
+            token_date: String::new(),
+            tv_no: String::new(),
+            tv_date: String::new(),
+            cheque_no: String::new(),
             gross_amount,
             by_transfer,
             net_amount,
@@ -868,8 +904,10 @@ pub fn parse_eb02_text(raw_text: &str) -> (String, String, Option<usize>, Vec<Eb
             hoa_accounting,
             financial_year,
             already_exists: false,
+            matched_bill_id: 0,
             matched_bill_no: String::new(),
             matched_bill_type: String::new(),
+            mismatch_fields: Vec::new(),
             suggested_bill_type,
             suggested_purpose,
             suggested_description,
@@ -909,45 +947,93 @@ pub fn preview_eb02_pdf(conn: &Connection, bytes: &[u8]) -> Result<Eb02PreviewRe
         .or_else(|| rows.first().and_then(|r| if r.financial_year.is_empty() { None } else { Some(r.financial_year.clone()) }))
         .unwrap_or_default();
 
+    struct ExistingBillInfo {
+        bill_id: i64,
+        bill_no: String,
+        bill_type: String,
+        bill_date: String,
+        hoa_accounting: String,
+        gross_amount: f64,
+        by_transfer: f64,
+    }
+
     // Load existing non-WBJIT / non-MGNREGA bills keyed by (fy, numeric_bill_no)
-    let mut existing_map: HashMap<(String, String), (String, String)> = HashMap::new();
+    let mut existing_map: HashMap<(String, String), ExistingBillInfo> = HashMap::new();
     let mut stmt = conn
         .prepare(
-            "SELECT financial_year, bill_no, bill_type
-             FROM bills
-             WHERE UPPER(TRIM(bill_type)) NOT IN ('MGNREGA', 'WBJIT_BILLS', 'WBJIT', 'VBGRAMG')",
+            "SELECT b.bill_id, b.financial_year, b.bill_no, b.bill_type, b.bill_date, b.hoa_accounting,
+                    CASE WHEN b.gross_amount_override > 0 AND COALESCE((SELECT COUNT(*) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0) = 0
+                         THEN b.gross_amount_override
+                         ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+                    END AS gross_amount,
+                    b.by_transfer
+             FROM bills b
+             WHERE UPPER(TRIM(b.bill_type)) NOT IN ('MGNREGA', 'WBJIT_BILLS', 'WBJIT', 'VBGRAMG')",
         )
         .map_err(|e| e.to_string())?;
     let db_rows = stmt
         .query_map([], |r| {
             Ok((
-                r.get::<_, String>(0)?,
+                r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, f64>(6)?,
+                r.get::<_, f64>(7)?,
             ))
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    for (fy, bill_no, bill_type) in db_rows {
+    for (bill_id, fy, bill_no, bill_type, bill_date, hoa_accounting, gross_amount, by_transfer) in db_rows {
         if let Some(num) = extract_numeric_bill_no(&bill_no) {
-            existing_map.entry((fy, num)).or_insert((bill_no, bill_type));
+            existing_map.entry((fy, num)).or_insert(ExistingBillInfo {
+                bill_id,
+                bill_no,
+                bill_type,
+                bill_date,
+                hoa_accounting,
+                gross_amount,
+                by_transfer,
+            });
         }
     }
 
     let mut already_existing_count = 0usize;
     let mut missing_count = 0usize;
+    let mut mismatch_count = 0usize;
     for row in &mut rows {
         if row.financial_year.is_empty() {
             row.financial_year = detected_fy.clone();
         }
         if !row.numeric_bill_no.is_empty() {
-            if let Some((matched_no, matched_type)) =
+            if let Some(info) =
                 existing_map.get(&(row.financial_year.clone(), row.numeric_bill_no.clone()))
             {
                 row.already_exists = true;
-                row.matched_bill_no = matched_no.clone();
-                row.matched_bill_type = matched_type.clone();
+                row.matched_bill_id = info.bill_id;
+                row.matched_bill_no = info.bill_no.clone();
+                row.matched_bill_type = info.bill_type.clone();
+                // Full Treasury Reconciliation: flag mismatches on Gross, By Transfer, HOA, Date
+                let mut mm = Vec::new();
+                if (info.gross_amount - row.gross_amount).abs() > 0.5 {
+                    mm.push(format!("Gross (DB {:.0} vs PDF {:.0})", info.gross_amount, row.gross_amount));
+                }
+                if (info.by_transfer - row.by_transfer).abs() > 0.5 {
+                    mm.push(format!("By Transfer (DB {:.0} vs PDF {:.0})", info.by_transfer, row.by_transfer));
+                }
+                if sanitize_hoa(&info.hoa_accounting) != sanitize_hoa(&row.hoa_accounting) {
+                    mm.push(format!("HOA (DB {} vs PDF {})", info.hoa_accounting, row.hoa_accounting));
+                }
+                if info.bill_date.trim() != row.bill_date.trim() {
+                    mm.push(format!("Date (DB {} vs PDF {})", info.bill_date, row.bill_date));
+                }
+                if !mm.is_empty() {
+                    mismatch_count += 1;
+                }
+                row.mismatch_fields = mm;
                 already_existing_count += 1;
                 continue;
             }
@@ -963,6 +1049,7 @@ pub fn preview_eb02_pdf(conn: &Connection, bytes: &[u8]) -> Result<Eb02PreviewRe
         total_parsed: rows.len(),
         already_existing_count,
         missing_count,
+        mismatch_count,
         expected_total_bills,
         rows,
         warnings,
@@ -1078,8 +1165,34 @@ Total Number of Bill passed during the period: 4
     }
 
     #[test]
+    fn parse_eb02_compact_real_layout_and_extracts_treasury_fields() {
+        let compact = concat!(
+            "Period From:   Period To:   DDO Code:SAMPLE00101/07/202631/07/2026SampleTreasury ",
+            "Head of Account:",
+            "12015/20 & 24/07/202624/07/2026387823/07/2026203000203000TR-26e-Billing10522/07/20262026071879691368-2015-00-106-00-001-50-00-V0",
+            "22515/33 & 31/07/202630/07/2026419230/07/202630518033573774TR-31e-BillingPNRDIOSMS440824/07/20262026071883214540-2515-00-101-00-004-36-00-V521971823641",
+            "Total:Total Number of Bill passed during the period:377677452197132548032"
+        );
+        let (from, to, exp, rows, warnings) = parse_eb02_text(compact);
+        assert_eq!(from, "01/07/2026");
+        assert_eq!(to, "31/07/2026");
+        assert_eq!(exp, Some(2));
+        assert!(warnings.is_empty(), "warnings: {:?}", warnings);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].tv_no, "2015/20");
+        assert_eq!(rows[0].tv_date, "24/07/2026");
+        assert_eq!(rows[0].token_no, "3878");
+        assert_eq!(rows[0].token_date, "24/07/2026");
+        assert_eq!(rows[1].cheque_no, "823641");
+        assert_eq!(rows[1].by_transfer, 521971.0);
+        assert_eq!(rows[1].net_amount, 3051803.0);
+    }
+
+    #[test]
     fn parse_all_real_eb02_pdfs_if_present() {
-        let base = r"C:\Users\bdokr\.gemini\antigravity\brain\1b9bb24e-9416-4fe7-b388-f101b821e3e2\.user_uploaded";
+        let Ok(base) = std::env::var("WBIFMS_EB02_TEST_DIR") else {
+            return;
+        };
         let cases = [
             ("APRIL_26.pdf",     "media_1798225536641_17576723.pdf", 18usize,   6844170.0, 1508016.0,   5336154.0),
             ("MAY_26.pdf",       "media_1798225536613_f6b81c2a.pdf", 29usize,   4427045.0,  924551.0,   3502494.0),
@@ -1093,7 +1206,7 @@ Total Number of Bill passed during the period: 4
         ];
 
         for (label, fname, exp_cnt, exp_gross, exp_bt, exp_net) in cases {
-            let path = std::path::Path::new(base).join(fname);
+            let path = std::path::Path::new(&base).join(fname);
             if !path.exists() {
                 continue;
             }

@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Copy, Plus, Trash2 } from "lucide-react";
 import type { BillFtoInput } from "../types/wbifms";
 import { formatINR } from "../utils/format";
 import {
@@ -141,7 +141,7 @@ export const FtoSpreadsheetGrid: React.FC<FtoSpreadsheetGridProps> = ({
             {showDeductionColumns ? ", or FTO deductions" : ""} directly from Excel)
           </span>
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-mono font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
             {filledCount} FTO(s) · Gross: {formatINR(totalFtoAmount)}
             {showDeductionColumns && ftoSummary.totalDed > 0
@@ -150,14 +150,46 @@ export const FtoSpreadsheetGrid: React.FC<FtoSpreadsheetGridProps> = ({
           </span>
           <button
             type="button"
-            onClick={() =>
-              onChange([...rows, ...Array.from({ length: 5 }, () => emptyFtoRow())])
-            }
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300"
+            onClick={() => {
+              const nonEmpty = rows.filter(
+                (r) => r.fto_no.trim() !== "" || (Number(r.fto_amount) || 0) > 0
+              );
+              const tsv = nonEmpty
+                .map((r) =>
+                  showDeductionColumns
+                    ? [
+                        r.fto_no,
+                        r.fto_amount || 0,
+                        r.it_deduction || 0,
+                        r.cess_deduction || 0,
+                        r.cgst_deduction || 0,
+                        r.sgst_deduction || 0,
+                        r.sd_deduction || 0,
+                      ].join("\t")
+                    : [r.fto_no, r.fto_amount || 0].join("\t")
+                )
+                .join("\n");
+              navigator.clipboard?.writeText(tsv).catch(() => {});
+            }}
+            title="Copy filled FTO rows as tab-separated values for Excel"
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white hover:bg-slate-100 text-slate-700 rounded border border-slate-300"
           >
-            <Plus className="w-3 h-3" />
-            +5 Rows
+            <Copy className="w-3 h-3" />
+            Copy Excel
           </button>
+          {[1, 5, 10, 50, 100].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() =>
+                onChange([...rows, ...Array.from({ length: n }, () => emptyFtoRow())])
+              }
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300"
+            >
+              <Plus className="w-2.5 h-2.5" />
+              {n}
+            </button>
+          ))}
         </div>
       </div>
 

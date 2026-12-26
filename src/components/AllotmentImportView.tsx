@@ -41,17 +41,26 @@ import {
   sortRowsMultiLayer,
   TablePagination,
 } from "./TableControls";
+import { AllotmentPdfAutoAttachModal } from "./AllotmentPdfAutoAttachModal";
 
 interface AllotmentImportViewProps {
   financialYear: string;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
   onDataChanged: () => void;
+  attentionFilter?: { key: string; label: string; ids: string[] } | null;
+  onClearAttentionFilter?: () => void;
+  focusAllotmentKey?: string | null;
+  onClearFocusAllotment?: () => void;
 }
 
 export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   financialYear,
   onNotify,
   onDataChanged,
+  attentionFilter,
+  onClearAttentionFilter,
+  focusAllotmentKey,
+  onClearFocusAllotment,
 }) => {
   const [overrideFy, setOverrideFy] = useState("");
   const [preview, setPreview] = useState<PdfParsePreview | null>(null);
@@ -62,6 +71,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [showRawText, setShowRawText] = useState(false);
   const [showManual, setShowManual] = useState(false);
+  const [showAutoAttach, setShowAutoAttach] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Manual allotment form
@@ -118,7 +128,18 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     setPage(1);
   }, [financialYear]);
 
+  useEffect(() => {
+    if (!focusAllotmentKey || allotments.length === 0) return;
+    const match = allotments.find((a) => a.allotment_key === focusAllotmentKey);
+    if (match) {
+      openEditAllotment(match);
+      onClearFocusAllotment?.();
+    }
+  }, [focusAllotmentKey, allotments]);
+
+  const attentionKeySet = attentionFilter ? new Set(attentionFilter.ids) : null;
   const filteredAllotments = allotments.filter((a) => {
+    if (attentionKeySet && !attentionKeySet.has(a.allotment_key)) return false;
     const q = search.trim().toLowerCase();
     const globalMatch =
       !q ||
@@ -523,14 +544,40 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             <span className="font-mono">ddoWiseAllotment.pdf</span>, or CSV into SQLite.
           </p>
         </div>
-        <button
-          onClick={() => setShowManual((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800"
-        >
-          <Plus className="w-4 h-4" />
-          {showManual ? "Hide Manual Entry" : "Add Manual Allotment"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAutoAttach(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-xs"
+            title="Drop a folder of PDFs or ZIP to auto-attach by DDO (mandatory) + HOA + Amount + Date (±2d)"
+          >
+            <Paperclip className="w-4 h-4" />
+            Auto-Attach PDF Folder / ZIP
+          </button>
+          <button
+            onClick={() => setShowManual((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-navy-900 text-white rounded-lg hover:bg-navy-800"
+          >
+            <Plus className="w-4 h-4" />
+            {showManual ? "Hide Manual Entry" : "Add Manual Allotment"}
+          </button>
+        </div>
       </div>
+
+      {attentionFilter && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-950">
+          <span>
+            <strong>Needs Attention Filter:</strong> {attentionFilter.label} ({filteredAllotments.length} allotment(s) shown)
+          </span>
+          <button
+            type="button"
+            onClick={() => onClearAttentionFilter?.()}
+            className="px-2.5 py-1 rounded-md bg-white border border-amber-400 font-semibold hover:bg-amber-100"
+          >
+            Clear Queue Filter
+          </button>
+        </div>
+      )}
 
       {/* Drop Zone */}
       <div
@@ -1432,6 +1479,18 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             />
           </div>
         </div>
+      )}
+
+      {showAutoAttach && (
+        <AllotmentPdfAutoAttachModal
+          financialYear={financialYear}
+          onClose={() => setShowAutoAttach(false)}
+          onNotify={onNotify}
+          onAttached={() => {
+            void loadAllotments();
+            onDataChanged();
+          }}
+        />
       )}
     </div>
   );

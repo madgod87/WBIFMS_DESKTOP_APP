@@ -2,7 +2,7 @@
 
 #set page(
   paper: "a4",
-  margin: (top: 15mm, bottom: 18mm, left: 16mm, right: 16mm),
+  margin: (top: 15mm, bottom: 18mm, left: 13mm, right: 13mm),
   footer: context [
     #set text(size: 8.5pt, fill: black)
     #align(right)[Page #counter(page).display() of #counter(page).final().first()]
@@ -75,29 +75,29 @@
 #v(4pt)
 
 #table(
-  columns: (44pt, 1fr, 74pt, 86pt, 96pt, 66pt),
+  columns: (34pt, 1fr, 66pt, 66pt, 118pt, 74pt),
   align: (right, left, left, center, left, right),
   stroke: 0.65pt + black,
   fill: none,
-  inset: (x: 3.5pt, y: 4.5pt),
+  inset: (x: 3pt, y: 4pt),
   table.header(
     repeat: true,
-    text(size: 9pt)[*SL. NO*],
-    text(size: 9pt)[*AGENCY NAME*],
-    text(size: 9pt)[*CHALLAN NO*],
-    text(size: 9pt)[*CHALLAN DATE*],
-    text(size: 9pt)[*GRN NUMBER*],
-    text(size: 9pt)[*AMOUNT*],
+    text(size: 8.5pt)[*SL. NO*],
+    text(size: 8.5pt)[*AGENCY NAME*],
+    text(size: 8.5pt)[*CHALLAN NO*],
+    text(size: 8.5pt)[*CHALLAN DATE*],
+    text(size: 8.5pt)[*GRN NUMBER*],
+    text(size: 8.5pt)[*AMOUNT*],
   ),
   ..data.beneficiaries.map(b => (
-    [#b.sl_no],
-    [#b.beneficiary_name],
-    [#b.challan_no],
-    [#b.challan_date],
-    [#b.grn_number],
-    [#b.amount_inr],
+    [#text(size: 9pt)[#b.sl_no]],
+    [#text(size: 9pt)[#b.beneficiary_name]],
+    [#text(size: 8.5pt)[#b.challan_no]],
+    [#text(size: 8.5pt)[#b.challan_date]],
+    [#text(size: 8.5pt)[#b.grn_number]],
+    [#text(size: 9pt)[#b.amount_inr]],
   )).flatten(),
-  [], [*TOTAL*], [], [], [], [*#data.total_amount_inr*],
+  [], [*#text(size: 9pt)[TOTAL]*], [], [], [], [*#text(size: 9pt)[#data.total_amount_inr]*],
 )
 
 #v(2pt)

@@ -14,9 +14,10 @@ use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
     AssignAllotmentRequest, BatchBillImportSummary, BillAuditEvent, BillDeductionsReportRow,
     BillDetail, BillSummary, BillTypeConfig, BulkUpdateBillStatusRequest, CreateBillRequest,
-    DashboardStats, DatabaseRestoreSummary, DatabaseStatus, DeactivateBillTypeRequest,
-    DeleteAllDataResult, Eb02CommitRequest, Eb02CommitSummary, Eb02PreviewResponse,
-    EmdBeneficiaryReportRow, ExcelRowsParseResult, HoaClosingBalance,
+    DashboardInsightsResponse, DashboardStats, DatabaseRestoreSummary, DatabaseStatus,
+    DeactivateBillTypeRequest, DeleteAllDataResult, Eb02CommitRequest, Eb02CommitSummary,
+    Eb02PreviewResponse, Eb02ReconcileRequest, Eb02ReconcileSummary,
+    EmdBeneficiaryReportRow, ExcelRowsParseResult, GlobalSearchResult, HoaClosingBalance,
     HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
     PdfParsePreview, ReportExcelRequest, ReportPdfRequest, SanctionPdfResult, TypstStatus,
     UpdateAllotmentRequest, UpdateBillRequest, VbgramgFtoSyncSummary,
@@ -68,7 +69,26 @@ where
 {
     tokio::task::spawn_blocking(move || {
         let mut conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
-        f(&mut conn, &state.db_path)
+        let cur_path = state.current_db_path();
+        f(&mut conn, &cur_path)
+    })
+    .await
+    .map_err(|e| internal_err(format!("Worker thread failed: {}", e)))?
+}
+
+async fn run_read_db<F, T>(state: Arc<AppState>, f: F) -> Result<T, (StatusCode, String)>
+where
+    F: FnOnce(&rusqlite::Connection) -> Result<T, (StatusCode, String)> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        if let Ok(guard) = state.read_db.lock() {
+            if let Some(rc) = guard.as_ref() {
+                return f(rc);
+            }
+        }
+        let conn = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+        f(&conn)
     })
     .await
     .map_err(|e| internal_err(format!("Worker thread failed: {}", e)))?
@@ -160,6 +180,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health_check))
         .route("/api/dashboard", get(get_dashboard_stats))
+        .route("/api/dashboard/insights", get(get_dashboard_insights_handler))
+        .route("/api/search", get(global_search_handler))
         .route(
             "/api/financial-years",
             get(list_financial_years)
@@ -203,6 +225,43 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/bills/eb02/preview", post(preview_eb02_upload))
         .route("/api/bills/eb02/commit", post(commit_eb02_upload))
+        .route("/api/bills/eb02/reconcile", post(reconcile_eb02_upload))
+        .route("/api/bills/{id}/treasury", axum::routing::put(update_bill_treasury_handler))
+        .route(
+            "/api/attention-resolutions",
+            get(list_attention_resolutions_handler)
+                .post(upsert_attention_resolution_handler)
+                .delete(delete_attention_resolution_handler),
+        )
+        .route(
+            "/api/allotments/pdf/auto-match/preview",
+            post(auto_match_allotment_pdfs_preview)
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/allotments/pdf/auto-match/commit",
+            post(auto_match_allotment_pdfs_commit)
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route("/api/export/audit-pack", get(export_audit_pack_handler))
+        .route("/api/bills/file-movement-zip", post(export_file_movement_zip_handler))
+        .route("/api/challans", get(list_challans_handler).post(create_challan_handler))
+        .route("/api/challans/{id}", delete(delete_challan_handler))
+        .route("/api/reports/challan-quarterly", get(challan_quarterly_report_handler))
+        .route("/api/vendors", get(list_vendors_handler).post(upsert_vendor_handler))
+        .route(
+            "/api/vendors/{id}",
+            axum::routing::put(update_vendor_handler).delete(delete_vendor_handler),
+        )
+        .route("/api/profiles", get(list_profiles_handler).post(create_profile_handler))
+        .route("/api/profiles/switch", post(switch_profile_handler))
+        .route("/api/database/backup-encrypted", post(backup_encrypted_handler))
+        .route(
+            "/api/database/restore-encrypted",
+            post(restore_encrypted_handler).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route("/api/reports/surrender-planning", get(surrender_planning_handler))
+        .route("/api/financial-years/rollover", post(fy_rollover_handler))
         .route("/api/export/vbgramg-bills", post(export_vbgramg_bills_excel))
         .route("/api/bills/{bill_id}/history", get(list_bill_audit_history))
         .route(
@@ -312,14 +371,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/database/backup", get(backup_database))
         .route("/api/database/backup-bundle", get(backup_database_bundle))
         .route("/api/database/backup-now", post(run_backup_now))
-        .route("/api/database/restore", post(restore_database))
+        .route(
+            "/api/database/restore",
+            post(restore_database).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
         .route("/api/database/delete-all", post(delete_all_data))
         .route("/api/database/import-access", post(import_access_database))
         .route(
             "/api/database/import-access-file",
-            post(import_access_file_handler),
+            post(import_access_file_handler).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
-        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(middleware::from_fn(local_origin_guard))
         .with_state(state)
         .fallback(serve_frontend)
@@ -368,6 +430,663 @@ async fn commit_eb02_upload(
         db::commit_eb02_bills(conn, &req).map(Json).map_err(db_err)
     })
     .await
+}
+
+async fn reconcile_eb02_upload(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<Eb02ReconcileRequest>,
+) -> ApiResult<Eb02ReconcileSummary> {
+    run_db(state, move |conn, _| {
+        db::reconcile_eb02_treasury_metadata(conn, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn update_bill_treasury_handler(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<crate::models::ManualTreasuryUpdateRequest>,
+) -> ApiResult<BillDetail> {
+    run_db(state, move |conn, _| {
+        db::update_bill_treasury_manual(conn, id, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AttentionResolutionQuery {
+    category: Option<String>,
+    entity_key: Option<String>,
+}
+
+async fn list_attention_resolutions_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AttentionResolutionQuery>,
+) -> ApiResult<Vec<crate::models::AttentionResolutionRow>> {
+    run_db(state, move |conn, _| {
+        db::list_attention_resolutions(conn, q.category.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn upsert_attention_resolution_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::models::UpsertAttentionResolutionRequest>,
+) -> ApiResult<crate::models::AttentionResolutionRow> {
+    run_db(state, move |conn, _| {
+        db::upsert_attention_resolution(conn, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn delete_attention_resolution_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AttentionResolutionQuery>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let cat = q.category.unwrap_or_default();
+    let key = q.entity_key.unwrap_or_default();
+    run_db(state, move |conn, _| {
+        db::delete_attention_resolution(conn, &cat, &key)
+            .map(|_| StatusCode::NO_CONTENT)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn get_dashboard_insights_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<DashboardInsightsResponse> {
+    run_db(state, move |conn, _| {
+        db::get_dashboard_insights(conn, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    fy: Option<String>,
+}
+
+async fn global_search_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<SearchQuery>,
+) -> ApiResult<Vec<GlobalSearchResult>> {
+    let query = q.q.unwrap_or_default();
+    let fy = q.fy;
+    run_read_db(state, move |conn| {
+        db::global_search(conn, &query, fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct BillIdsRequest {
+    bill_ids: Vec<i64>,
+}
+
+async fn export_file_movement_zip_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<BillIdsRequest>,
+) -> Result<Response, (StatusCode, String)> {
+    let (filename, bytes) = run_db(state, move |conn, db_path| {
+        crate::file_movement::build_file_movement_zip(conn, db_path, &req.bill_ids).map_err(db_err)
+    })
+    .await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn list_challans_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<crate::challans::DeductionChallanRow>> {
+    run_read_db(state, move |conn| {
+        crate::challans::list_challans(conn, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn create_challan_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::challans::SaveDeductionChallanRequest>,
+) -> ApiResult<crate::challans::DeductionChallanRow> {
+    run_db(state, move |conn, _| {
+        crate::challans::create_challan(conn, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn delete_challan_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> ApiResult<serde_json::Value> {
+    run_db(state, move |conn, _| {
+        crate::challans::delete_challan(conn, id).map_err(db_err)?;
+        Ok(Json(serde_json::json!({ "ok": true })))
+    })
+    .await
+}
+
+async fn challan_quarterly_report_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<crate::challans::ChallanQuarterlyReport> {
+    run_read_db(state, move |conn| {
+        crate::challans::get_quarterly_report(conn, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn list_vendors_handler(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Vec<crate::vendors::VendorRecord>> {
+    run_read_db(state, move |conn| {
+        crate::vendors::list_vendors(conn).map(Json).map_err(db_err)
+    })
+    .await
+}
+
+async fn upsert_vendor_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::vendors::SaveVendorRequest>,
+) -> ApiResult<crate::vendors::VendorRecord> {
+    run_db(state, move |conn, _| {
+        crate::vendors::upsert_vendor(conn, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn update_vendor_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(req): Json<crate::vendors::SaveVendorRequest>,
+) -> ApiResult<crate::vendors::VendorRecord> {
+    run_db(state, move |conn, _| {
+        crate::vendors::update_vendor(conn, id, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn delete_vendor_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> ApiResult<serde_json::Value> {
+    run_db(state, move |conn, _| {
+        crate::vendors::delete_vendor(conn, id).map_err(db_err)?;
+        Ok(Json(serde_json::json!({ "ok": true })))
+    })
+    .await
+}
+
+async fn list_profiles_handler(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<crate::profiles::ProfilesRegistry> {
+    Ok(Json(crate::profiles::load_registry(
+        &state.base_data_dir,
+        &state.default_db_path,
+    )))
+}
+
+#[derive(Deserialize)]
+struct CreateProfileReq {
+    name: String,
+    #[serde(default)]
+    ddo_code: String,
+}
+
+async fn create_profile_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateProfileReq>,
+) -> ApiResult<crate::profiles::OfficeProfile> {
+    let created = crate::profiles::create_profile(
+        &state.base_data_dir,
+        &state.default_db_path,
+        &req.name,
+        &req.ddo_code,
+    )
+    .map_err(db_err)?;
+    // Initialize the new empty SQLite DB right away so DDO Code & schema are seeded
+    let p = PathBuf::from(&created.db_path);
+    if let Ok(mut conn) = db::open_and_init_db(&p) {
+        if !created.ddo_code.is_empty() {
+            if let Ok(mut cfg) = db::get_settings(&conn) {
+                cfg.ddo_code = created.ddo_code.clone();
+                cfg.office_name = created.name.clone();
+                let _ = db::save_settings(&mut conn, &cfg);
+            }
+        }
+    }
+    Ok(Json(created))
+}
+
+#[derive(Deserialize)]
+struct SwitchProfileReq {
+    profile_id: String,
+}
+
+async fn switch_profile_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<SwitchProfileReq>,
+) -> ApiResult<crate::profiles::OfficeProfile> {
+    let target = crate::profiles::set_active_profile(
+        &state.base_data_dir,
+        &state.default_db_path,
+        &req.profile_id,
+    )
+    .map_err(db_err)?;
+    let new_path = PathBuf::from(&target.db_path);
+    let new_conn = db::open_and_init_db(&new_path).map_err(db_err)?;
+    let new_read = crate::open_read_only_conn(&new_path).ok();
+
+    if let Ok(mut rg) = state.read_db.lock() {
+        *rg = None;
+    }
+    if let Ok(mut dg) = state.db.lock() {
+        *dg = new_conn;
+    }
+    if let Ok(mut pg) = state.db_path.lock() {
+        *pg = new_path;
+    }
+    if let Ok(mut rg) = state.read_db.lock() {
+        *rg = new_read;
+    }
+    Ok(Json(target))
+}
+
+#[derive(Deserialize)]
+struct PasswordReq {
+    password: String,
+}
+
+async fn backup_encrypted_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PasswordReq>,
+) -> Result<Response, (StatusCode, String)> {
+    let raw = run_db(state, move |conn, _| {
+        db::export_portable_backup_bytes(conn).map_err(db_err)
+    })
+    .await?;
+    let encrypted = crate::encrypted_backup::encrypt_backup(&raw, &req.password).map_err(db_err)?;
+    let fname = format!(
+        "wbifms_encrypted_backup_{}.wbenc",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", fname),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        encrypted,
+    )
+        .into_response())
+}
+
+async fn restore_encrypted_handler(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<DatabaseRestoreSummary> {
+    let mut password = String::new();
+    let mut blob: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart error: {}", e)))?
+    {
+        match field.name() {
+            Some("password") => password = field.text().await.unwrap_or_default(),
+            Some("file") => {
+                blob = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|e| db_err(format!("Failed reading file: {}", e)))?
+                        .to_vec(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let enc_bytes = blob.ok_or_else(|| db_err("Please select an encrypted .wbenc backup file.".into()))?;
+    let plain = crate::encrypted_backup::decrypt_backup(&enc_bytes, &password).map_err(db_err)?;
+    let temp = std::env::temp_dir().join(format!(
+        "wbifms_enc_restore_{}.db",
+        chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    std::fs::write(&temp, &plain).map_err(|e| internal_err(e.to_string()))?;
+    let (hoas, allots, bills) = match db::validate_backup_sqlite(&temp) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(db_err(e));
+        }
+    };
+    let db_path = state.current_db_path();
+    if let Ok(mut rg) = state.read_db.lock() {
+        *rg = None;
+    }
+    let mut dg = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
+    let placeholder = rusqlite::Connection::open_in_memory().map_err(|e| internal_err(e.to_string()))?;
+    let old = std::mem::replace(&mut *dg, placeholder);
+    drop(old);
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+    std::fs::copy(&temp, &db_path).map_err(|e| internal_err(e.to_string()))?;
+    let _ = std::fs::remove_file(&temp);
+    *dg = db::open_and_init_db(&db_path).map_err(internal_err)?;
+    drop(dg);
+    if let Ok(mut rg) = state.read_db.lock() {
+        *rg = crate::open_read_only_conn(&db_path).ok();
+    }
+    Ok(Json(DatabaseRestoreSummary {
+        hoas_count: hoas,
+        allotments_count: allots,
+        bills_count: bills,
+        pdfs_restored: 0,
+        message: format!(
+            "Encrypted backup restored ({} HOAs, {} Allotments, {} Bills).",
+            hoas, allots, bills
+        ),
+    }))
+}
+
+#[derive(Serialize)]
+struct SurrenderPlanningRow {
+    allotment_key: String,
+    wbifms_allotment_id: String,
+    allotment_type: String,
+    hoa_accounting: String,
+    allotment_date: String,
+    memo_no: String,
+    net_allotted: f64,
+    total_billed: f64,
+    remaining_balance: f64,
+    utilization_pct: f64,
+    age_days: i64,
+    remarks: String,
+}
+
+async fn surrender_planning_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<SurrenderPlanningRow>> {
+    run_read_db(state, move |conn| {
+        let fy_opt = q
+            .fy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
+        let rows = db::list_allotments(conn, fy_opt, None).map_err(db_err)?;
+        let today = chrono::Local::now().date_naive();
+        let mut out: Vec<SurrenderPlanningRow> = rows
+            .into_iter()
+            .filter(|a| a.remaining_balance > 0.01)
+            .map(|a| {
+                let util = if a.net_allotted > 0.0 {
+                    ((a.total_billed / a.net_allotted) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                };
+                let age = crate::allotment_pdf_matcher::parse_ddmmyyyy_naive(&a.allotment_date)
+                    .map(|nd| (today - nd).num_days().max(0))
+                    .unwrap_or(0);
+                SurrenderPlanningRow {
+                    allotment_key: a.allotment_key,
+                    wbifms_allotment_id: a.wbifms_allotment_id,
+                    allotment_type: a.allotment_type,
+                    hoa_accounting: a.hoa_accounting,
+                    allotment_date: a.allotment_date,
+                    memo_no: a.memo_no,
+                    net_allotted: a.net_allotted,
+                    total_billed: a.total_billed,
+                    remaining_balance: a.remaining_balance,
+                    utilization_pct: util,
+                    age_days: age,
+                    remarks: a.remarks,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.remaining_balance.partial_cmp(&a.remaining_balance).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(Json(out))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct RolloverReq {
+    from_fy: String,
+    to_fy: String,
+}
+
+#[derive(Serialize)]
+struct RolloverSummary {
+    from_fy: String,
+    to_fy: String,
+    unspent_allotments_count: usize,
+    unspent_total_amount: f64,
+    pending_bills_count: usize,
+    message: String,
+}
+
+async fn fy_rollover_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RolloverReq>,
+) -> ApiResult<RolloverSummary> {
+    run_db(state, move |conn, _| {
+        let from_fy = req.from_fy.trim();
+        let to_fy = req.to_fy.trim();
+        if from_fy.is_empty() || to_fy.is_empty() || from_fy == to_fy {
+            return Err(db_err("Choose two different Financial Years.".into()));
+        }
+        // Strictly additive: only creates target FY row; never deletes or alters historical FY data!
+        let _ = db::create_financial_year(conn, to_fy);
+        let allots = db::list_allotments(conn, Some(from_fy), None).map_err(db_err)?;
+        let unspent: Vec<_> = allots.into_iter().filter(|a| a.remaining_balance > 0.01).collect();
+        let unspent_total: f64 = unspent.iter().map(|a| a.remaining_balance).sum();
+        let bills = db::list_bills(conn, Some(from_fy)).map_err(db_err)?;
+        let pending_bills = bills
+            .iter()
+            .filter(|b| matches!(b.bill_status.as_str(), "Prepared" | "Submitted"))
+            .count();
+        Ok(Json(RolloverSummary {
+            from_fy: from_fy.to_string(),
+            to_fy: to_fy.to_string(),
+            unspent_allotments_count: unspent.len(),
+            unspent_total_amount: (unspent_total * 100.0).round() / 100.0,
+            pending_bills_count: pending_bills,
+            message: format!(
+                "FY {} created cleanly (read-only snapshot from {} — no historical data modified). {} unspent allotment(s) totaling Rs. {:.2} and {} pending bill(s) remain tracked in {}.",
+                to_fy, from_fy, unspent.len(), unspent_total, pending_bills, from_fy
+            ),
+        }))
+    })
+    .await
+}
+
+async fn auto_match_allotment_pdfs_preview(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<crate::allotment_pdf_matcher::AllotmentPdfAutoMatchPreviewResponse> {
+    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut fy_filter: Option<String> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart error: {}", e)))?
+    {
+        match field.name() {
+            Some("fy") => {
+                let text = field.text().await.unwrap_or_default();
+                if !text.trim().is_empty() {
+                    fy_filter = Some(text);
+                }
+            }
+            Some("files") | Some("file") => {
+                let fname = field.file_name().unwrap_or("file.pdf").to_string();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| db_err(format!("Failed reading '{}': {}", fname, e)))?
+                    .to_vec();
+                uploads.push((fname, bytes));
+            }
+            _ => {}
+        }
+    }
+
+    if uploads.is_empty() {
+        return Err(db_err(
+            "Please select a folder of allotment PDFs or a ZIP archive.".into(),
+        ));
+    }
+
+    run_db(state, move |conn, _| {
+        let settings = db::get_settings(conn).map_err(db_err)?;
+        crate::allotment_pdf_matcher::preview_auto_match_allotment_pdfs(
+            conn,
+            &settings.ddo_code,
+            fy_filter.as_deref(),
+            uploads,
+        )
+        .map(Json)
+        .map_err(db_err)
+    })
+    .await
+}
+
+async fn auto_match_allotment_pdfs_commit(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<crate::allotment_pdf_matcher::AllotmentPdfAutoAttachSummary> {
+    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut links_json = String::new();
+    let mut overwrite_existing = false;
+    let mut fill_blank_memo = true;
+    let mut fill_blank_remarks = false;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| db_err(format!("Multipart error: {}", e)))?
+    {
+        match field.name() {
+            Some("links") => {
+                links_json = field
+                    .text()
+                    .await
+                    .map_err(|e| db_err(format!("Failed reading links payload: {}", e)))?;
+            }
+            Some("overwrite_existing") => {
+                let v = field.text().await.unwrap_or_default();
+                overwrite_existing = v == "true" || v == "1";
+            }
+            Some("fill_blank_memo") => {
+                let v = field.text().await.unwrap_or_default();
+                fill_blank_memo = v == "true" || v == "1";
+            }
+            Some("fill_blank_remarks") => {
+                let v = field.text().await.unwrap_or_default();
+                fill_blank_remarks = v == "true" || v == "1";
+            }
+            Some("files") | Some("file") => {
+                let fname = field.file_name().unwrap_or("file.pdf").to_string();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| db_err(format!("Failed reading '{}': {}", fname, e)))?
+                    .to_vec();
+                uploads.push((fname, bytes));
+            }
+            _ => {}
+        }
+    }
+
+    let links: Vec<crate::allotment_pdf_matcher::AllotmentPdfAutoAttachLink> =
+        serde_json::from_str(&links_json)
+            .map_err(|e| db_err(format!("Invalid links JSON: {}", e)))?;
+
+    run_db(state, move |conn, db_path| {
+        crate::allotment_pdf_matcher::commit_auto_attach_allotment_pdfs(
+            conn,
+            db_path,
+            uploads,
+            &links,
+            overwrite_existing,
+            fill_blank_memo,
+            fill_blank_remarks,
+        )
+        .map(Json)
+        .map_err(db_err)
+    })
+    .await
+}
+
+async fn export_audit_pack_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> Result<Response, (StatusCode, String)> {
+    let fy = q.fy.unwrap_or_default();
+    let (filename, bytes) = run_db(state, move |conn, _| {
+        crate::audit_pack::build_fy_audit_pack_zip(conn, &fy).map_err(db_err)
+    })
+    .await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn health_check() -> Json<HealthResponse> {
@@ -1084,7 +1803,7 @@ async fn generate_sanction_pdf(
     Query(q): Query<BillQuery>,
 ) -> ApiResult<SanctionPdfResult> {
     let bill_id = q.bill_id;
-    let db_path = state.db_path.clone();
+    let db_path = state.current_db_path();
     let (bill, settings, templates) = run_db(state, move |conn, _| {
         let bill = db::get_bill_detail(conn, bill_id).map_err(db_err)?;
         let settings = db::get_settings(conn).map_err(db_err)?;
@@ -1113,7 +1832,7 @@ async fn download_sanction_pdf(
     Query(q): Query<SanctionPdfQuery>,
 ) -> Result<Response, (StatusCode, String)> {
     let bill_id = q.bill_id;
-    let db_path = state.db_path.clone();
+    let db_path = state.current_db_path();
     let (bill, settings, templates) = run_db(state, move |conn, _| {
         let bill = db::get_bill_detail(conn, bill_id).map_err(db_err)?;
         let settings = db::get_settings(conn).map_err(db_err)?;
@@ -1161,7 +1880,7 @@ async fn download_batch_sanction_pdf(
         return Err(db_err("Select at least one bill.".to_string()));
     }
     let bill_ids = payload.bill_ids;
-    let db_path = state.db_path.clone();
+    let db_path = state.current_db_path();
     let (bills, settings, templates) = run_db(state, move |conn, _| {
         let settings = db::get_settings(conn).map_err(db_err)?;
         let templates = bill_template_sources(conn)?;
@@ -1664,7 +2383,7 @@ async fn save_bill_type(
         db::get_settings(conn).map_err(db_err)
     })
     .await?;
-    let db_path = state.db_path.clone();
+    let db_path = state.current_db_path();
     let bt_for_validate = bill_type.clone();
     let validation_message = run_blocking(move || {
         if bt_for_validate.template_source.trim().is_empty() {
@@ -1707,7 +2426,7 @@ async fn preview_bill_type_template(
     State(state): State<Arc<AppState>>,
     Path(code): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
-    let db_path = state.db_path.clone();
+    let db_path = state.current_db_path();
     let (bill_type, settings) = run_db(state, move |conn, _| {
         let bill_type = db::list_bill_types(conn, true)
             .map_err(db_err)?
@@ -1766,7 +2485,7 @@ async fn delete_bill_type(
 }
 
 async fn get_emblem(State(state): State<Arc<AppState>>) -> Result<Response, (StatusCode, String)> {
-    let db_path = state.db_path.clone();
+    let db_path = state.current_db_path();
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
     let (ext, bytes) = run_blocking(move || {
         resolve_emblem_bytes(&settings, &db_path)
@@ -1821,8 +2540,8 @@ async fn upload_emblem(
         _ => return Err(db_err("Emblem must be PNG, SVG, or JPG.".into())),
     };
 
-    let db_dir = state
-        .db_path
+    let cur_path = state.current_db_path();
+    let db_dir = cur_path
         .parent()
         .ok_or_else(|| internal_err("Invalid database path".into()))?;
     std::fs::create_dir_all(db_dir).map_err(|e| internal_err(e.to_string()))?;
@@ -1852,7 +2571,7 @@ async fn upload_emblem(
 
 async fn get_database_path(State(state): State<Arc<AppState>>) -> Json<TextOutput> {
     Json(TextOutput {
-        result: state.db_path.display().to_string(),
+        result: state.current_db_path().display().to_string(),
     })
 }
 
@@ -2035,11 +2754,15 @@ async fn restore_database(
         }
     };
 
+    let cur_db_path = state.current_db_path();
+    if let Ok(mut rg) = state.read_db.lock() {
+        *rg = None;
+    }
     let mut db_guard = state.db.lock().map_err(|e| internal_err(e.to_string()))?;
 
     // Save a safety pre-restore snapshot alongside wbifms.db
     if let Ok(pre_bytes) = db::export_portable_backup_bytes(&db_guard) {
-        if let Some(parent) = state.db_path.parent() {
+        if let Some(parent) = cur_db_path.parent() {
             let safety_name = format!(
                 "wbifms_pre_restore_{}.db",
                 chrono::Local::now().format("%Y-%m-%d_%H%M%S")
@@ -2055,15 +2778,15 @@ async fn restore_database(
     drop(old_conn);
 
     for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{}", state.db_path.display(), suffix));
+        let sidecar = PathBuf::from(format!("{}{}", cur_db_path.display(), suffix));
         if sidecar.exists() {
             let _ = std::fs::remove_file(&sidecar);
         }
     }
 
-    if let Err(err) = std::fs::copy(&temp_upload, &state.db_path) {
+    if let Err(err) = std::fs::copy(&temp_upload, &cur_db_path) {
         let _ = std::fs::remove_file(&temp_upload);
-        if let Ok(reopened) = db::open_and_init_db(&state.db_path) {
+        if let Ok(reopened) = db::open_and_init_db(&cur_db_path) {
             *db_guard = reopened;
         }
         return Err(internal_err(format!(
@@ -2075,7 +2798,7 @@ async fn restore_database(
 
     let mut pdfs_restored = 0usize;
     if !bundle_pdfs.is_empty() {
-        let pdf_dir = db::allotment_pdfs_dir(&state.db_path);
+        let pdf_dir = db::allotment_pdfs_dir(&cur_db_path);
         std::fs::create_dir_all(&pdf_dir)
             .map_err(|e| internal_err(format!("Failed creating allotment_pdfs dir: {}", e)))?;
         for (fname, content) in bundle_pdfs {
@@ -2085,9 +2808,13 @@ async fn restore_database(
         }
     }
 
-    let new_conn = db::open_and_init_db(&state.db_path)
+    let new_conn = db::open_and_init_db(&cur_db_path)
         .map_err(|e| internal_err(format!("Restored DB initialization failed: {}", e)))?;
     *db_guard = new_conn;
+    drop(db_guard);
+    if let Ok(mut rg) = state.read_db.lock() {
+        *rg = crate::open_read_only_conn(&cur_db_path).ok();
+    }
 
     Ok(Json(DatabaseRestoreSummary {
         hoas_count,
@@ -2267,9 +2994,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("api_test.db");
         let conn = db::open_and_init_db(&db_path).unwrap();
+        let read_conn = crate::open_read_only_conn(&db_path).ok();
         let state = Arc::new(AppState {
             db: Mutex::new(conn),
-            db_path,
+            read_db: Mutex::new(read_conn),
+            db_path: Mutex::new(db_path.clone()),
+            base_data_dir: dir.clone(),
+            default_db_path: db_path,
         });
         (build_router(state), dir)
     }

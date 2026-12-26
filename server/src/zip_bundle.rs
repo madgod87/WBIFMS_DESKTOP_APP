@@ -154,9 +154,9 @@ pub fn extract_zip_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String
         if raw_name.ends_with('/') {
             continue;
         }
-        if method != 0 {
+        if method != 0 && method != 8 {
             return Err(format!(
-                "ZIP entry '{}' uses compression method {}. Restore uncompressed WBIFMS ZIP bundles or extract wbifms.db + allotment_pdfs first.",
+                "ZIP entry '{}' uses unsupported compression method {}. Supported methods: STORE (0) and DEFLATE (8).",
                 raw_name, method
             ));
         }
@@ -170,18 +170,34 @@ pub fn extract_zip_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String
         let l_extra_len = read_u16(data, local_offset + 28)? as usize;
         let data_start = local_offset + 30 + l_name_len + l_extra_len;
         let data_end = data_start + comp_size;
-        if data_end > data.len() || comp_size != uncomp_size {
+        if data_end > data.len() {
             return Err(format!("Truncated data for ZIP entry '{}'.", raw_name));
         }
 
-        let payload = &data[data_start..data_end];
-        if crc32(payload) != expected_crc {
+        let raw_payload = &data[data_start..data_end];
+        let payload: Vec<u8> = if method == 0 {
+            if comp_size != uncomp_size {
+                return Err(format!("Truncated data for ZIP entry '{}'.", raw_name));
+            }
+            raw_payload.to_vec()
+        } else {
+            use flate2::read::DeflateDecoder;
+            use std::io::Read;
+            let mut decoder = DeflateDecoder::new(raw_payload);
+            let mut buf = Vec::with_capacity(uncomp_size.min(64 * 1024 * 1024));
+            decoder
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Failed decompressing ZIP entry '{}': {}", raw_name, e))?;
+            buf
+        };
+
+        if crc32(&payload) != expected_crc {
             return Err(format!("CRC mismatch in ZIP entry '{}'.", raw_name));
         }
 
         let safe_name = sanitize_zip_rel_path(&raw_name);
         if !safe_name.is_empty() {
-            result.push((safe_name, payload.to_vec()));
+            result.push((safe_name, payload));
         }
     }
 

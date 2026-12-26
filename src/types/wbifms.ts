@@ -1,4 +1,5 @@
 export type NavTab =
+  | "overview"
   | "dashboard"
   | "allotments"
   | "bill-entry"
@@ -190,6 +191,18 @@ export type VbgramgBillType =
   | "Admin Bill";
 export type DeductionMode = "BILL_WISE" | "FTO_WISE";
 
+export interface BillByTransferInput {
+  amount: number;
+  transfer_to?: string;
+}
+
+export interface BillByTransferRow {
+  id: number;
+  bill_id: number;
+  amount: number;
+  transfer_to: string;
+}
+
 export interface CreateBillRequest {
   bill_no: string;
   bill_date: string;
@@ -210,6 +223,7 @@ export interface CreateBillRequest {
   sgst_deduction: number;
   sd_deduction: number;
   by_transfer?: number;
+  by_transfers?: BillByTransferInput[];
   gross_amount_override?: number;
   beneficiaries: BeneficiaryInput[];
   ftos?: BillFtoInput[];
@@ -247,6 +261,16 @@ export interface BillSummary {
   sgst_deduction: number;
   sd_deduction: number;
   by_transfer?: number;
+  by_transfer_details?: string;
+  reference_no?: string;
+  tr_form_no?: string;
+  treasury_module?: string;
+  token_no?: string;
+  token_date?: string;
+  tv_no?: string;
+  tv_date?: string;
+  cheque_no?: string;
+  treasury_passed_date?: string;
   net_amount: number;
   beneficiary_count: number;
   fto_count: number;
@@ -280,6 +304,16 @@ export interface BillDetail {
   sgst_deduction: number;
   sd_deduction: number;
   by_transfer?: number;
+  by_transfers?: BillByTransferRow[];
+  reference_no?: string;
+  tr_form_no?: string;
+  treasury_module?: string;
+  token_no?: string;
+  token_date?: string;
+  tv_no?: string;
+  tv_date?: string;
+  cheque_no?: string;
+  treasury_passed_date?: string;
   gross_amount_override?: number;
   net_amount: number;
   total_amount_words: string;
@@ -322,6 +356,9 @@ export interface AppSettings {
   treasury_address: string;
   emblem_path: string;
   auto_backup_dir: string;
+  backup_keep_count?: number;
+  office_unit_name?: string;
+  gp_names_csv?: string;
   typst_binary_path: string;
   default_fy: string;
 }
@@ -598,6 +635,11 @@ export interface Eb02ParsedBill {
   reference_no: string;
   module: string;
   tr_form_no: string;
+  token_no?: string;
+  token_date?: string;
+  tv_no?: string;
+  tv_date?: string;
+  cheque_no?: string;
   gross_amount: number;
   by_transfer: number;
   net_amount: number;
@@ -605,8 +647,10 @@ export interface Eb02ParsedBill {
   hoa_accounting: string;
   financial_year: string;
   already_exists: boolean;
+  matched_bill_id?: number;
   matched_bill_no: string;
   matched_bill_type: string;
+  mismatch_fields?: string[];
   suggested_bill_type: string;
   suggested_purpose: string;
   suggested_description: string;
@@ -622,6 +666,7 @@ export interface Eb02PreviewResponse {
   total_parsed: number;
   already_existing_count: number;
   missing_count: number;
+  mismatch_count?: number;
   expected_total_bills: number | null;
   rows: Eb02ParsedBill[];
   warnings: string[];
@@ -643,12 +688,122 @@ export interface Eb02CommitBillInput {
   reference_no: string;
   tr_form_no: string;
   module: string;
+  token_no?: string;
+  token_date?: string;
+  tv_no?: string;
+  tv_date?: string;
+  cheque_no?: string;
 }
 
 export interface Eb02CommitSummary {
   inserted_count: number;
   skipped_existing_count: number;
   inserted_bill_nos: string[];
+  errors: string[];
+}
+
+export interface Eb02ReconcileItem {
+  bill_id: number;
+  reference_no: string;
+  tr_form_no: string;
+  module: string;
+  token_no: string;
+  token_date: string;
+  tv_no: string;
+  tv_date: string;
+  cheque_no: string;
+  mark_passed: boolean;
+}
+
+export interface Eb02ReconcileSummary {
+  updated_count: number;
+  errors: string[];
+}
+
+export interface DashboardAttentionItem {
+  key: string;
+  label: string;
+  count: number;
+  amount: number;
+  severity: "warning" | "info" | "danger" | string;
+  target_tab: NavTab | string;
+  hint: string;
+  filter_ids?: string[];
+}
+
+export interface MonthlyTrendPoint {
+  month: string;
+  ym: string;
+  allotted: number;
+  billed: number;
+}
+
+export interface DashboardInsightsResponse {
+  attention: DashboardAttentionItem[];
+  monthly_trend: MonthlyTrendPoint[];
+}
+
+export interface GlobalSearchResult {
+  kind: "bill" | "allotment" | "hoa" | "fto" | "beneficiary" | string;
+  title: string;
+  subtitle: string;
+  financial_year: string;
+  amount: number;
+  target_tab: NavTab | string;
+  target_id?: string;
+  query_hint: string;
+}
+
+export interface AllotmentPdfMatchCandidate {
+  allotment_key: string;
+  wbifms_allotment_id: string;
+  financial_year: string;
+  hoa_accounting: string;
+  allotment_date: string;
+  allotted_amount: number;
+  existing_memo_no: string;
+  existing_remarks: string;
+  already_has_pdf: boolean;
+  date_diff_days: number;
+  match_reason: string;
+}
+
+export interface AllotmentPdfAutoMatchFileResult {
+  filename: string;
+  size_bytes: number;
+  status: "MATCHED" | "DDO_MISMATCH" | "NO_TEXT" | "UNMATCHED" | "ERROR" | string;
+  ddo_matched: boolean;
+  extracted_memo_no: string;
+  extracted_remarks: string;
+  extracted_dates: string[];
+  extracted_hoas: string[];
+  message: string;
+  matches: AllotmentPdfMatchCandidate[];
+}
+
+export interface AllotmentPdfAutoMatchPreviewResponse {
+  configured_ddo_code: string;
+  total_files_scanned: number;
+  matched_files: number;
+  total_row_links: number;
+  ddo_mismatch_files: number;
+  no_text_files: number;
+  unmatched_files: number;
+  files: AllotmentPdfAutoMatchFileResult[];
+}
+
+export interface AllotmentPdfAutoAttachLink {
+  filename: string;
+  allotment_key: string;
+  fill_memo_no?: string;
+  fill_remarks?: string;
+}
+
+export interface AllotmentPdfAutoAttachSummary {
+  attached_count: number;
+  skipped_existing_count: number;
+  memo_filled_count: number;
+  remarks_filled_count: number;
   errors: string[];
 }
 

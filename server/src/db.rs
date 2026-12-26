@@ -258,6 +258,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     seed_default_settings(&conn)?;
     normalize_existing_dates(&conn)?;
     consolidate_canonical_hoas(&mut conn)?;
+    crate::migrations::run_versioned_migrations(&mut conn, db_path)?;
     Ok(conn)
 }
 
@@ -770,6 +771,49 @@ fn migrate_bill_vbgramg_and_status_columns(conn: &Connection) -> Result<(), Stri
         }
     }
 
+    // Schema v2 additive migration: Treasury EB-02 reconciliation metadata columns on `bills`
+    let mut bill_stmt = conn
+        .prepare("PRAGMA table_info(bills)")
+        .map_err(|e| e.to_string())?;
+    let cur_bill_cols: Vec<String> = bill_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    for col_name in [
+        "reference_no",
+        "tr_form_no",
+        "treasury_module",
+        "token_no",
+        "token_date",
+        "tv_no",
+        "tv_date",
+        "cheque_no",
+        "treasury_passed_date",
+    ] {
+        if !cur_bill_cols.iter().any(|c| c.eq_ignore_ascii_case(col_name)) {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE bills ADD COLUMN {} TEXT NOT NULL DEFAULT ''",
+                    col_name
+                ),
+                [],
+            )
+            .map_err(|e| format!("Failed adding {} to bills: {}", col_name, e))?;
+        }
+    }
+    let _ = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_bills_ref_no ON bills(reference_no);
+         CREATE TABLE IF NOT EXISTS bill_by_transfers (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             bill_id INTEGER NOT NULL,
+             amount REAL NOT NULL DEFAULT 0.0,
+             transfer_to TEXT NOT NULL DEFAULT '',
+             FOREIGN KEY (bill_id) REFERENCES bills(bill_id) ON DELETE CASCADE
+         );
+         CREATE INDEX IF NOT EXISTS idx_bill_by_transfers_bill_id ON bill_by_transfers(bill_id);",
+    );
+
     // Migrate legacy built-in MGNREGA/VBGRAMG template copies that predate FTO Details support
     // so the updated built-in `templates/sanction_VBGRAMG.typ` takes effect automatically.
     conn.execute(
@@ -885,6 +929,9 @@ pub fn get_settings(conn: &Connection) -> Result<AppSettings, String> {
         treasury_address: fetch("treasury_address", ""),
         emblem_path: fetch("emblem_path", ""),
         auto_backup_dir: fetch("auto_backup_dir", ""),
+        backup_keep_count: fetch("backup_keep_count", "14").parse::<usize>().unwrap_or(14).clamp(1, 365),
+        office_unit_name: fetch("office_unit_name", ""),
+        gp_names_csv: fetch("gp_names_csv", ""),
         typst_binary_path: fetch("typst_binary_path", ""),
         default_fy: fetch("default_fy", &current_indian_fy()),
     })
@@ -892,6 +939,7 @@ pub fn get_settings(conn: &Connection) -> Result<AppSettings, String> {
 
 pub fn save_settings(conn: &mut Connection, settings: &AppSettings) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let keep_str = settings.backup_keep_count.clamp(1, 365).to_string();
     let pairs = [
         ("output_base_dir", settings.output_base_dir.trim()),
         ("office_name", settings.office_name.trim()),
@@ -907,6 +955,9 @@ pub fn save_settings(conn: &mut Connection, settings: &AppSettings) -> Result<()
         ("treasury_address", settings.treasury_address.trim()),
         ("emblem_path", settings.emblem_path.trim()),
         ("auto_backup_dir", settings.auto_backup_dir.trim()),
+        ("backup_keep_count", keep_str.as_str()),
+        ("office_unit_name", settings.office_unit_name.trim()),
+        ("gp_names_csv", settings.gp_names_csv.trim()),
         ("typst_binary_path", settings.typst_binary_path.trim()),
         ("default_fy", settings.default_fy.trim()),
     ];
@@ -1315,12 +1366,43 @@ pub fn run_daily_auto_backup(conn: &Connection, force: bool) -> Result<Option<St
     }
     conn.execute("VACUUM INTO ?1", params![tmp.display().to_string()])
         .map_err(|e| format!("Daily auto-backup failed: {}", e))?;
+    // Verify integrity of the backup before rotating it into place
+    if let Ok(check_conn) = Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        let integrity: String = check_conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap_or_else(|_| "error".to_string());
+        if !integrity.eq_ignore_ascii_case("ok") {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Auto-backup integrity check failed: {}", integrity));
+        }
+    }
     if dest.exists() {
         let _ = std::fs::remove_file(&dest);
     }
     std::fs::rename(&tmp, &dest)
         .map_err(|e| format!("Failed finalizing auto-backup '{}': {}", dest.display(), e))?;
     let _ = record_backup_today(conn);
+
+    // Retention pruning: keep only the newest `backup_keep_count` daily backup files
+    let keep = settings.backup_keep_count.clamp(1, 365);
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut backups: Vec<(String, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with("wbifms_backup_") && name.ends_with(".db") {
+                    Some((name, e.path()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        backups.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, old_path) in backups.into_iter().skip(keep) {
+            let _ = std::fs::remove_file(old_path);
+        }
+    }
+
     Ok(Some(dest.display().to_string()))
 }
 
@@ -2594,7 +2676,17 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
     } else {
         0.0
     };
-    let by_transfer = round_money(req.by_transfer.max(0.0));
+    let clean_bts: Vec<(f64, String)> = req
+        .by_transfers
+        .iter()
+        .filter(|b| b.amount.is_finite() && b.amount > 0.0)
+        .map(|b| (round_money(b.amount), b.transfer_to.trim().to_string()))
+        .collect();
+    let by_transfer = if !clean_bts.is_empty() {
+        round_money(clean_bts.iter().map(|(a, _)| *a).sum())
+    } else {
+        round_money(req.by_transfer.max(0.0))
+    };
     // Insert bill header
     tx.execute(
         "INSERT INTO bills (
@@ -2631,6 +2723,15 @@ pub fn create_bill(conn: &mut Connection, req: &CreateBillRequest) -> Result<Bil
     )
     .map_err(|e| format!("Failed creating bill: {}", e))?;
     let bill_id = tx.last_insert_rowid();
+
+    // Insert multiple By Transfer entries when supplied
+    for (bt_amt, bt_to) in &clean_bts {
+        tx.execute(
+            "INSERT INTO bill_by_transfers (bill_id, amount, transfer_to) VALUES (?1, ?2, ?3)",
+            params![bill_id, bt_amt, bt_to],
+        )
+        .map_err(|e| format!("Failed inserting By Transfer entry: {}", e))?;
+    }
 
     // Insert FTOs
     for f in &clean_ftos {
@@ -2865,6 +2966,7 @@ pub fn undo_bill_audit_history(
             sgst_deduction: before.sgst_deduction,
             sd_deduction: before.sd_deduction,
             by_transfer: before.by_transfer,
+            by_transfers: Vec::new(),
             gross_amount_override: before.gross_amount_override,
             beneficiaries: before
                 .beneficiaries
@@ -2923,7 +3025,11 @@ fn resolve_ftos_and_deductions(
     req: &CreateBillRequest,
     vbgramg_bill_type: &str,
 ) -> Result<(String, Vec<BillFtoInput>, [f64; 5]), String> {
-    let allow_fto_wise = is_material_or_admin_vbgramg(vbgramg_bill_type);
+    let is_wbjit = matches!(
+        req.bill_type.trim().to_ascii_uppercase().as_str(),
+        "WBJIT_BILLS" | "WBJIT"
+    );
+    let allow_fto_wise = is_material_or_admin_vbgramg(vbgramg_bill_type) || is_wbjit;
     let requested_fto_wise = req.deduction_mode.trim().eq_ignore_ascii_case("FTO_WISE");
 
     let mut clean_ftos: Vec<BillFtoInput> = Vec::new();
@@ -3124,7 +3230,19 @@ fn validate_bill_amounts(req: &CreateBillRequest) -> Result<(i64, Vec<usize>, i6
     if !req.by_transfer.is_finite() || req.by_transfer < 0.0 {
         return Err("By Transfer amount must be finite and non-negative.".into());
     }
-    let by_transfer_paise = (req.by_transfer * 100.0).round() as i64;
+    let bt_effective = if !req.by_transfers.is_empty() {
+        let mut s = 0.0;
+        for b in &req.by_transfers {
+            if !b.amount.is_finite() || b.amount < 0.0 {
+                return Err("Every By Transfer entry amount must be finite and non-negative.".into());
+            }
+            s += b.amount;
+        }
+        s
+    } else {
+        req.by_transfer
+    };
+    let by_transfer_paise = (bt_effective * 100.0).round() as i64;
     if deduction_paise + by_transfer_paise > total {
         return Err("Total deductions + By Transfer cannot exceed the gross bill amount.".into());
     }
@@ -3304,7 +3422,17 @@ fn update_bill_with_policy(
     } else {
         0.0
     };
-    let by_transfer = round_money(bill.by_transfer.max(0.0));
+    let clean_bts: Vec<(f64, String)> = bill
+        .by_transfers
+        .iter()
+        .filter(|b| b.amount.is_finite() && b.amount > 0.0)
+        .map(|b| (round_money(b.amount), b.transfer_to.trim().to_string()))
+        .collect();
+    let by_transfer = if !clean_bts.is_empty() {
+        round_money(clean_bts.iter().map(|(a, _)| *a).sum())
+    } else {
+        round_money(bill.by_transfer.max(0.0))
+    };
     tx.execute(
         "UPDATE bills SET
            bill_no = ?1, bill_date = ?2, bill_type = ?3, sanction_order_no = ?4,
@@ -3344,6 +3472,18 @@ fn update_bill_with_policy(
         ],
     )
     .map_err(|e| format!("Failed updating bill: {}", e))?;
+    tx.execute(
+        "DELETE FROM bill_by_transfers WHERE bill_id = ?1",
+        params![old_bill_id],
+    )
+    .map_err(|e| format!("Failed replacing bill By Transfer rows: {}", e))?;
+    for (bt_amt, bt_to) in &clean_bts {
+        tx.execute(
+            "INSERT INTO bill_by_transfers (bill_id, amount, transfer_to) VALUES (?1, ?2, ?3)",
+            params![old_bill_id, bt_amt, bt_to],
+        )
+        .map_err(|e| format!("Failed updating By Transfer rows: {}", e))?;
+    }
     tx.execute(
         "DELETE FROM bill_ftos WHERE bill_id = ?1",
         params![old_bill_id],
@@ -4618,7 +4758,17 @@ pub fn list_bills(
             COALESCE(fto_agg.fto_csv, '') AS fto_numbers_csv,
             COALESCE(amap.allot_csv, '') AS allotment_keys_csv,
             b.created_at,
-            ROUND(b.by_transfer, 2)
+            ROUND(b.by_transfer, 2),
+            COALESCE(bt_agg.bt_details, ''),
+            COALESCE(b.reference_no, ''),
+            COALESCE(b.tr_form_no, ''),
+            COALESCE(b.treasury_module, ''),
+            COALESCE(b.token_no, ''),
+            COALESCE(b.token_date, ''),
+            COALESCE(b.tv_no, ''),
+            COALESCE(b.tv_date, ''),
+            COALESCE(b.cheque_no, ''),
+            COALESCE(b.treasury_passed_date, '')
          FROM bills b
          LEFT JOIN hoa_master h ON h.hoa_accounting = b.hoa_accounting
          LEFT JOIN (
@@ -4631,6 +4781,16 @@ pub fn list_bills(
              FROM bill_ftos
              GROUP BY bill_id
          ) fto_agg ON fto_agg.bill_id = b.bill_id
+         LEFT JOIN (
+             SELECT bill_id,
+                    GROUP_CONCAT(
+                        CASE WHEN TRIM(transfer_to) != '' THEN printf('%.0f', amount) || ' -> ' || TRIM(transfer_to)
+                             ELSE printf('%.0f', amount) END,
+                        '; '
+                    ) AS bt_details
+             FROM bill_by_transfers
+             GROUP BY bill_id
+         ) bt_agg ON bt_agg.bill_id = b.bill_id
          LEFT JOIN (
              SELECT m.bill_id, GROUP_CONCAT(a.wbifms_allotment_id, ', ') AS allot_csv
              FROM bill_allotment_map m
@@ -4674,6 +4834,16 @@ pub fn list_bills(
             sgst_deduction: row.get(21)?,
             sd_deduction: row.get(22)?,
             by_transfer: row.get(29)?,
+            by_transfer_details: row.get(30)?,
+            reference_no: row.get(31)?,
+            tr_form_no: row.get(32)?,
+            treasury_module: row.get(33)?,
+            token_no: row.get(34)?,
+            token_date: row.get(35)?,
+            tv_no: row.get(36)?,
+            tv_date: row.get(37)?,
+            cheque_no: row.get(38)?,
+            treasury_passed_date: row.get(39)?,
             net_amount: row.get(23)?,
             beneficiary_count: row.get(24)?,
             fto_count: row.get(25)?,
@@ -4831,13 +5001,56 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
+    let mut bt_stmt = conn
+        .prepare("SELECT id, bill_id, amount, transfer_to FROM bill_by_transfers WHERE bill_id = ?1 ORDER BY id ASC")
+        .map_err(|e| e.to_string())?;
+    let by_transfers = bt_stmt
+        .query_map(params![bill_id], |row| {
+            Ok(crate::models::BillByTransferRow {
+                id: row.get(0)?,
+                bill_id: row.get(1)?,
+                amount: row.get(2)?,
+                transfer_to: row.get(3)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let treasury = conn
+        .query_row(
+            "SELECT COALESCE(reference_no, ''), COALESCE(tr_form_no, ''), COALESCE(treasury_module, ''),
+                    COALESCE(token_no, ''), COALESCE(token_date, ''), COALESCE(tv_no, ''),
+                    COALESCE(tv_date, ''), COALESCE(cheque_no, ''), COALESCE(treasury_passed_date, '')
+             FROM bills WHERE bill_id = ?1",
+            params![bill_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                ))
+            },
+        )
+        .unwrap_or_default();
+
     let total_amount: f64 = if beneficiaries.is_empty() {
         header.24
     } else {
         beneficiaries.iter().map(|b| b.amount).sum()
     };
     let total_amount = (total_amount * 100.0).round() / 100.0;
-    let by_transfer = round_money(header.23);
+    let by_transfer = if !by_transfers.is_empty() {
+        round_money(by_transfers.iter().map(|b| b.amount).sum())
+    } else {
+        round_money(header.23)
+    };
     let net_amount = round_money(
         total_amount - header.9 - header.10 - header.11 - header.12 - header.13 - by_transfer,
     );
@@ -4867,6 +5080,16 @@ pub fn get_bill_detail(conn: &Connection, bill_id: i64) -> Result<BillDetail, St
         sgst_deduction: header.12,
         sd_deduction: header.13,
         by_transfer,
+        by_transfers,
+        reference_no: treasury.0,
+        tr_form_no: treasury.1,
+        treasury_module: treasury.2,
+        token_no: treasury.3,
+        token_date: treasury.4,
+        tv_no: treasury.5,
+        tv_date: treasury.6,
+        cheque_no: treasury.7,
+        treasury_passed_date: treasury.8,
         gross_amount_override: round_money(header.24),
         net_amount,
         total_amount_words: rupees_to_words(total_amount),
@@ -4943,6 +5166,7 @@ pub fn commit_eb02_bills(
             financial_year: fy.to_string(),
             purpose_text: item.purpose_text.trim().to_string(),
             by_transfer: bt,
+            by_transfers: Vec::new(),
             gross_amount_override: if without_ben { gross } else { 0.0 },
             beneficiaries,
             allotment_charges: Vec::new(),
@@ -4951,6 +5175,38 @@ pub fn commit_eb02_bills(
         };
         match create_bill(conn, &create_req) {
             Ok(detail) => {
+                let passed_dt = if !item.tv_date.trim().is_empty() {
+                    item.tv_date.trim()
+                } else if !item.token_date.trim().is_empty() {
+                    item.token_date.trim()
+                } else {
+                    ""
+                };
+                let _ = conn.execute(
+                    "UPDATE bills
+                     SET reference_no = ?1,
+                         tr_form_no = ?2,
+                         treasury_module = ?3,
+                         token_no = ?4,
+                         token_date = ?5,
+                         tv_no = ?6,
+                         tv_date = ?7,
+                         cheque_no = ?8,
+                         treasury_passed_date = ?9
+                     WHERE bill_id = ?10",
+                    params![
+                        item.reference_no.trim(),
+                        item.tr_form_no.trim(),
+                        item.module.trim(),
+                        item.token_no.trim(),
+                        item.token_date.trim(),
+                        item.tv_no.trim(),
+                        item.tv_date.trim(),
+                        item.cheque_no.trim(),
+                        passed_dt,
+                        detail.bill_id
+                    ],
+                );
                 inserted_count += 1;
                 inserted_bill_nos.push(detail.bill_no);
             }
@@ -4966,6 +5222,900 @@ pub fn commit_eb02_bills(
         inserted_bill_nos,
         errors,
     })
+}
+
+pub fn reconcile_eb02_treasury_metadata(
+    conn: &mut Connection,
+    req: &crate::models::Eb02ReconcileRequest,
+) -> Result<crate::models::Eb02ReconcileSummary, String> {
+    let mut updated_count = 0usize;
+    let mut errors = Vec::new();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let now_ts = chrono::Local::now().format("%d/%m/%Y %H:%M").to_string();
+
+    for item in &req.items {
+        if item.bill_id <= 0 {
+            continue;
+        }
+        let passed_dt = if !item.tv_date.trim().is_empty() {
+            item.tv_date.trim()
+        } else if !item.token_date.trim().is_empty() {
+            item.token_date.trim()
+        } else {
+            ""
+        };
+        let res = if item.mark_passed {
+            tx.execute(
+                "UPDATE bills
+                 SET reference_no = CASE WHEN ?1 != '' THEN ?1 ELSE reference_no END,
+                     tr_form_no = CASE WHEN ?2 != '' THEN ?2 ELSE tr_form_no END,
+                     treasury_module = CASE WHEN ?3 != '' THEN ?3 ELSE treasury_module END,
+                     token_no = CASE WHEN ?4 != '' THEN ?4 ELSE token_no END,
+                     token_date = CASE WHEN ?5 != '' THEN ?5 ELSE token_date END,
+                     tv_no = CASE WHEN ?6 != '' THEN ?6 ELSE tv_no END,
+                     tv_date = CASE WHEN ?7 != '' THEN ?7 ELSE tv_date END,
+                     cheque_no = CASE WHEN ?8 != '' THEN ?8 ELSE cheque_no END,
+                     treasury_passed_date = CASE WHEN ?9 != '' THEN ?9 ELSE treasury_passed_date END,
+                     bill_status = CASE WHEN TRIM(bill_status) IN ('', 'Prepared', 'Submitted') THEN 'Passed' ELSE bill_status END,
+                     bill_status_updated_at = ?10
+                 WHERE bill_id = ?11",
+                params![
+                    item.reference_no.trim(),
+                    item.tr_form_no.trim(),
+                    item.module.trim(),
+                    item.token_no.trim(),
+                    item.token_date.trim(),
+                    item.tv_no.trim(),
+                    item.tv_date.trim(),
+                    item.cheque_no.trim(),
+                    passed_dt,
+                    now_ts,
+                    item.bill_id
+                ],
+            )
+        } else {
+            tx.execute(
+                "UPDATE bills
+                 SET reference_no = CASE WHEN ?1 != '' THEN ?1 ELSE reference_no END,
+                     tr_form_no = CASE WHEN ?2 != '' THEN ?2 ELSE tr_form_no END,
+                     treasury_module = CASE WHEN ?3 != '' THEN ?3 ELSE treasury_module END,
+                     token_no = CASE WHEN ?4 != '' THEN ?4 ELSE token_no END,
+                     token_date = CASE WHEN ?5 != '' THEN ?5 ELSE token_date END,
+                     tv_no = CASE WHEN ?6 != '' THEN ?6 ELSE tv_no END,
+                     tv_date = CASE WHEN ?7 != '' THEN ?7 ELSE tv_date END,
+                     cheque_no = CASE WHEN ?8 != '' THEN ?8 ELSE cheque_no END,
+                     treasury_passed_date = CASE WHEN ?9 != '' THEN ?9 ELSE treasury_passed_date END
+                 WHERE bill_id = ?10",
+                params![
+                    item.reference_no.trim(),
+                    item.tr_form_no.trim(),
+                    item.module.trim(),
+                    item.token_no.trim(),
+                    item.token_date.trim(),
+                    item.tv_no.trim(),
+                    item.tv_date.trim(),
+                    item.cheque_no.trim(),
+                    passed_dt,
+                    item.bill_id
+                ],
+            )
+        };
+        match res {
+            Ok(n) if n > 0 => updated_count += 1,
+            Ok(_) => errors.push(format!("Bill ID {} not found.", item.bill_id)),
+            Err(e) => errors.push(format!("Bill ID {}: {}", item.bill_id, e)),
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(crate::models::Eb02ReconcileSummary {
+        updated_count,
+        errors,
+    })
+}
+
+pub fn update_bill_treasury_manual(
+    conn: &mut Connection,
+    bill_id: i64,
+    req: &crate::models::ManualTreasuryUpdateRequest,
+) -> Result<BillDetail, String> {
+    if bill_id <= 0 {
+        return Err("Invalid bill ID.".into());
+    }
+    let passed_dt = if !req.treasury_passed_date.trim().is_empty() {
+        req.treasury_passed_date.trim().to_string()
+    } else if req.mark_passed && !req.tv_date.trim().is_empty() {
+        req.tv_date.trim().to_string()
+    } else {
+        String::new()
+    };
+    let n = if req.mark_passed {
+        conn.execute(
+            "UPDATE bills
+             SET reference_no = ?1,
+                 tr_form_no = ?2,
+                 treasury_module = ?3,
+                 token_no = ?4,
+                 token_date = ?5,
+                 tv_no = ?6,
+                 tv_date = ?7,
+                 cheque_no = ?8,
+                 treasury_passed_date = ?9,
+                 bill_status = CASE WHEN UPPER(TRIM(bill_type)) IN ('MGNREGA', 'WBJIT_BILLS', 'WBJIT', 'VBGRAMG') THEN 'Passed' ELSE bill_status END
+             WHERE bill_id = ?10",
+            params![
+                req.reference_no.trim(),
+                req.tr_form_no.trim(),
+                req.treasury_module.trim(),
+                req.token_no.trim(),
+                req.token_date.trim(),
+                req.tv_no.trim(),
+                req.tv_date.trim(),
+                req.cheque_no.trim(),
+                passed_dt,
+                bill_id,
+            ],
+        )
+    } else {
+        conn.execute(
+            "UPDATE bills
+             SET reference_no = ?1,
+                 tr_form_no = ?2,
+                 treasury_module = ?3,
+                 token_no = ?4,
+                 token_date = ?5,
+                 tv_no = ?6,
+                 tv_date = ?7,
+                 cheque_no = ?8,
+                 treasury_passed_date = ?9
+             WHERE bill_id = ?10",
+            params![
+                req.reference_no.trim(),
+                req.tr_form_no.trim(),
+                req.treasury_module.trim(),
+                req.token_no.trim(),
+                req.token_date.trim(),
+                req.tv_no.trim(),
+                req.tv_date.trim(),
+                req.cheque_no.trim(),
+                passed_dt,
+                bill_id,
+            ],
+        )
+    }
+    .map_err(|e| format!("Failed updating treasury details: {}", e))?;
+    if n == 0 {
+        return Err(format!("Bill ID {} not found.", bill_id));
+    }
+    get_bill_detail(conn, bill_id)
+}
+
+pub fn list_attention_resolutions(
+    conn: &Connection,
+    category: Option<&str>,
+) -> Result<Vec<crate::models::AttentionResolutionRow>, String> {
+    let cat = category.unwrap_or("").trim();
+    let map_row = |r: &rusqlite::Row<'_>| {
+        Ok(crate::models::AttentionResolutionRow {
+            id: r.get(0)?,
+            category: r.get(1)?,
+            entity_key: r.get(2)?,
+            resolution: r.get(3)?,
+            note: r.get(4)?,
+            resolved_at: r.get(5)?,
+        })
+    };
+    if cat.is_empty() {
+        let mut st = conn
+            .prepare(
+                "SELECT id, category, entity_key, resolution, note, resolved_at
+                 FROM attention_resolutions ORDER BY resolved_at DESC, id DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    } else {
+        let mut st = conn
+            .prepare(
+                "SELECT id, category, entity_key, resolution, note, resolved_at
+                 FROM attention_resolutions WHERE category = ?1 ORDER BY resolved_at DESC, id DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map(params![cat], map_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+}
+
+pub fn upsert_attention_resolution(
+    conn: &Connection,
+    req: &crate::models::UpsertAttentionResolutionRequest,
+) -> Result<crate::models::AttentionResolutionRow, String> {
+    let category = req.category.trim();
+    let entity_key = req.entity_key.trim();
+    let resolution = req.resolution.trim();
+    if category.is_empty() || entity_key.is_empty() || resolution.is_empty() {
+        return Err("category, entity_key, and resolution are required.".into());
+    }
+    conn.execute(
+        "INSERT INTO attention_resolutions (category, entity_key, resolution, note, resolved_at)
+         VALUES (?1, ?2, ?3, ?4, datetime('now', 'localtime'))
+         ON CONFLICT(category, entity_key) DO UPDATE SET
+           resolution = excluded.resolution,
+           note = excluded.note,
+           resolved_at = datetime('now', 'localtime')",
+        params![category, entity_key, resolution, req.note.trim()],
+    )
+    .map_err(|e| format!("Failed saving attention resolution: {}", e))?;
+    conn.query_row(
+        "SELECT id, category, entity_key, resolution, note, resolved_at
+         FROM attention_resolutions WHERE category = ?1 AND entity_key = ?2",
+        params![category, entity_key],
+        |r| {
+            Ok(crate::models::AttentionResolutionRow {
+                id: r.get(0)?,
+                category: r.get(1)?,
+                entity_key: r.get(2)?,
+                resolution: r.get(3)?,
+                note: r.get(4)?,
+                resolved_at: r.get(5)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn delete_attention_resolution(
+    conn: &Connection,
+    category: &str,
+    entity_key: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM attention_resolutions WHERE category = ?1 AND entity_key = ?2",
+        params![category.trim(), entity_key.trim()],
+    )
+    .map_err(|e| format!("Failed deleting attention resolution: {}", e))?;
+    Ok(())
+}
+
+pub fn get_dashboard_insights(
+    conn: &Connection,
+    fy: Option<&str>,
+) -> Result<crate::models::DashboardInsightsResponse, String> {
+    use std::collections::BTreeMap;
+    let fy_clean = fy.unwrap_or("").trim();
+    let fy_opt = if fy_clean.is_empty() || fy_clean.eq_ignore_ascii_case("ALL") {
+        None
+    } else {
+        Some(fy_clean)
+    };
+    let fy_clause_b = if fy_opt.is_some() { " AND b.financial_year = ?1" } else { "" };
+    let fy_clause_a = if fy_opt.is_some() { " AND a.financial_year = ?1" } else { "" };
+
+    let scalar_pair = |sql: &str| -> (usize, f64) {
+        let Ok(mut st) = conn.prepare(sql) else {
+            return (0, 0.0);
+        };
+        let mapper = |r: &rusqlite::Row<'_>| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, f64>(1)?));
+        if let Some(f) = fy_opt {
+            st.query_row(params![f], mapper).unwrap_or((0, 0.0))
+        } else {
+            st.query_row([], mapper).unwrap_or((0, 0.0))
+        }
+    };
+
+    // 1. PBA bills without beneficiaries
+    let pba_no_ben = scalar_pair(&format!(
+        "SELECT COUNT(*), COALESCE(SUM(b.gross_amount_override), 0.0)
+         FROM bills b
+         WHERE UPPER(TRIM(b.bill_type)) = 'BENEFICIARY'
+           AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id){}",
+        fy_clause_b
+    ));
+
+    // 2. Bills with UNKNOWN purpose
+    let unknown_purpose = scalar_pair(&format!(
+        "SELECT COUNT(*), COALESCE(SUM(
+            CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                 THEN b.gross_amount_override
+                 ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+            END
+         ), 0.0)
+         FROM bills b
+         WHERE (UPPER(TRIM(b.purpose_text)) = 'UNKNOWN' OR TRIM(b.purpose_text) = ''){}",
+        fy_clause_b
+    ));
+
+    // 3. Bills not linked to any allotment
+    let unlinked_bills = scalar_pair(&format!(
+        "SELECT COUNT(*), COALESCE(SUM(
+            CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                 THEN b.gross_amount_override
+                 ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+            END
+         ), 0.0)
+         FROM bills b
+         WHERE NOT EXISTS (SELECT 1 FROM bill_allotment_map m WHERE m.bill_id = b.bill_id){}",
+        fy_clause_b
+    ));
+
+    // 4. Allotments missing attached PDF (WBJIT allotments do not have PDFs)
+    let missing_pdf = scalar_pair(&format!(
+        "SELECT COUNT(*), COALESCE(SUM(a.allotted_amount - a.withdrawal), 0.0)
+         FROM allotments a
+         WHERE UPPER(TRIM(COALESCE(a.allotment_type, ''))) != 'WBJIT'
+           AND NOT EXISTS (SELECT 1 FROM allotment_pdfs p WHERE p.allotment_key = a.allotment_key){}",
+        fy_clause_a
+    ));
+
+    // 5. Potential duplicate bills (same HOA + Gross + Date, >1 unresolved bill)
+    let dup_bills = scalar_pair(&format!(
+        "WITH bill_totals AS (
+            SELECT b.bill_id, b.hoa_accounting, b.bill_date, b.financial_year,
+                   ROUND(CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                              THEN b.gross_amount_override
+                              ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+                         END, 2) AS gross
+            FROM bills b
+            WHERE NOT EXISTS (
+                SELECT 1 FROM attention_resolutions ar
+                WHERE ar.category = 'duplicate-bills' AND ar.entity_key = CAST(b.bill_id AS TEXT)
+            ){}
+         )
+         SELECT COALESCE(SUM(cnt), 0), COALESCE(SUM(cnt * gross), 0.0)
+         FROM (
+            SELECT hoa_accounting, bill_date, gross, COUNT(*) AS cnt
+            FROM bill_totals
+            WHERE gross > 0
+            GROUP BY hoa_accounting, bill_date, gross
+            HAVING COUNT(*) > 1
+         )",
+        fy_clause_b
+    ));
+
+    // 6. Bills missing EB-02 Treasury Reference No (non-WBJIT / non-MGNREGA)
+    let pending_treasury = scalar_pair(&format!(
+        "SELECT COUNT(*), COALESCE(SUM(
+            CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                 THEN b.gross_amount_override
+                 ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+            END
+         ), 0.0)
+         FROM bills b
+         WHERE UPPER(TRIM(b.bill_type)) NOT IN ('MGNREGA', 'WBJIT_BILLS', 'WBJIT', 'VBGRAMG')
+           AND TRIM(COALESCE(b.reference_no, '')) = ''{}",
+        fy_clause_b
+    ));
+
+    let collect_ids = |sql: &str| -> Vec<String> {
+        let Ok(mut st) = conn.prepare(sql) else {
+            return Vec::new();
+        };
+        let mapper = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
+        if let Some(f) = fy_opt {
+            st.query_map(params![f], mapper)
+                .ok()
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        } else {
+            st.query_map([], mapper)
+                .ok()
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        }
+    };
+
+    let pba_no_ben_ids = collect_ids(&format!(
+        "SELECT CAST(b.bill_id AS TEXT) FROM bills b
+         WHERE UPPER(TRIM(b.bill_type)) = 'BENEFICIARY'
+           AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id){}",
+        fy_clause_b
+    ));
+    let unknown_purpose_ids = collect_ids(&format!(
+        "SELECT CAST(b.bill_id AS TEXT) FROM bills b
+         WHERE (UPPER(TRIM(b.purpose_text)) = 'UNKNOWN' OR TRIM(b.purpose_text) = ''){}",
+        fy_clause_b
+    ));
+    let unlinked_bill_ids = collect_ids(&format!(
+        "SELECT CAST(b.bill_id AS TEXT) FROM bills b
+         WHERE NOT EXISTS (SELECT 1 FROM bill_allotment_map m WHERE m.bill_id = b.bill_id){}",
+        fy_clause_b
+    ));
+    let missing_pdf_keys = collect_ids(&format!(
+        "SELECT a.allotment_key FROM allotments a
+         WHERE UPPER(TRIM(COALESCE(a.allotment_type, ''))) != 'WBJIT'
+           AND NOT EXISTS (SELECT 1 FROM allotment_pdfs p WHERE p.allotment_key = a.allotment_key){}",
+        fy_clause_a
+    ));
+    let pending_treasury_ids = collect_ids(&format!(
+        "SELECT CAST(b.bill_id AS TEXT) FROM bills b
+         WHERE UPPER(TRIM(b.bill_type)) NOT IN ('MGNREGA', 'WBJIT_BILLS', 'WBJIT', 'VBGRAMG')
+           AND TRIM(COALESCE(b.reference_no, '')) = ''{}",
+        fy_clause_b
+    ));
+    let dup_bill_ids = collect_ids(&format!(
+        "WITH bill_totals AS (
+            SELECT b.bill_id, b.hoa_accounting, b.bill_date,
+                   ROUND(CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                              THEN b.gross_amount_override
+                              ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+                         END, 2) AS gross
+            FROM bills b
+            WHERE NOT EXISTS (
+                SELECT 1 FROM attention_resolutions ar
+                WHERE ar.category = 'duplicate-bills' AND ar.entity_key = CAST(b.bill_id AS TEXT)
+            ){}
+         ),
+         dups AS (
+            SELECT hoa_accounting, bill_date, gross FROM bill_totals
+            WHERE gross > 0 GROUP BY hoa_accounting, bill_date, gross HAVING COUNT(*) > 1
+         )
+         SELECT CAST(bt.bill_id AS TEXT) FROM bill_totals bt
+         JOIN dups d ON d.hoa_accounting = bt.hoa_accounting AND d.bill_date = bt.bill_date AND d.gross = bt.gross",
+        fy_clause_b
+    ));
+
+    let attention = vec![
+        crate::models::DashboardAttentionItem {
+            key: "pba-no-ben".into(),
+            label: "PBA Bills Missing Beneficiaries".into(),
+            count: pba_no_ben.0,
+            amount: round_money(pba_no_ben.1),
+            severity: if pba_no_ben.0 > 0 { "warning" } else { "info" }.into(),
+            target_tab: "bills".into(),
+            hint: "Imported PBA bills waiting for beneficiary rows".into(),
+            filter_ids: pba_no_ben_ids,
+        },
+        crate::models::DashboardAttentionItem {
+            key: "unknown-purpose".into(),
+            label: "Bills with Blank / UNKNOWN Purpose".into(),
+            count: unknown_purpose.0,
+            amount: round_money(unknown_purpose.1),
+            severity: if unknown_purpose.0 > 0 { "warning" } else { "info" }.into(),
+            target_tab: "bills".into(),
+            hint: "Tag purpose/description for clean audit reports".into(),
+            filter_ids: unknown_purpose_ids,
+        },
+        crate::models::DashboardAttentionItem {
+            key: "unlinked-bills".into(),
+            label: "Bills Not Linked to Allotment".into(),
+            count: unlinked_bills.0,
+            amount: round_money(unlinked_bills.1),
+            severity: if unlinked_bills.0 > 0 { "info" } else { "info" }.into(),
+            target_tab: "bills".into(),
+            hint: "Link bills to WBIFMS allotments to track remaining balance".into(),
+            filter_ids: unlinked_bill_ids,
+        },
+        crate::models::DashboardAttentionItem {
+            key: "missing-pdf".into(),
+            label: "Allotments Without Order PDF".into(),
+            count: missing_pdf.0,
+            amount: round_money(missing_pdf.1),
+            severity: if missing_pdf.0 > 0 { "info" } else { "info" }.into(),
+            target_tab: "allotments".into(),
+            hint: "Use Smart PDF Folder / ZIP Auto-Attach in F2".into(),
+            filter_ids: missing_pdf_keys,
+        },
+        crate::models::DashboardAttentionItem {
+            key: "pending-treasury".into(),
+            label: "Bills Pending EB-02 Reconciliation".into(),
+            count: pending_treasury.0,
+            amount: round_money(pending_treasury.1),
+            severity: if pending_treasury.0 > 0 { "info" } else { "info" }.into(),
+            target_tab: "bills".into(),
+            hint: "Filter bills missing EB-02 Treasury Reference No".into(),
+            filter_ids: pending_treasury_ids,
+        },
+        crate::models::DashboardAttentionItem {
+            key: "duplicate-bills".into(),
+            label: "Possible Duplicate Bills".into(),
+            count: dup_bills.0,
+            amount: round_money(dup_bills.1),
+            severity: if dup_bills.0 > 0 { "danger" } else { "info" }.into(),
+            target_tab: "bills".into(),
+            hint: "Same HOA + Date + Gross amount across multiple bill nos".into(),
+            filter_ids: dup_bill_ids,
+        },
+    ];
+
+    // Extra Aging (30/60/90+ days zero-expenditure) & FY vs Bill Date mismatch checks
+    let mut aging_30: Vec<String> = Vec::new();
+    let mut aging_30_amt = 0.0;
+    let mut aging_60: Vec<String> = Vec::new();
+    let mut aging_60_amt = 0.0;
+    let mut aging_90: Vec<String> = Vec::new();
+    let mut aging_90_amt = 0.0;
+    let today_nd = chrono::Local::now().date_naive();
+    let age_sql = format!(
+        "SELECT a.allotment_key, a.allotment_date, (a.allotted_amount - a.withdrawal)
+         FROM allotments a
+         WHERE NOT EXISTS (SELECT 1 FROM bill_allotment_map m WHERE m.allotment_key = a.allotment_key)
+           AND (a.allotted_amount - a.withdrawal) > 0{}",
+        fy_clause_a
+    );
+    if let Ok(mut st) = conn.prepare(&age_sql) {
+        let map = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?));
+        let rows: Vec<(String, String, f64)> = if let Some(f) = fy_opt {
+            st.query_map(params![f], map).ok().map(|it| it.flatten().collect()).unwrap_or_default()
+        } else {
+            st.query_map([], map).ok().map(|it| it.flatten().collect()).unwrap_or_default()
+        };
+        for (key, dt, net) in rows {
+            if let Some(nd) = crate::allotment_pdf_matcher::parse_ddmmyyyy_naive(&dt) {
+                let days = (today_nd - nd).num_days();
+                if days > 90 {
+                    aging_90.push(key);
+                    aging_90_amt += net;
+                } else if days > 60 {
+                    aging_60.push(key);
+                    aging_60_amt += net;
+                } else if days > 30 {
+                    aging_30.push(key);
+                    aging_30_amt += net;
+                }
+            }
+        }
+    }
+
+    let mut fy_mismatch_ids: Vec<String> = Vec::new();
+    let mut fy_mismatch_amt = 0.0;
+    let mm_sql = format!(
+        "SELECT CAST(b.bill_id AS TEXT), b.bill_date, b.financial_year,
+                CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                     THEN b.gross_amount_override
+                     ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+                END
+         FROM bills b
+         WHERE NOT EXISTS (
+             SELECT 1 FROM attention_resolutions ar
+             WHERE ar.category = 'fy-date-mismatch' AND ar.entity_key = CAST(b.bill_id AS TEXT)
+         ){}",
+        fy_clause_b
+    );
+    if let Ok(mut st) = conn.prepare(&mm_sql) {
+        let map = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?));
+        let rows: Vec<(String, String, String, f64)> = if let Some(f) = fy_opt {
+            st.query_map(params![f], map).ok().map(|it| it.flatten().collect()).unwrap_or_default()
+        } else {
+            st.query_map([], map).ok().map(|it| it.flatten().collect()).unwrap_or_default()
+        };
+        for (bid, dt, fy_s, gross) in rows {
+            if let Some(nd) = crate::allotment_pdf_matcher::parse_ddmmyyyy_naive(&dt) {
+                use chrono::Datelike;
+                let expected = if nd.month() >= 4 {
+                    format!("{}-{}", nd.year(), nd.year() + 1)
+                } else {
+                    format!("{}-{}", nd.year() - 1, nd.year())
+                };
+                if !fy_s.trim().is_empty() && expected != fy_s.trim() {
+                    fy_mismatch_ids.push(bid);
+                    fy_mismatch_amt += gross;
+                }
+            }
+        }
+    }
+
+    let mut attention = attention;
+    attention.push(crate::models::DashboardAttentionItem {
+        key: "fy-date-mismatch".into(),
+        label: "FY vs Bill Date Mismatches".into(),
+        count: fy_mismatch_ids.len(),
+        amount: round_money(fy_mismatch_amt),
+        severity: if fy_mismatch_ids.is_empty() { "info" } else { "danger" }.into(),
+        target_tab: "bills".into(),
+        hint: "Bills whose Bill Date falls outside their tagged Financial Year".into(),
+        filter_ids: fy_mismatch_ids,
+    });
+    attention.push(crate::models::DashboardAttentionItem {
+        key: "aging-90".into(),
+        label: "Unspent Allotments > 90 Days".into(),
+        count: aging_90.len(),
+        amount: round_money(aging_90_amt),
+        severity: if aging_90.is_empty() { "info" } else { "danger" }.into(),
+        target_tab: "allotments".into(),
+        hint: "Zero-expenditure allotments older than 90 days".into(),
+        filter_ids: aging_90,
+    });
+    attention.push(crate::models::DashboardAttentionItem {
+        key: "aging-60".into(),
+        label: "Unspent Allotments 61–90 Days".into(),
+        count: aging_60.len(),
+        amount: round_money(aging_60_amt),
+        severity: if aging_60.is_empty() { "info" } else { "warning" }.into(),
+        target_tab: "allotments".into(),
+        hint: "Zero-expenditure allotments 61 to 90 days old".into(),
+        filter_ids: aging_60,
+    });
+    attention.push(crate::models::DashboardAttentionItem {
+        key: "aging-30".into(),
+        label: "Unspent Allotments 31–60 Days".into(),
+        count: aging_30.len(),
+        amount: round_money(aging_30_amt),
+        severity: if aging_30.is_empty() { "info" } else { "warning" }.into(),
+        target_tab: "allotments".into(),
+        hint: "Zero-expenditure allotments 31 to 60 days old".into(),
+        filter_ids: aging_30,
+    });
+
+    // Monthly Trend: parse DD/MM/YYYY into YYYY-MM buckets
+    let mut trend_map: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let to_ym = |d: &str| -> Option<String> {
+        let p: Vec<&str> = d.trim().split('/').collect();
+        if p.len() == 3 && p[2].len() == 4 && p[1].len() == 2 {
+            Some(format!("{}-{}", p[2], p[1]))
+        } else {
+            None
+        }
+    };
+    let a_sql = format!(
+        "SELECT a.allotment_date, (a.allotted_amount - a.withdrawal) FROM allotments a WHERE 1=1{}",
+        fy_clause_a
+    );
+    if let Ok(mut st) = conn.prepare(&a_sql) {
+        let collect = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?));
+        let rows: Vec<(String, f64)> = if let Some(f) = fy_opt {
+            st.query_map(params![f], collect)
+                .ok()
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        } else {
+            st.query_map([], collect)
+                .ok()
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        for (dt, net) in rows {
+            if let Some(ym) = to_ym(&dt) {
+                trend_map.entry(ym).or_insert((0.0, 0.0)).0 += net;
+            }
+        }
+    }
+    let b_sql = format!(
+        "SELECT b.bill_date,
+                CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                     THEN b.gross_amount_override
+                     ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+                END
+         FROM bills b WHERE 1=1{}",
+        fy_clause_b
+    );
+    if let Ok(mut st) = conn.prepare(&b_sql) {
+        let collect = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?));
+        let rows: Vec<(String, f64)> = if let Some(f) = fy_opt {
+            st.query_map(params![f], collect)
+                .ok()
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        } else {
+            st.query_map([], collect)
+                .ok()
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        for (dt, gross) in rows {
+            if let Some(ym) = to_ym(&dt) {
+                trend_map.entry(ym).or_insert((0.0, 0.0)).1 += gross;
+            }
+        }
+    }
+
+    let month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let monthly_trend = trend_map
+        .into_iter()
+        .map(|(ym, (allotted, billed))| {
+            let parts: Vec<&str> = ym.split('-').collect();
+            let label = if parts.len() == 2 {
+                let m_idx = parts[1].parse::<usize>().unwrap_or(1).clamp(1, 12) - 1;
+                format!("{} {}", month_names[m_idx], &parts[0][2..])
+            } else {
+                ym.clone()
+            };
+            crate::models::MonthlyTrendPoint {
+                month: label,
+                ym,
+                allotted: round_money(allotted),
+                billed: round_money(billed),
+            }
+        })
+        .collect();
+
+    Ok(crate::models::DashboardInsightsResponse {
+        attention,
+        monthly_trend,
+    })
+}
+
+pub fn global_search(
+    conn: &Connection,
+    query: &str,
+    fy: Option<&str>,
+) -> Result<Vec<crate::models::GlobalSearchResult>, String> {
+    let q = query.trim();
+    if q.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let pattern = format!("%{}%", q);
+    let fy_clean = fy.unwrap_or("").trim();
+    let fy_opt = if fy_clean.is_empty() || fy_clean.eq_ignore_ascii_case("ALL") {
+        None
+    } else {
+        Some(fy_clean)
+    };
+    let mut out = Vec::new();
+
+    // Bills (Bill No, Sanction No, Purpose, Ref No, TV No, HOA)
+    if let Ok(mut st) = conn.prepare(
+        "SELECT b.bill_id, b.bill_no, b.bill_type, b.bill_date, b.hoa_accounting, b.financial_year,
+                CASE WHEN b.gross_amount_override > 0 AND NOT EXISTS (SELECT 1 FROM beneficiaries bn WHERE bn.bill_id = b.bill_id)
+                     THEN b.gross_amount_override
+                     ELSE COALESCE((SELECT SUM(bn.amount) FROM beneficiaries bn WHERE bn.bill_id = b.bill_id), 0.0)
+                END AS gross,
+                b.purpose_text
+         FROM bills b
+         WHERE (?2 = '' OR b.financial_year = ?2)
+           AND (b.bill_no LIKE ?1 OR b.hoa_accounting LIKE ?1 OR b.purpose_text LIKE ?1
+                OR b.sanction_order_no LIKE ?1 OR b.reference_no LIKE ?1 OR b.tv_no LIKE ?1
+                OR b.token_no LIKE ?1 OR b.gp_name LIKE ?1)
+         ORDER BY b.bill_id DESC LIMIT 12",
+    ) {
+        if let Ok(rows) = st.query_map(params![&pattern, fy_opt.unwrap_or("")], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, f64>(6)?,
+                r.get::<_, String>(7)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                out.push(crate::models::GlobalSearchResult {
+                    kind: "bill".into(),
+                    title: format!("Bill {}", r.1),
+                    subtitle: format!("{} · {} · {} · {}", r.2, r.3, r.4, r.7),
+                    financial_year: r.5,
+                    amount: round_money(r.6),
+                    target_tab: "bills".into(),
+                    target_id: r.0.to_string(),
+                    query_hint: r.1,
+                });
+            }
+        }
+    }
+
+    // Allotments
+    if let Ok(mut st) = conn.prepare(
+        "SELECT allotment_key, wbifms_allotment_id, allotment_type, allotment_date, hoa_accounting,
+                financial_year, (allotted_amount - withdrawal), memo_no, remarks
+         FROM allotments
+         WHERE (?2 = '' OR financial_year = ?2)
+           AND (wbifms_allotment_id LIKE ?1 OR hoa_accounting LIKE ?1 OR memo_no LIKE ?1 OR remarks LIKE ?1 OR agency_name LIKE ?1)
+         LIMIT 10",
+    ) {
+        if let Ok(rows) = st.query_map(params![&pattern, fy_opt.unwrap_or("")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, f64>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                out.push(crate::models::GlobalSearchResult {
+                    kind: "allotment".into(),
+                    title: format!("Allotment {}", r.1),
+                    subtitle: format!("{} · {} · Memo {} · {}", r.2, r.3, r.7, r.8),
+                    financial_year: r.5,
+                    amount: round_money(r.6),
+                    target_tab: "allotments".into(),
+                    target_id: r.0,
+                    query_hint: r.1,
+                });
+            }
+        }
+    }
+
+    // FTO Numbers
+    if let Ok(mut st) = conn.prepare(
+        "SELECT b.bill_id, f.fto_no, b.bill_no, b.financial_year, f.fto_amount, b.gp_name
+         FROM bill_ftos f JOIN bills b ON b.bill_id = f.bill_id
+         WHERE (?2 = '' OR b.financial_year = ?2) AND f.fto_no LIKE ?1
+         LIMIT 8",
+    ) {
+        if let Ok(rows) = st.query_map(params![&pattern, fy_opt.unwrap_or("")], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                out.push(crate::models::GlobalSearchResult {
+                    kind: "fto".into(),
+                    title: format!("FTO {}", r.1),
+                    subtitle: format!("Bill {} · GP {}", r.2, r.5),
+                    financial_year: r.3,
+                    amount: round_money(r.4),
+                    target_tab: "bills".into(),
+                    target_id: r.0.to_string(),
+                    query_hint: r.1,
+                });
+            }
+        }
+    }
+
+    // Beneficiaries / Payees
+    if let Ok(mut st) = conn.prepare(
+        "SELECT b.bill_id, bn.beneficiary_name, b.bill_no, b.financial_year, bn.amount, b.bill_date
+         FROM beneficiaries bn JOIN bills b ON b.bill_id = bn.bill_id
+         WHERE (?2 = '' OR b.financial_year = ?2) AND bn.beneficiary_name LIKE ?1
+         LIMIT 8",
+    ) {
+        if let Ok(rows) = st.query_map(params![&pattern, fy_opt.unwrap_or("")], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                out.push(crate::models::GlobalSearchResult {
+                    kind: "beneficiary".into(),
+                    title: r.1,
+                    subtitle: format!("Bill {} · {}", r.2, r.5),
+                    financial_year: r.3,
+                    amount: round_money(r.4),
+                    target_tab: "bills".into(),
+                    target_id: r.0.to_string(),
+                    query_hint: r.2,
+                });
+            }
+        }
+    }
+
+    // HOAs
+    if let Ok(mut st) = conn.prepare(
+        "SELECT hoa_accounting, description FROM hoa_master
+         WHERE hoa_accounting LIKE ?1 OR description LIKE ?1 LIMIT 6",
+    ) {
+        if let Ok(rows) = st.query_map(params![&pattern], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for r in rows.flatten() {
+                out.push(crate::models::GlobalSearchResult {
+                    kind: "hoa".into(),
+                    title: r.0.clone(),
+                    subtitle: if r.1.is_empty() { "Head of Account".into() } else { r.1 },
+                    financial_year: fy_opt.unwrap_or("").into(),
+                    amount: 0.0,
+                    target_tab: "dashboard".into(),
+                    target_id: r.0.clone(),
+                    query_hint: r.0,
+                });
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 pub fn bulk_update_bill_statuses(
@@ -5279,6 +6429,7 @@ mod tests {
             sgst_deduction: 4.0,
             sd_deduction: 6.0,
             by_transfer: 0.0,
+            by_transfers: Vec::new(),
             gross_amount_override: 0.0,
             beneficiaries: vec![BeneficiaryInput {
                 beneficiary_name: "Test Payee".into(),
@@ -5408,6 +6559,7 @@ mod tests {
                     sgst_deduction: 0.0,
                     sd_deduction: 0.0,
                     by_transfer: 0.0,
+                    by_transfers: Vec::new(),
                     gross_amount_override: 0.0,
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: "Test Payee".into(),
@@ -5582,6 +6734,7 @@ mod tests {
                     sgst_deduction: 0.0,
                     sd_deduction: 0.0,
                     by_transfer: 0.0,
+                    by_transfers: Vec::new(),
                     gross_amount_override: 0.0,
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: "Test Payee".into(),
@@ -5635,6 +6788,7 @@ mod tests {
                 sgst_deduction: 10.0,
                 sd_deduction: 5.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Works supplier".into(),
@@ -5688,6 +6842,7 @@ mod tests {
                     sgst_deduction: 0.0,
                     sd_deduction: 50.0,
                     by_transfer: 0.0,
+                    by_transfers: Vec::new(),
                     gross_amount_override: 0.0,
                     beneficiaries: vec![BeneficiaryInput {
                         beneficiary_name: "Corrected supplier".into(),
@@ -5906,6 +7061,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G WAGE PAYMENT BILL OF CHAKDIGNAGAR GRAM PANCHAYAT"
@@ -5944,6 +7100,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM G WAGE PAYMENT BILL OF DOGACHHI GP".into(),
@@ -6082,6 +7239,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Payee".into(),
@@ -6193,6 +7351,7 @@ mod tests {
             sgst_deduction: 0.0,
             sd_deduction: 0.0,
             by_transfer: 0.0,
+            by_transfers: Vec::new(),
             gross_amount_override: 0.0,
             beneficiaries: vec![BeneficiaryInput {
                 beneficiary_name: "Payee".into(),
@@ -6281,6 +7440,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Vendor".into(),
@@ -6346,6 +7506,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat".into(),
@@ -6389,6 +7550,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Wage Bill Payment of ASANNAGAR Gram Panchayat".into(),
@@ -6433,6 +7595,7 @@ mod tests {
                 sgst_deduction: 50.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Materials Bill Payment of BHALUKA Gram Panchayat".into(),
@@ -6472,6 +7635,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Wage Bill Payment of RUIPUKUR Gram Panchayat".into(),
@@ -6516,6 +7680,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Vendor".into(),
@@ -6567,6 +7732,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "Agency".into(),
@@ -6624,6 +7790,7 @@ mod tests {
                 sgst_deduction: 0.0,
                 sd_deduction: 0.0,
                 by_transfer: 0.0,
+                by_transfers: Vec::new(),
                 gross_amount_override: 0.0,
                 beneficiaries: vec![BeneficiaryInput {
                     beneficiary_name: "VB-G RAM-G Materials Bill Payment of DOGACHHI Gram Panchayat".into(),
@@ -6973,6 +8140,192 @@ mod tests {
 
         let cleared_pdf = delete_allotment_pdf(&mut conn, &db_path, &a1.allotment_key).unwrap();
         assert!(!cleared_pdf.has_pdf);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_v130_wbjit_missing_pdf_exclusion_resolutions_treasury_and_ftos() {
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_v130_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("wbifms.db");
+        let mut conn = open_and_init_db(&db_path).unwrap();
+
+        upsert_hoa(
+            &conn,
+            &HoaMaster {
+                hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                hoa_wbifms_raw: "40-2505-02-101-011-00-31-02-V".into(),
+                description: "Test HOA".into(),
+            },
+        )
+        .unwrap();
+
+        // 1. WBJIT allotment excluded from missing-pdf; E-BILLING allotment included
+        add_manual_allotment(
+            &mut conn,
+            &ManualAllotmentInput {
+                wbifms_allotment_id: "D-WBJIT-1".into(),
+                hoa_raw_or_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                hoa_description: None,
+                financial_year: "2026-2027".into(),
+                allotment_date: "01/05/2026".into(),
+                memo_no: "M-1".into(),
+                agency_name: "Test".into(),
+                remarks: "".into(),
+                allotment_type: "WBJIT".into(),
+                allotted_amount: 10000.0,
+                withdrawal: 0.0,
+            },
+        )
+        .unwrap();
+        add_manual_allotment(
+            &mut conn,
+            &ManualAllotmentInput {
+                wbifms_allotment_id: "EBILL-1".into(),
+                hoa_raw_or_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                hoa_description: None,
+                financial_year: "2026-2027".into(),
+                allotment_date: "01/05/2026".into(),
+                memo_no: "M-2".into(),
+                agency_name: "Test".into(),
+                remarks: "".into(),
+                allotment_type: "E-BILLING".into(),
+                allotted_amount: 5000.0,
+                withdrawal: 0.0,
+            },
+        )
+        .unwrap();
+
+        // 2. Two duplicate Standard bills + one FY mismatch bill + one WBJIT bill with FTO-wise deductions
+        let mk_std = |no: &str, dt: &str, fy: &str| CreateBillRequest {
+            bill_no: no.into(),
+            bill_date: dt.into(),
+            bill_type: "STANDARD".into(),
+            sanction_order_no: "S1".into(),
+            sanction_date: dt.into(),
+            hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+            financial_year: fy.into(),
+            purpose_text: "Test".into(),
+            beneficiaries: vec![BeneficiaryInput {
+                beneficiary_name: "Payee A".into(),
+                amount: 1000.0,
+                grn_number: "".into(),
+                challan_no: "".into(),
+                challan_date: "".into(),
+            }],
+            ..Default::default()
+        };
+        let d1 = create_bill(&mut conn, &mk_std("DUP-1", "10/06/2026", "2026-2027")).unwrap();
+        let _d2 = create_bill(&mut conn, &mk_std("DUP-2", "10/06/2026", "2026-2027")).unwrap();
+        let mm = create_bill(&mut conn, &mk_std("MM-1", "10/01/2026", "2026-2027")).unwrap();
+
+        let wbjit_bill = create_bill(
+            &mut conn,
+            &CreateBillRequest {
+                bill_no: "WBJ-FTO-1".into(),
+                bill_date: "15/06/2026".into(),
+                bill_type: "WBJIT_BILLS".into(),
+                sanction_order_no: "S2".into(),
+                sanction_date: "15/06/2026".into(),
+                hoa_accounting: "40-2505-02-101-011-00-31-02-V".into(),
+                financial_year: "2026-2027".into(),
+                purpose_text: "WBJIT Material".into(),
+                deduction_mode: "FTO_WISE".into(),
+                beneficiaries: vec![BeneficiaryInput {
+                    beneficiary_name: "Vendor X".into(),
+                    amount: 5000.0,
+                    grn_number: "".into(),
+                    challan_no: "".into(),
+                    challan_date: "".into(),
+                }],
+                ftos: vec![BillFtoInput {
+                    fto_no: "FTO-WBJ-01".into(),
+                    fto_amount: 5000.0,
+                    it_deduction: 100.0,
+                    cess_deduction: 50.0,
+                    cgst_deduction: 90.0,
+                    sgst_deduction: 90.0,
+                    sd_deduction: 200.0,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(wbjit_bill.deduction_mode, "FTO_WISE");
+        assert_eq!(wbjit_bill.it_deduction, 100.0);
+        assert_eq!(wbjit_bill.net_amount, 4470.0);
+
+        let ins0 = get_dashboard_insights(&conn, Some("2026-2027")).unwrap();
+        let miss_pdf = ins0.attention.iter().find(|i| i.key == "missing-pdf").unwrap();
+        assert_eq!(miss_pdf.count, 1);
+        assert_eq!(miss_pdf.filter_ids[0], "40-2505-02-101-011-00-31-02-V|EBILL-1");
+        assert_eq!(
+            ins0.attention.iter().find(|i| i.key == "duplicate-bills").unwrap().count,
+            2
+        );
+        assert_eq!(
+            ins0.attention.iter().find(|i| i.key == "fy-date-mismatch").unwrap().count,
+            1
+        );
+
+        // 3. Resolve duplicate & FY mismatch
+        upsert_attention_resolution(
+            &conn,
+            &crate::models::UpsertAttentionResolutionRequest {
+                category: "duplicate-bills".into(),
+                entity_key: d1.bill_id.to_string(),
+                resolution: "not_duplicate".into(),
+                note: "Different work order".into(),
+            },
+        )
+        .unwrap();
+        upsert_attention_resolution(
+            &conn,
+            &crate::models::UpsertAttentionResolutionRequest {
+                category: "fy-date-mismatch".into(),
+                entity_key: mm.bill_id.to_string(),
+                resolution: "resolved".into(),
+                note: "Verified".into(),
+            },
+        )
+        .unwrap();
+
+        let ins1 = get_dashboard_insights(&conn, Some("2026-2027")).unwrap();
+        assert_eq!(
+            ins1.attention.iter().find(|i| i.key == "duplicate-bills").unwrap().count,
+            0
+        );
+        assert_eq!(
+            ins1.attention.iter().find(|i| i.key == "fy-date-mismatch").unwrap().count,
+            0
+        );
+
+        // 4. Manual treasury update + clearing field
+        let tr = update_bill_treasury_manual(
+            &mut conn,
+            d1.bill_id,
+            &crate::models::ManualTreasuryUpdateRequest {
+                reference_no: "REF-MAN-1".into(),
+                token_no: "TK-99".into(),
+                token_date: "12/06/2026".into(),
+                tv_no: "TV-44".into(),
+                tv_date: "15/06/2026".into(),
+                cheque_no: "CHQ-77".into(),
+                treasury_module: "e-Billing".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(tr.reference_no, "REF-MAN-1");
+        assert_eq!(tr.token_no, "TK-99");
+        assert_eq!(tr.tv_no, "TV-44");
+        assert_eq!(tr.cheque_no, "CHQ-77");
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);

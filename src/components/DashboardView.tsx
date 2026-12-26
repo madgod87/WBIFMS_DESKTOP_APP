@@ -18,6 +18,7 @@ import type {
   BillSummary,
   DashboardStats,
   HoaClosingBalance,
+  NavTab,
 } from "../types/wbifms";
 import { formatINR } from "../utils/format";
 import { HoaDrilldownPanel, type HoaDrilldownTab } from "./HoaDrilldownPanel";
@@ -34,12 +35,23 @@ interface DashboardViewProps {
   financialYear: string;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
   onQuickBill: (hoa: string) => void;
+  onNavigateTab?: (tab: NavTab) => void;
+  onOpenAttentionItem?: (item: {
+    key: string;
+    label: string;
+    target_tab: NavTab;
+    filter_ids: string[];
+  }) => void;
+  focusHoa?: string | null;
+  onClearFocusHoa?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   financialYear,
   onNotify,
   onQuickBill,
+  focusHoa,
+  onClearFocusHoa,
 }) => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [search, setSearch] = useState("");
@@ -128,6 +140,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const toggleExpand = (hoa: string) => {
     void openHoaPanel(hoa, "allotments");
   };
+
+  useEffect(() => {
+    if (!focusHoa) return;
+    setSearch(focusHoa);
+    void openHoaPanel(focusHoa, "allotments");
+    onClearFocusHoa?.();
+  }, [focusHoa]);
 
   const handleExportExcel = async () => {
     try {

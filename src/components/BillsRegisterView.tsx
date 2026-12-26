@@ -51,7 +51,93 @@ interface BillsRegisterViewProps {
   onDataChanged: () => void;
   onOpenPrintPreview: (bill: BillDetail) => void;
   onOpenBatchPrintPreview: (bills: BillDetail[]) => void;
+  attentionFilter?: { key: string; label: string; ids: string[] } | null;
+  onClearAttentionFilter?: () => void;
+  onResolveAttentionItem?: (category: string, billId: number) => void;
+  openBillId?: number | null;
+  onClearOpenBill?: () => void;
 }
+
+interface RegisterExportColDef {
+  key: string;
+  label: string;
+  align: "left" | "center" | "right";
+  width: number;
+  getText: (b: BillSummary, idx: number) => string;
+  isNumeric?: boolean;
+  getNum?: (b: BillSummary) => number;
+}
+
+const REGISTER_EXPORT_COLS: RegisterExportColDef[] = [
+  { key: "sl", label: "Sl.", align: "right", width: 0.35, getText: (_, i) => String(i + 1) },
+  { key: "bill_no", label: "Bill No", align: "left", width: 1.0, getText: (b) => b.bill_no },
+  { key: "bill_date", label: "Bill Date", align: "center", width: 0.78, getText: (b) => formatDateDDMMYYYY(b.bill_date) },
+  {
+    key: "type",
+    label: "Type",
+    align: "left",
+    width: 0.9,
+    getText: (b) => (b.vbgramg_bill_type ? `${b.bill_type} (${b.vbgramg_bill_type})` : b.bill_type),
+  },
+  { key: "sanction_no", label: "Sanction No", align: "left", width: 0.7, getText: (b) => b.sanction_order_no || "-" },
+  { key: "sanction_date", label: "Sanction Date", align: "center", width: 0.75, getText: (b) => b.sanction_date || "-" },
+  { key: "hoa", label: "Head of Account", align: "left", width: 1.9, getText: (b) => b.hoa_accounting },
+  { key: "allotments", label: "Allotment ID(s)", align: "left", width: 1.1, getText: (b) => b.allotment_keys_csv || "-" },
+  {
+    key: "purpose",
+    label: "GP / Payee / Purpose",
+    align: "left",
+    width: 1.65,
+    getText: (b) => [b.gp_name, b.purpose_text].filter(Boolean).join(" - ") || "-",
+  },
+  { key: "ftos", label: "FTOs", align: "left", width: 1.5, getText: (b) => b.fto_numbers_csv || "-" },
+  {
+    key: "status",
+    label: "Status / File",
+    align: "left",
+    width: 0.9,
+    getText: (b) =>
+      supportsBillAndFileStatus(b.bill_type)
+        ? `${b.bill_status || "Prepared"} / ${b.file_prep_status || "Pending"}`
+        : "-",
+  },
+  { key: "gross", label: "Gross (Rs.)", align: "right", width: 0.95, isNumeric: true, getNum: (b) => b.total_amount, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.total_amount || 0) },
+  { key: "it", label: "IT (Rs.)", align: "right", width: 0.7, isNumeric: true, getNum: (b) => b.it_deduction, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.it_deduction || 0) },
+  { key: "cess", label: "CESS (Rs.)", align: "right", width: 0.7, isNumeric: true, getNum: (b) => b.cess_deduction, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.cess_deduction || 0) },
+  { key: "cgst", label: "CGST (Rs.)", align: "right", width: 0.7, isNumeric: true, getNum: (b) => b.cgst_deduction, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.cgst_deduction || 0) },
+  { key: "sgst", label: "SGST (Rs.)", align: "right", width: 0.7, isNumeric: true, getNum: (b) => b.sgst_deduction, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.sgst_deduction || 0) },
+  { key: "sd", label: "SD (Rs.)", align: "right", width: 0.7, isNumeric: true, getNum: (b) => b.sd_deduction, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.sd_deduction || 0) },
+  { key: "by_transfer", label: "By Transfer (Rs.)", align: "right", width: 0.85, isNumeric: true, getNum: (b) => b.by_transfer || 0, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.by_transfer || 0) },
+  { key: "bt_details", label: "By Transfer To", align: "left", width: 1.35, getText: (b) => b.by_transfer_details || "-" },
+  { key: "net", label: "Net (Rs.)", align: "right", width: 0.95, isNumeric: true, getNum: (b) => b.net_amount, getText: (b) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(b.net_amount || 0) },
+  { key: "reference_no", label: "Reference No", align: "left", width: 1.15, getText: (b) => b.reference_no || "-" },
+  { key: "tr_form_no", label: "TR Form", align: "center", width: 0.65, getText: (b) => b.tr_form_no || "-" },
+  { key: "treasury_module", label: "Module", align: "center", width: 0.75, getText: (b) => b.treasury_module || "-" },
+  { key: "token_no", label: "Token No", align: "left", width: 0.65, getText: (b) => b.token_no || "-" },
+  { key: "token_date", label: "Token Date", align: "center", width: 0.75, getText: (b) => b.token_date || "-" },
+  { key: "tv_no", label: "TV No", align: "left", width: 0.85, getText: (b) => b.tv_no || "-" },
+  { key: "tv_date", label: "TV Date", align: "center", width: 0.75, getText: (b) => b.tv_date || "-" },
+  { key: "cheque_no", label: "Cheque No", align: "left", width: 0.75, getText: (b) => b.cheque_no || "-" },
+  { key: "treasury_passed_date", label: "Passed Date", align: "center", width: 0.78, getText: (b) => b.treasury_passed_date || "-" },
+];
+
+const DEFAULT_REGISTER_EXPORT_KEYS = [
+  "sl",
+  "bill_no",
+  "bill_date",
+  "type",
+  "sanction_no",
+  "hoa",
+  "purpose",
+  "ftos",
+  "status",
+  "gross",
+  "by_transfer",
+  "net",
+  "reference_no",
+  "tv_no",
+  "token_no",
+];
 
 export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   financialYear,
@@ -59,6 +145,11 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   onDataChanged,
   onOpenPrintPreview,
   onOpenBatchPrintPreview,
+  attentionFilter,
+  onClearAttentionFilter,
+  onResolveAttentionItem,
+  openBillId,
+  onClearOpenBill,
 }) => {
   const [bills, setBills] = useState<BillSummary[]>([]);
   const [search, setSearch] = useState("");
@@ -67,6 +158,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
   const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
   const [editingBill, setEditingBill] = useState<BillDetail | null>(null);
+  const [focusTreasuryOnEdit, setFocusTreasuryOnEdit] = useState(false);
   const [historyBill, setHistoryBill] = useState<BillSummary | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [selectedBillIds, setSelectedBillIds] = useState<Set<number>>(new Set());
@@ -89,6 +181,22 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(50);
   const [sortRules, setSortRules] = useState<SortRule[]>([]);
+  const [showColPicker, setShowColPicker] = useState(false);
+  const [selectedExportKeys, setSelectedExportKeys] = useState<string[]>(DEFAULT_REGISTER_EXPORT_KEYS);
+
+  useEffect(() => {
+    if (!openBillId || openBillId <= 0) return;
+    api
+      .getBillDetail(openBillId)
+      .then((detail) => {
+        setEditingBill(detail);
+        onClearOpenBill?.();
+      })
+      .catch((err) => {
+        onNotify(`Failed opening bill: ${String(err)}`, "error");
+        onClearOpenBill?.();
+      });
+  }, [openBillId]);
 
   const loadBills = async () => {
     try {
@@ -162,86 +270,66 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
   };
 
-  const handleExportRegister = async () => {
-    try {
-      const saved = await api.downloadBillRegisterExcel(financialYear);
-      onNotify(`Downloaded ${saved}`, "success");
-    } catch (err) {
-      onNotify(String(err), "error");
-    }
-  };
+  const activeExportCols = REGISTER_EXPORT_COLS.filter((c) =>
+    selectedExportKeys.includes(c.key)
+  );
+  const fmtMoneyPlain = (v: number) =>
+    new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v || 0);
 
-  const handleExportFilteredRegister = async () => {
+  const handleExportRegisterCustom = async (
+    rowsToExport: BillSummary[],
+    format: "excel" | "pdf",
+    isFiltered: boolean
+  ) => {
     try {
-      const saved = await api.downloadFilteredBillRegisterExcel(financialYear, filtered);
-      onNotify(`Downloaded filtered view (${filtered.length} bills): ${saved}`, "success");
-    } catch (err) {
-      onNotify(String(err), "error");
-    }
-  };
-
-  const handleExportRegisterPdf = async (rowsToExport: BillSummary[], isFiltered: boolean) => {
-    try {
-      const fmtNum = (v: number) =>
-        new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v || 0);
-      const totalGross = rowsToExport.reduce((s, b) => s + b.total_amount, 0);
-      const totalNet = rowsToExport.reduce((s, b) => s + b.net_amount, 0);
-      const saved = await api.downloadReportPdf({
+      const cols = activeExportCols.length > 0 ? activeExportCols : REGISTER_EXPORT_COLS.slice(0, 8);
+      const totals = cols.map((c, idx) => {
+        if (idx === 1 || (idx === 0 && cols.length === 1)) return "TOTAL";
+        if (c.key === "type") return `${rowsToExport.length} Bills`;
+        if (c.isNumeric && c.getNum) {
+          const sum = rowsToExport.reduce((s, b) => s + (c.getNum!(b) || 0), 0);
+          return format === "pdf" ? fmtMoneyPlain(sum) : sum.toFixed(2);
+        }
+        return "";
+      });
+      const payload = {
         filename_prefix: `Bill_Register_${financialYear}${isFiltered ? "_Filtered" : ""}`,
+        sheet_name: "Bill Register",
         title: "Bills Register Report",
         subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
-          isFiltered ? ` | Filtered (${rowsToExport.length} bills)` : ` | Total Bills: ${rowsToExport.length}`
-        }`,
-        landscape: true,
-        columns: [
-          { label: "Sl.", align: "right", width: 0.35 },
-          { label: "Bill No", align: "left", width: 1.0 },
-          { label: "Date", align: "center", width: 0.78 },
-          { label: "Type", align: "left", width: 0.95 },
-          { label: "Sanction No", align: "left", width: 0.7 },
-          { label: "Head of Account", align: "left", width: 1.95 },
-          { label: "GP / Payee / Purpose", align: "left", width: 1.75 },
-          { label: "FTOs", align: "left", width: 1.75 },
-          { label: "Status / File", align: "left", width: 0.95 },
-          { label: "Gross (Rs.)", align: "right", width: 0.95 },
-          { label: "Net (Rs.)", align: "right", width: 0.95 },
-        ],
-        rows: rowsToExport.map((b, i) => [
-          String(i + 1),
-          b.bill_no,
-          formatDateDDMMYYYY(b.bill_date),
-          b.vbgramg_bill_type ? `${b.bill_type} (${b.vbgramg_bill_type})` : b.bill_type,
-          b.sanction_order_no || "-",
-          b.hoa_accounting,
-          [b.gp_name, b.purpose_text].filter(Boolean).join(" - ") || "-",
-          b.fto_numbers_csv || "-",
-          supportsBillAndFileStatus(b.bill_type)
-            ? `${b.bill_status || "Prepared"} / ${b.file_prep_status || "Pending"}`
-            : "-",
-          fmtNum(b.total_amount),
-          fmtNum(b.net_amount),
-        ]),
-        totals: [
-          "",
-          "TOTAL",
-          "",
-          `${rowsToExport.length} Bills`,
-          "",
-          "",
-          "",
-          "",
-          "",
-          fmtNum(totalGross),
-          fmtNum(totalNet),
-        ],
-      });
-      onNotify(`Downloaded PDF: ${saved}`, "success");
+          attentionFilter ? ` | Queue: ${attentionFilter.label}` : ""
+        }${isFiltered ? ` | Filtered (${rowsToExport.length} bills)` : ` | Total Bills: ${rowsToExport.length}`}`,
+        landscape: cols.length > 7,
+        columns: cols.map((c) => ({ label: c.label, align: c.align, width: c.width })),
+        rows: rowsToExport.map((b, i) =>
+          cols.map((c) =>
+            format === "excel" && c.isNumeric && c.getNum
+              ? Number(c.getNum(b) || 0).toFixed(2)
+              : c.getText(b, i)
+          )
+        ),
+        totals,
+      };
+      const saved =
+        format === "excel"
+          ? await api.downloadReportExcel(payload)
+          : await api.downloadReportPdf(payload);
+      onNotify(`Downloaded ${format.toUpperCase()}: ${saved}`, "success");
     } catch (err) {
-      onNotify(`PDF export failed: ${String(err)}`, "error");
+      onNotify(`${format.toUpperCase()} export failed: ${String(err)}`, "error");
     }
   };
 
+  const handleExportRegister = () => handleExportRegisterCustom(sortedFiltered, "excel", false);
+  const handleExportFilteredRegister = () => handleExportRegisterCustom(sortedFiltered, "excel", true);
+  const handleExportRegisterPdf = (rowsToExport: BillSummary[], isFiltered: boolean) =>
+    handleExportRegisterCustom(rowsToExport, "pdf", isFiltered);
+
+  const attentionIdSet = attentionFilter ? new Set(attentionFilter.ids) : null;
   const filtered = bills.filter((b) => {
+    if (attentionIdSet && !attentionIdSet.has(String(b.bill_id))) {
+      return false;
+    }
     if (billTypeFilter !== "ALL" && b.bill_type !== billTypeFilter) {
       return false;
     }
@@ -595,6 +683,17 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
+            onClick={() => setShowColPicker((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border ${
+              showColPicker
+                ? "bg-indigo-600 text-white border-indigo-600"
+                : "bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-50"
+            }`}
+          >
+            Customize Columns ({selectedExportKeys.length}/{REGISTER_EXPORT_COLS.length})
+          </button>
+          <button
             onClick={handleExportRegister}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
           >
@@ -608,7 +707,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             <FileText className="w-4 h-4" />
             Export PDF (A4)
           </button>
-          {hasActiveFilters && (
+          {(hasActiveFilters || !!attentionFilter) && (
             <>
               <button
                 onClick={handleExportFilteredRegister}
@@ -628,6 +727,87 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           )}
         </div>
       </div>
+
+      {attentionFilter && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-950">
+          <span>
+            <strong>Needs Attention Filter:</strong> {attentionFilter.label} ({filtered.length} matching bill(s) shown)
+          </span>
+          <button
+            type="button"
+            onClick={() => onClearAttentionFilter?.()}
+            className="px-2.5 py-1 rounded-md bg-white border border-amber-400 font-semibold hover:bg-amber-100"
+          >
+            Clear Queue Filter
+          </button>
+        </div>
+      )}
+
+      {showColPicker && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-indigo-950">
+              Select Columns for Excel &amp; PDF Export (All &amp; Filtered)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedExportKeys(REGISTER_EXPORT_COLS.map((c) => c.key))}
+                className="px-2 py-1 rounded bg-white border border-indigo-200 text-indigo-700 font-semibold"
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedExportKeys(DEFAULT_REGISTER_EXPORT_KEYS)}
+                className="px-2 py-1 rounded bg-white border border-indigo-200 text-indigo-700 font-semibold"
+              >
+                Default + Treasury
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedExportKeys(["sl", "bill_no", "bill_date", "hoa", "gross", "net"])}
+                className="px-2 py-1 rounded bg-white border border-slate-200 text-slate-600 font-semibold"
+              >
+                Minimal
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 text-[11px]">
+            {REGISTER_EXPORT_COLS.map((col) => {
+              const checked = selectedExportKeys.includes(col.key);
+              return (
+                <label
+                  key={col.key}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border cursor-pointer ${
+                    checked
+                      ? "bg-white border-indigo-400 text-indigo-900 font-semibold"
+                      : "bg-white/60 border-slate-200 text-slate-500"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setSelectedExportKeys((prev) =>
+                        on
+                          ? REGISTER_EXPORT_COLS.map((c) => c.key).filter(
+                              (k) => prev.includes(k) || k === col.key
+                            )
+                          : prev.length > 1
+                          ? prev.filter((k) => k !== col.key)
+                          : prev
+                      );
+                    }}
+                  />
+                  <span className="truncate">{col.label}</span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -657,6 +837,38 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 >
                   <Download className="w-3.5 h-3.5" />
                   Download Combined PDF ({selectedOrdered.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={async () => {
+                    setBatchBusy(true);
+                    try {
+                      const res = await fetch("/api/bills/file-movement-zip", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ bill_ids: selectedOrdered }),
+                      });
+                      if (!res.ok) throw new Error(await res.text());
+                      const blob = await res.blob();
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `WBIFMS_File_Movement_${selectedOrdered.length}_Bills.zip`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      onNotify(`Downloaded File Movement ZIP (${selectedOrdered.length} bills + allotment PDFs).`, "success");
+                    } catch (err) {
+                      onNotify(`File Movement ZIP failed: ${String(err)}`, "error");
+                    } finally {
+                      setBatchBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-lg hover:bg-teal-800 disabled:opacity-50"
+                  title="ZIP bundle with each bill's Sanction Order PDF + linked Allotment Order PDFs"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  File Movement ZIP
                 </button>
                 <select
                   value={bulkTargetType}
@@ -793,10 +1005,15 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               <BillEditModal
                 bill={editingBill}
                 billTypes={billTypes}
-                onClose={() => setEditingBill(null)}
+                initialFocusTreasury={focusTreasuryOnEdit}
+                onClose={() => {
+                  setEditingBill(null);
+                  setFocusTreasuryOnEdit(false);
+                }}
                 onNotify={onNotify}
                 onSaved={(saved) => {
                   setEditingBill(null);
+                  setFocusTreasuryOnEdit(false);
                   onNotify(`Bill '${saved.bill_no}' updated. Allotment balances recalculated.`, "success");
                   void loadBills();
                   onDataChanged();
@@ -1186,13 +1403,167 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                       )}
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        {attentionFilter?.key === "pending-treasury" && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const detail = await api.getBillDetail(b.bill_id);
+                                setFocusTreasuryOnEdit(true);
+                                setEditingBill(detail);
+                              } catch (err) {
+                                onNotify(String(err), "error");
+                              }
+                            }}
+                            className="px-2 py-1 rounded-md border border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 text-[10px] font-bold"
+                            title="Manually enter Token No, TV No, Reference No, Cheque No"
+                          >
+                            Enter Treasury
+                          </button>
+                        )}
+                        {attentionFilter?.key === "duplicate-bills" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.saveAttentionResolution({
+                                    category: "duplicate-bills",
+                                    entity_key: String(b.bill_id),
+                                    resolution: "duplicate",
+                                    note: `Marked Duplicate from queue (${b.bill_no})`,
+                                  });
+                                  onNotify(`Bill '${b.bill_no}' marked as Duplicate & removed from queue.`, "info");
+                                  onResolveAttentionItem?.("duplicate-bills", b.bill_id);
+                                  onDataChanged();
+                                } catch (err) {
+                                  onNotify(String(err), "error");
+                                }
+                              }}
+                              className="px-2 py-1 rounded-md border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100 text-[10px] font-bold"
+                            >
+                              Duplicate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.saveAttentionResolution({
+                                    category: "duplicate-bills",
+                                    entity_key: String(b.bill_id),
+                                    resolution: "not_duplicate",
+                                    note: `Marked Not Duplicate from queue (${b.bill_no})`,
+                                  });
+                                  onNotify(`Bill '${b.bill_no}' marked as Not Duplicate & resolved.`, "success");
+                                  onResolveAttentionItem?.("duplicate-bills", b.bill_id);
+                                  onDataChanged();
+                                } catch (err) {
+                                  onNotify(String(err), "error");
+                                }
+                              }}
+                              className="px-2 py-1 rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[10px] font-bold"
+                            >
+                              Not Duplicate
+                            </button>
+                          </>
+                        )}
+                        {attentionFilter?.key === "fy-date-mismatch" && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await api.saveAttentionResolution({
+                                  category: "fy-date-mismatch",
+                                  entity_key: String(b.bill_id),
+                                  resolution: "resolved",
+                                  note: `Resolved FY mismatch from queue (${b.bill_no})`,
+                                });
+                                onNotify(`FY mismatch for '${b.bill_no}' marked resolved.`, "success");
+                                onResolveAttentionItem?.("fy-date-mismatch", b.bill_id);
+                                onDataChanged();
+                              } catch (err) {
+                                onNotify(String(err), "error");
+                              }
+                            }}
+                            className="px-2 py-1 rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[10px] font-bold"
+                          >
+                            Mark Resolved
+                          </button>
+                        )}
                         <button
                           title="Edit bill"
-                          onClick={() => handleEdit(b.bill_id)}
+                          onClick={() => {
+                            setFocusTreasuryOnEdit(false);
+                            handleEdit(b.bill_id);
+                          }}
                           className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
                         >
                           <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Clone bill (duplicate with incremented Bill No)"
+                          onClick={async () => {
+                            try {
+                              const detail = await api.getBillDetail(b.bill_id);
+                              const bumpedNo = detail.bill_no.replace(/(\d+)$/, (m) =>
+                                String(Number(m) + 1).padStart(m.length, "0")
+                              );
+                              const suggestedNo =
+                                bumpedNo === detail.bill_no ? `${detail.bill_no}-COPY` : bumpedNo;
+                              const nextNo = window.prompt(
+                                `Clone Bill '${detail.bill_no}' as new Bill No:`,
+                                suggestedNo
+                              );
+                              if (!nextNo?.trim()) return;
+                              await api.createBill({
+                                bill_no: nextNo.trim(),
+                                bill_date: formatDateDDMMYYYY(new Date().toLocaleDateString("en-GB")),
+                                bill_type: detail.bill_type,
+                                sanction_order_no: detail.sanction_order_no,
+                                sanction_date: formatDateDDMMYYYY(new Date().toLocaleDateString("en-GB")),
+                                hoa_accounting: detail.hoa_accounting,
+                                financial_year: detail.financial_year,
+                                purpose_text: detail.purpose_text,
+                                gp_name: detail.gp_name,
+                                vbgramg_bill_type: detail.vbgramg_bill_type,
+                                deduction_mode: detail.deduction_mode,
+                                it_deduction: detail.it_deduction,
+                                cess_deduction: detail.cess_deduction,
+                                cgst_deduction: detail.cgst_deduction,
+                                sgst_deduction: detail.sgst_deduction,
+                                sd_deduction: detail.sd_deduction,
+                                by_transfer: detail.by_transfer || 0,
+                                by_transfers: (detail.by_transfers || []).map((bt) => ({
+                                  amount: bt.amount,
+                                  transfer_to: bt.transfer_to,
+                                })),
+                                gross_amount_override: detail.gross_amount_override || 0,
+                                beneficiaries: detail.beneficiaries.map((bn) => ({
+                                  beneficiary_name: bn.beneficiary_name,
+                                  amount: bn.amount,
+                                  grn_number: bn.grn_number,
+                                  challan_no: bn.challan_no,
+                                  challan_date: bn.challan_date,
+                                })),
+                                ftos: (detail.ftos || []).map((f) => ({
+                                  fto_no: f.fto_no,
+                                  fto_amount: f.fto_amount,
+                                })),
+                                allotment_charges: [],
+                                allow_overdraft: true,
+                              });
+                              onNotify(`Cloned '${detail.bill_no}' → '${nextNo.trim()}'.`, "success");
+                              await loadBills();
+                              onDataChanged();
+                            } catch (err) {
+                              onNotify(`Clone failed: ${String(err)}`, "error");
+                            }
+                          }}
+                          className="p-1.5 rounded-md border border-teal-200 text-teal-700 hover:bg-teal-50 text-[10px] font-bold"
+                        >
+                          Copy
                         </button>
                         <button
                           title="Bill change history"

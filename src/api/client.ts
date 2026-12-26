@@ -15,9 +15,16 @@ import type {
   DatabaseRestoreSummary,
   DatabaseStatus,
   DeleteAllDataResult,
+  AllotmentPdfAutoAttachLink,
+  AllotmentPdfAutoAttachSummary,
+  AllotmentPdfAutoMatchPreviewResponse,
+  DashboardInsightsResponse,
   Eb02CommitBillInput,
   Eb02CommitSummary,
   Eb02PreviewResponse,
+  Eb02ReconcileItem,
+  Eb02ReconcileSummary,
+  GlobalSearchResult,
   EmdBeneficiaryReportRow,
   ExcelRowsParseResult,
   HoaClosingBalance,
@@ -316,6 +323,67 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ bills }),
     }),
+
+  reconcileEb02Bills: (items: Eb02ReconcileItem[]) =>
+    requestJson<Eb02ReconcileSummary>("/api/bills/eb02/reconcile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    }),
+
+  getDashboardInsights: (fy?: string) => {
+    const qs = fy && fy !== "ALL" ? `?fy=${encodeURIComponent(fy)}` : "";
+    return requestJson<DashboardInsightsResponse>(`/api/dashboard/insights${qs}`);
+  },
+
+  globalSearch: (q: string, fy?: string) => {
+    const params = new URLSearchParams({ q });
+    if (fy && fy !== "ALL") params.set("fy", fy);
+    return requestJson<GlobalSearchResult[]>(`/api/search?${params.toString()}`);
+  },
+
+  previewAllotmentPdfAutoMatch: (files: File[], fy?: string) => {
+    const form = new FormData();
+    if (fy && fy !== "ALL") form.append("fy", fy);
+    for (const f of files) {
+      form.append("files", f, f.name);
+    }
+    return requestJson<AllotmentPdfAutoMatchPreviewResponse>(
+      "/api/allotments/pdf/auto-match/preview",
+      { method: "POST", body: form }
+    );
+  },
+
+  commitAllotmentPdfAutoMatch: (
+    files: File[],
+    links: AllotmentPdfAutoAttachLink[],
+    options: {
+      overwriteExisting: boolean;
+      fillBlankMemo: boolean;
+      fillBlankRemarks: boolean;
+    }
+  ) => {
+    const form = new FormData();
+    form.append("links", JSON.stringify(links));
+    form.append("overwrite_existing", options.overwriteExisting ? "true" : "false");
+    form.append("fill_blank_memo", options.fillBlankMemo ? "true" : "false");
+    form.append("fill_blank_remarks", options.fillBlankRemarks ? "true" : "false");
+    for (const f of files) {
+      form.append("files", f, f.name);
+    }
+    return requestJson<AllotmentPdfAutoAttachSummary>(
+      "/api/allotments/pdf/auto-match/commit",
+      { method: "POST", body: form }
+    );
+  },
+
+  downloadAuditPack: (fy: string) => {
+    const safe = fy === "ALL" ? "ALL_FY" : fy.replace(/\//g, "-");
+    return downloadFile(
+      `/api/export/audit-pack?fy=${encodeURIComponent(fy)}`,
+      `WBIFMS_Audit_Pack_${safe}.zip`
+    );
+  },
 
   downloadVbgramgBillsExcel: (billIds: number[]) => {
     const stamp = new Date().toISOString().slice(0, 10);
@@ -714,5 +782,67 @@ export const api = {
     downloadFile(
       "/api/templates/excel/pba-rows",
       "Sample_PBA_Beneficiaries.xlsx"
+    ),
+
+  updateBillTreasury: (
+    billId: number,
+    payload: {
+      reference_no: string;
+      tr_form_no: string;
+      treasury_module: string;
+      token_no: string;
+      token_date: string;
+      tv_no: string;
+      tv_date: string;
+      cheque_no: string;
+      treasury_passed_date: string;
+      mark_passed: boolean;
+    }
+  ) =>
+    requestJson<BillDetail>(`/api/bills/${billId}/treasury`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  listAttentionResolutions: (category?: string) =>
+    requestJson<
+      Array<{
+        id: number;
+        category: string;
+        entity_key: string;
+        resolution: string;
+        note: string;
+        resolved_at: string;
+      }>
+    >(
+      category
+        ? `/api/attention-resolutions?category=${encodeURIComponent(category)}`
+        : "/api/attention-resolutions"
+    ),
+
+  saveAttentionResolution: (payload: {
+    category: string;
+    entity_key: string;
+    resolution: string;
+    note?: string;
+  }) =>
+    requestJson<{
+      id: number;
+      category: string;
+      entity_key: string;
+      resolution: string;
+      note: string;
+      resolved_at: string;
+    }>("/api/attention-resolutions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAttentionResolution: (category: string, entityKey: string) =>
+    requestJson<void>(
+      `/api/attention-resolutions?category=${encodeURIComponent(category)}&entity_key=${encodeURIComponent(entityKey)}`,
+      { method: "DELETE" }
     ),
 };

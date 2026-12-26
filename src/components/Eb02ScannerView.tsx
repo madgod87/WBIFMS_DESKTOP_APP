@@ -285,6 +285,11 @@ export const Eb02ScannerView: React.FC<Eb02ScannerViewProps> = ({
           reference_no: r.reference_no,
           tr_form_no: r.tr_form_no,
           module: r.module,
+          token_no: r.token_no || "",
+          token_date: r.token_date || "",
+          tv_no: r.tv_no || "",
+          tv_date: r.tv_date || "",
+          cheque_no: r.cheque_no || "",
         };
       });
       const res = await api.commitEb02Bills(payload);
@@ -323,6 +328,43 @@ export const Eb02ScannerView: React.FC<Eb02ScannerViewProps> = ({
       }
     } catch (err) {
       onNotify(`Commit failed: ${String(err)}`, "error");
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const matchedForSync = useMemo(
+    () =>
+      combinedRows.filter(
+        (x) => x.row.already_exists && (x.row.matched_bill_id ?? 0) > 0 && x.row.reference_no
+      ),
+    [combinedRows]
+  );
+
+  const handleSyncTreasuryMetadata = async () => {
+    if (matchedForSync.length === 0) return;
+    setCommitting(true);
+    try {
+      const items = matchedForSync.map(({ row: r }) => ({
+        bill_id: r.matched_bill_id || 0,
+        reference_no: r.reference_no,
+        tr_form_no: r.tr_form_no,
+        module: r.module,
+        token_no: r.token_no || "",
+        token_date: r.token_date || "",
+        tv_no: r.tv_no || "",
+        tv_date: r.tv_date || "",
+        cheque_no: r.cheque_no || "",
+        mark_passed: true,
+      }));
+      const res = await api.reconcileEb02Bills(items);
+      onNotify(
+        `Synced Treasury metadata (TV/Token/Cheque/Ref) on ${res.updated_count} bill(s).`,
+        res.errors.length > 0 ? "info" : "success"
+      );
+      if (res.updated_count > 0) onDataChanged();
+    } catch (err) {
+      onNotify(`Treasury sync failed: ${String(err)}`, "error");
     } finally {
       setCommitting(false);
     }
@@ -608,6 +650,16 @@ export const Eb02ScannerView: React.FC<Eb02ScannerViewProps> = ({
                 </div>
                 <button
                   type="button"
+                  disabled={matchedForSync.length === 0 || committing}
+                  onClick={() => void handleSyncTreasuryMetadata()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-indigo-700 text-white rounded-lg hover:bg-indigo-800 disabled:opacity-40"
+                  title="Update matched DB bills with TV No, TV Date, Token No, Token Date, Cheque No & Reference No and mark Passed"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Sync Treasury ({matchedForSync.length})
+                </button>
+                <button
+                  type="button"
                   disabled={selectedMissing.length === 0 || committing}
                   onClick={() => void handleCommit()}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 disabled:opacity-40"
@@ -722,10 +774,25 @@ export const Eb02ScannerView: React.FC<Eb02ScannerViewProps> = ({
                           </td>
                           <td className="py-2 px-2 min-w-[260px]">
                             {r.already_exists ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
-                                <CheckCircle2 className="w-3 h-3" />
-                                Exists: {r.matched_bill_no} ({r.matched_bill_type})
-                              </span>
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Exists: {r.matched_bill_no} ({r.matched_bill_type})
+                                </span>
+                                {(r.tv_no || r.token_no || r.cheque_no) && (
+                                  <div className="text-[10px] font-mono text-slate-500">
+                                    {r.tv_no ? `TV ${r.tv_no}` : ""}
+                                    {r.token_no ? ` · Tok ${r.token_no}` : ""}
+                                    {r.cheque_no ? ` · Chq ${r.cheque_no}` : ""}
+                                  </div>
+                                )}
+                                {r.mismatch_fields && r.mismatch_fields.length > 0 && (
+                                  <div className="text-[10px] text-rose-700 font-semibold flex items-start gap-1">
+                                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                                    <span>Mismatch: {r.mismatch_fields.join(" | ")}</span>
+                                  </div>
+                                )}
+                              </div>
                             ) : d ? (
                               <div className="space-y-1">
                                 <div className="flex items-center gap-1">

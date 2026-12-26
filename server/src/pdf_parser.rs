@@ -2,6 +2,7 @@ use crate::models::{ParsedAllotmentRow, PdfParsePreview};
 use pdf_extract::{output_doc, Document, MediaBox, OutputDev, OutputError, Transform};
 use regex::Regex;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Normalizes WBIFMS Head of Account strings (removes line breaks, extra spaces,
 /// fixes wrapped hyphens, and formats raw compact WBIFMS HOA codes cleanly).
@@ -154,15 +155,18 @@ fn canonicalize_wbifms_hoa_parts(parts: &[String]) -> String {
 pub fn repair_wrapped_text(raw_text: &str) -> String {
     let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
 
+    static RE_HOA_WRAP: OnceLock<Regex> = OnceLock::new();
+    static RE_DATE_WRAP: OnceLock<Regex> = OnceLock::new();
+    static RE_DATE_WRAP2: OnceLock<Regex> = OnceLock::new();
     // Rejoin HOA fragments split across newline right after a dash
-    let re_hoa_wrap = Regex::new(r"([0-9]{2,4}-)\s*\n\s*([0-9A-Za-z]{1,4})").unwrap();
+    let re_hoa_wrap = RE_HOA_WRAP.get_or_init(|| Regex::new(r"([0-9]{2,4}-)\s*\n\s*([0-9A-Za-z]{1,4})").unwrap());
     let step1 = re_hoa_wrap.replace_all(&normalized, "$1$2").to_string();
 
     // Rejoin dates split across newline around '/'
-    let re_date_wrap = Regex::new(r"(\d{2}/)\s*\n\s*(\d{2,4})").unwrap();
+    let re_date_wrap = RE_DATE_WRAP.get_or_init(|| Regex::new(r"(\d{2}/)\s*\n\s*(\d{2,4})").unwrap());
     let step2 = re_date_wrap.replace_all(&step1, "$1$2").to_string();
 
-    let re_date_wrap2 = Regex::new(r"(\d{2}/\d{2}/)\s*\n\s*(\d{4})").unwrap();
+    let re_date_wrap2 = RE_DATE_WRAP2.get_or_init(|| Regex::new(r"(\d{2}/\d{2}/)\s*\n\s*(\d{4})").unwrap());
     re_date_wrap2.replace_all(&step2, "$1$2").to_string()
 }
 
@@ -228,20 +232,26 @@ fn fy_from_dd_mm_yyyy(date_str: &str) -> Option<String> {
 
 /// Detects Financial Year from WBIFMS PDF headers (e.g. `2025-2026`, `2025-26`, or `From 01-Apr-2026 To 05-Dec-2026`).
 pub fn detect_financial_year(text: &str) -> String {
-    let re_full = Regex::new(r"(?i)(?:financial\s*year|f\.?y\.?)\s*[:\-]?\s*(20\d{2})\s*[-/]\s*(20\d{2})").unwrap();
+    static RE_FULL: OnceLock<Regex> = OnceLock::new();
+    static RE_SHORT: OnceLock<Regex> = OnceLock::new();
+    static RE_RANGE: OnceLock<Regex> = OnceLock::new();
+    static RE_ANY: OnceLock<Regex> = OnceLock::new();
+    let re_full = RE_FULL.get_or_init(|| Regex::new(r"(?i)(?:financial\s*year|f\.?y\.?)\s*[:\-]?\s*(20\d{2})\s*[-/]\s*(20\d{2})").unwrap());
     if let Some(cap) = re_full.captures(text) {
         return format!("{}-{}", &cap[1], &cap[2]);
     }
 
-    let re_short = Regex::new(r"(?i)(?:financial\s*year|f\.?y\.?)\s*[:\-]?\s*(20\d{2})\s*[-/]\s*(\d{2})\b").unwrap();
+    let re_short = RE_SHORT.get_or_init(|| Regex::new(r"(?i)(?:financial\s*year|f\.?y\.?)\s*[:\-]?\s*(20\d{2})\s*[-/]\s*(\d{2})\b").unwrap());
     if let Some(cap) = re_short.captures(text) {
         return format!("{}-20{}", &cap[1], &cap[2]);
     }
 
-    let re_range = Regex::new(
-        r"(?i)From\s+(\d{2}[/-](?:[A-Za-z]{3}|\d{2})[/-]\d{2,4})\s+To\s+(\d{2}[/-](?:[A-Za-z]{3}|\d{2})[/-]\d{2,4})",
-    )
-    .unwrap();
+    let re_range = RE_RANGE.get_or_init(|| {
+        Regex::new(
+            r"(?i)From\s+(\d{2}[/-](?:[A-Za-z]{3}|\d{2})[/-]\d{2,4})\s+To\s+(\d{2}[/-](?:[A-Za-z]{3}|\d{2})[/-]\d{2,4})",
+        )
+        .unwrap()
+    });
     if let Some(cap) = re_range.captures(text) {
         if let Some(norm) = normalize_wbifms_date(&cap[1]) {
             if let Some(fy) = fy_from_dd_mm_yyyy(&norm) {
@@ -250,7 +260,7 @@ pub fn detect_financial_year(text: &str) -> String {
         }
     }
 
-    let re_any = Regex::new(r"\b(20\d{2})-(20\d{2})\b").unwrap();
+    let re_any = RE_ANY.get_or_init(|| Regex::new(r"\b(20\d{2})-(20\d{2})\b").unwrap());
     if let Some(cap) = re_any.captures(text) {
         return format!("{}-{}", &cap[1], &cap[2]);
     }
@@ -489,20 +499,29 @@ pub fn parse_wbifms_extracted_text(
     let mut records: Vec<ParsedAllotmentRow> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
+    static RE_HOA: OnceLock<Regex> = OnceLock::new();
+    static RE_DATE: OnceLock<Regex> = OnceLock::new();
+    static RE_AMOUNT: OnceLock<Regex> = OnceLock::new();
+    static RE_ALLOT_ID: OnceLock<Regex> = OnceLock::new();
+    static RE_MEMO: OnceLock<Regex> = OnceLock::new();
     // Patterns for WBIFMS Head of Account (optional 2-digit Demand prefix + hyphenated HOA, or 17-19 char compact)
-    let re_hoa = Regex::new(
-        r"\b((?:\d{2}-)?\d{4}-\d{2}-\d{3}(?:-\d{2,3}){2,4}-[A-Za-z]|\d{16,18}[A-Za-z])\b",
-    )
-    .unwrap();
-    let re_date = Regex::new(
-        r"\b(\d{2}[/-]\d{2}[/-]\d{4}|\d{2}[/-][A-Za-z]{3}[/-]\d{2,4})\b",
-    )
-    .unwrap();
+    let re_hoa = RE_HOA.get_or_init(|| {
+        Regex::new(
+            r"\b((?:\d{2}-)?\d{4}-\d{2}-\d{3}(?:-\d{2,3}){2,4}-[A-Za-z]|\d{16,18}[A-Za-z])\b",
+        )
+        .unwrap()
+    });
+    let re_date = RE_DATE.get_or_init(|| {
+        Regex::new(
+            r"\b(\d{2}[/-]\d{2}[/-]\d{4}|\d{2}[/-][A-Za-z]{3}[/-]\d{2,4})\b",
+        )
+        .unwrap()
+    });
     // Indian or standard currency numbers (including smaller amounts like 350 or 0)
-    let re_amount = Regex::new(r"\b(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\b").unwrap();
+    let re_amount = RE_AMOUNT.get_or_init(|| Regex::new(r"\b(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\b").unwrap());
     // WBIFMS Allotment ID / Sanction ID (typically 3-14 digits or AL/GO alphanumeric token)
-    let re_allot_id = Regex::new(r"\b(\d{3,14}|[A-Z]{2,5}[-/]?\d{4,12})\b").unwrap();
-    let re_memo = Regex::new(r"(?i)\b([A-Z0-9][A-Z0-9/\-]{3,30}(?:Memo|GO|FD|WB|FIN|[0-9]{2,})[A-Z0-9/\-]*)\b").unwrap();
+    let re_allot_id = RE_ALLOT_ID.get_or_init(|| Regex::new(r"\b(\d{3,14}|[A-Z]{2,5}[-/]?\d{4,12})\b").unwrap());
+    let re_memo = RE_MEMO.get_or_init(|| Regex::new(r"(?i)\b([A-Z0-9][A-Z0-9/\-]{3,30}(?:Memo|GO|FD|WB|FIN|[0-9]{2,})[A-Z0-9/\-]*)\b").unwrap());
 
     // Strategy 1: Line-by-line (or sliding 2-line window) table extraction
     let lines: Vec<&str> = repaired

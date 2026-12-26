@@ -8,7 +8,6 @@ import {
   BookOpen,
   FileSearch,
   Settings,
-  Landmark,
   DatabaseBackup,
   CheckCircle2,
   Plus,
@@ -19,6 +18,7 @@ import {
   MessageCircle,
   Globe,
   ExternalLink,
+  PanelLeftClose,
 } from "lucide-react";
 import type { NavTab } from "../types/wbifms";
 import { buildAppTabUrl } from "../App";
@@ -34,17 +34,19 @@ interface SidebarProps {
   onDeleteFY: (fy: string) => Promise<void>;
   backedUpToday?: boolean;
   onQuickBackup?: () => void;
+  onHideSidebar?: () => void;
 }
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode; shortcut: string }[] = [
-  { id: "dashboard", label: "Closing Balance", icon: <LayoutDashboard className="w-4 h-4" />, shortcut: "F1" },
-  { id: "allotments", label: "Allotment Importer", icon: <FileUp className="w-4 h-4" />, shortcut: "F2" },
-  { id: "bill-entry", label: "New Bill Entry", icon: <FilePlus2 className="w-4 h-4" />, shortcut: "F3" },
-  { id: "bills", label: "Bills Register", icon: <ReceiptText className="w-4 h-4" />, shortcut: "F4" },
-  { id: "reports", label: "Reports Center", icon: <BarChart3 className="w-4 h-4" />, shortcut: "F5" },
-  { id: "hoa-master", label: "HOA Master", icon: <BookOpen className="w-4 h-4" />, shortcut: "F6" },
+  { id: "overview", label: "Dashboard", icon: <LayoutDashboard className="w-4 h-4" />, shortcut: "F1" },
+  { id: "dashboard", label: "Closing Balance", icon: <BookOpen className="w-4 h-4" />, shortcut: "F2" },
+  { id: "allotments", label: "Allotment Importer", icon: <FileUp className="w-4 h-4" />, shortcut: "F3" },
+  { id: "bill-entry", label: "New Bill Entry", icon: <FilePlus2 className="w-4 h-4" />, shortcut: "F4" },
+  { id: "bills", label: "Bills Register", icon: <ReceiptText className="w-4 h-4" />, shortcut: "F5" },
+  { id: "reports", label: "Reports Center", icon: <BarChart3 className="w-4 h-4" />, shortcut: "F6" },
+  { id: "hoa-master", label: "HOA Master", icon: <BookOpen className="w-4 h-4" />, shortcut: "F7" },
   { id: "eb02-scanner", label: "EB-02 Bill Scanner", icon: <FileSearch className="w-4 h-4" />, shortcut: "F8" },
-  { id: "settings", label: "Settings & Backup", icon: <Settings className="w-4 h-4" />, shortcut: "F7" },
+  { id: "settings", label: "Settings & Backup", icon: <Settings className="w-4 h-4" />, shortcut: "F9" },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -58,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteFY,
   backedUpToday,
   onQuickBackup,
+  onHideSidebar,
 }) => {
   const [addingFy, setAddingFy] = useState(false);
   const [newFyInput, setNewFyInput] = useState("");
@@ -109,17 +112,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-64 bg-gradient-to-b from-slate-950 via-indigo-950 to-slate-900 text-slate-100 flex flex-col shrink-0 select-none border-r border-indigo-900/60 shadow-xl">
-      <div className="px-5 py-4 border-b border-white/10 flex items-center gap-3">
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500/30 to-indigo-500/30 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shadow-inner">
-          <Landmark className="w-5 h-5" />
+    <aside className="w-64 bg-gradient-to-b from-[#07171F] via-[#0B222D] to-[#0D2B38] text-slate-100 flex flex-col shrink-0 select-none border-r border-teal-900/50 shadow-xl">
+      <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/app_icon.png"
+            alt="WBIFMS"
+            className="w-9 h-9 rounded-xl bg-white object-contain shadow-sm border border-white/20 shrink-0"
+          />
+          <div className="min-w-0">
+            <h1 className="font-bold text-sm tracking-wide text-white leading-tight truncate">
+              WBIFMS Desktop
+            </h1>
+            <p className="text-[11px] text-emerald-300/85 truncate">Offline Browser + Tray</p>
+          </div>
         </div>
-        <div>
-          <h1 className="font-bold text-sm tracking-wide text-white leading-tight">
-            WBIFMS Desktop
-          </h1>
-          <p className="text-[11px] text-emerald-300/85">Offline Browser + Tray</p>
-        </div>
+        {onHideSidebar && (
+          <button
+            type="button"
+            onClick={onHideSidebar}
+            title="Hide side menu (Ctrl+B)"
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="px-4 py-3 border-b border-white/10 space-y-2">

@@ -62,11 +62,19 @@ pub fn run_tray_loop(ctrl: Arc<ServerController>, _rt: &tokio::runtime::Runtime)
 
     fn create_hicon_from_png() -> HICON {
         let (w, h, mut rgba) = decode_rgba_icon();
-        let pixel_count = rgba.len() / 4;
-        let mut and_mask = Vec::with_capacity(pixel_count);
-        for chunk in rgba.chunks_exact_mut(4) {
-            and_mask.push(chunk[3].wrapping_sub(u8::MAX));
-            chunk.swap(0, 2); // RGBA -> BGRA
+        let row_bytes = ((w + 31) / 32) * 4;
+        let mut and_mask = vec![0u8; (row_bytes * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let a = rgba[idx + 3];
+                if a == 0 {
+                    let byte_idx = (y * row_bytes + x / 8) as usize;
+                    let bit = 7 - (x % 8);
+                    and_mask[byte_idx] |= 1 << bit;
+                }
+                rgba.swap(idx, idx + 2); // RGBA -> BGRA
+            }
         }
         unsafe {
             CreateIcon(

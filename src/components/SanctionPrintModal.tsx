@@ -466,15 +466,15 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                   )}
 
                   {!page.onlyFooter && (
-                    <table className="w-full border-collapse border border-black text-[12.5px] mb-2">
+                    <table className="w-full border-collapse border border-black text-[12px] mb-2">
                       <colgroup>
-                        <col className="w-16" />
+                        <col className="w-12" />
                         {isEmd ? (
                           <>
                             <col />
                             <col className="w-24" />
                             <col className="w-24" />
-                            <col className="w-28" />
+                            <col className="w-44" />
                           </>
                         ) : (
                           <col />
@@ -522,7 +522,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                                 <td className="border border-black py-1 px-2 text-center whitespace-nowrap">
                                   {b.challan_date ? formatDateDDMMYYYY(b.challan_date) : "—"}
                                 </td>
-                                <td className="border border-black py-1 px-2 break-all">
+                                <td className="border border-black py-1 px-2 text-[11px] whitespace-nowrap">
                                   {b.grn_number || "—"}
                                 </td>
                               </>

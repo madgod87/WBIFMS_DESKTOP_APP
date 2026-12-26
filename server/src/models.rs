@@ -219,6 +219,21 @@ pub struct BillFtoRow {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BillByTransferInput {
+    pub amount: f64,
+    #[serde(default)]
+    pub transfer_to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillByTransferRow {
+    pub id: i64,
+    pub bill_id: i64,
+    pub amount: f64,
+    pub transfer_to: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateBillRequest {
     pub bill_no: String,
     pub bill_date: String,
@@ -250,6 +265,8 @@ pub struct CreateBillRequest {
     pub sd_deduction: f64,
     #[serde(default)]
     pub by_transfer: f64,
+    #[serde(default)]
+    pub by_transfers: Vec<BillByTransferInput>,
     #[serde(default)]
     pub gross_amount_override: f64,
     pub beneficiaries: Vec<BeneficiaryInput>,
@@ -313,6 +330,26 @@ pub struct BillSummary {
     pub sd_deduction: f64,
     #[serde(default)]
     pub by_transfer: f64,
+    #[serde(default)]
+    pub by_transfer_details: String,
+    #[serde(default)]
+    pub reference_no: String,
+    #[serde(default)]
+    pub tr_form_no: String,
+    #[serde(default)]
+    pub treasury_module: String,
+    #[serde(default)]
+    pub token_no: String,
+    #[serde(default)]
+    pub token_date: String,
+    #[serde(default)]
+    pub tv_no: String,
+    #[serde(default)]
+    pub tv_date: String,
+    #[serde(default)]
+    pub cheque_no: String,
+    #[serde(default)]
+    pub treasury_passed_date: String,
     pub net_amount: f64,
     pub beneficiary_count: i64,
     #[serde(default)]
@@ -357,6 +394,26 @@ pub struct BillDetail {
     pub sd_deduction: f64,
     #[serde(default)]
     pub by_transfer: f64,
+    #[serde(default)]
+    pub by_transfers: Vec<BillByTransferRow>,
+    #[serde(default)]
+    pub reference_no: String,
+    #[serde(default)]
+    pub tr_form_no: String,
+    #[serde(default)]
+    pub treasury_module: String,
+    #[serde(default)]
+    pub token_no: String,
+    #[serde(default)]
+    pub token_date: String,
+    #[serde(default)]
+    pub tv_no: String,
+    #[serde(default)]
+    pub tv_date: String,
+    #[serde(default)]
+    pub cheque_no: String,
+    #[serde(default)]
+    pub treasury_passed_date: String,
     #[serde(default)]
     pub gross_amount_override: f64,
     pub net_amount: f64,
@@ -418,6 +475,12 @@ pub struct AppSettings {
     pub emblem_path: String,
     #[serde(default)]
     pub auto_backup_dir: String,
+    #[serde(default)]
+    pub backup_keep_count: usize,
+    #[serde(default)]
+    pub office_unit_name: String,
+    #[serde(default)]
+    pub gp_names_csv: String,
     pub typst_binary_path: String,
     pub default_fy: String,
 }
@@ -746,6 +809,16 @@ pub struct Eb02ParsedBill {
     pub reference_no: String,
     pub module: String,
     pub tr_form_no: String,
+    #[serde(default)]
+    pub token_no: String,
+    #[serde(default)]
+    pub token_date: String,
+    #[serde(default)]
+    pub tv_no: String,
+    #[serde(default)]
+    pub tv_date: String,
+    #[serde(default)]
+    pub cheque_no: String,
     pub gross_amount: f64,
     pub by_transfer: f64,
     pub net_amount: f64,
@@ -753,8 +826,12 @@ pub struct Eb02ParsedBill {
     pub hoa_accounting: String,
     pub financial_year: String,
     pub already_exists: bool,
+    #[serde(default)]
+    pub matched_bill_id: i64,
     pub matched_bill_no: String,
     pub matched_bill_type: String,
+    #[serde(default)]
+    pub mismatch_fields: Vec<String>,
     pub suggested_bill_type: String,
     pub suggested_purpose: String,
     pub suggested_description: String,
@@ -771,6 +848,8 @@ pub struct Eb02PreviewResponse {
     pub total_parsed: usize,
     pub already_existing_count: usize,
     pub missing_count: usize,
+    #[serde(default)]
+    pub mismatch_count: usize,
     pub expected_total_bills: Option<usize>,
     pub rows: Vec<Eb02ParsedBill>,
     pub warnings: Vec<String>,
@@ -801,6 +880,16 @@ pub struct Eb02CommitBillInput {
     pub tr_form_no: String,
     #[serde(default)]
     pub module: String,
+    #[serde(default)]
+    pub token_no: String,
+    #[serde(default)]
+    pub token_date: String,
+    #[serde(default)]
+    pub tv_no: String,
+    #[serde(default)]
+    pub tv_date: String,
+    #[serde(default)]
+    pub cheque_no: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -814,4 +903,121 @@ pub struct Eb02CommitSummary {
     pub skipped_existing_count: usize,
     pub inserted_bill_nos: Vec<String>,
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02ReconcileItem {
+    pub bill_id: i64,
+    #[serde(default)]
+    pub reference_no: String,
+    #[serde(default)]
+    pub tr_form_no: String,
+    #[serde(default)]
+    pub module: String,
+    #[serde(default)]
+    pub token_no: String,
+    #[serde(default)]
+    pub token_date: String,
+    #[serde(default)]
+    pub tv_no: String,
+    #[serde(default)]
+    pub tv_date: String,
+    #[serde(default)]
+    pub cheque_no: String,
+    #[serde(default)]
+    pub mark_passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02ReconcileRequest {
+    pub items: Vec<Eb02ReconcileItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Eb02ReconcileSummary {
+    pub updated_count: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardAttentionItem {
+    pub key: String,
+    pub label: String,
+    pub count: usize,
+    pub amount: f64,
+    pub severity: String, // "warning" | "info" | "danger"
+    pub target_tab: String,
+    pub hint: String,
+    #[serde(default)]
+    pub filter_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonthlyTrendPoint {
+    pub month: String, // e.g. "Apr 2026"
+    pub ym: String,    // e.g. "2026-04"
+    pub allotted: f64,
+    pub billed: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardInsightsResponse {
+    pub attention: Vec<DashboardAttentionItem>,
+    pub monthly_trend: Vec<MonthlyTrendPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalSearchResult {
+    pub kind: String, // "bill" | "allotment" | "hoa" | "fto" | "beneficiary"
+    pub title: String,
+    pub subtitle: String,
+    pub financial_year: String,
+    pub amount: f64,
+    pub target_tab: String,
+    #[serde(default)]
+    pub target_id: String,
+    pub query_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttentionResolutionRow {
+    pub id: i64,
+    pub category: String,
+    pub entity_key: String,
+    pub resolution: String,
+    pub note: String,
+    pub resolved_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertAttentionResolutionRequest {
+    pub category: String,
+    pub entity_key: String,
+    pub resolution: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ManualTreasuryUpdateRequest {
+    #[serde(default)]
+    pub reference_no: String,
+    #[serde(default)]
+    pub tr_form_no: String,
+    #[serde(default)]
+    pub treasury_module: String,
+    #[serde(default)]
+    pub token_no: String,
+    #[serde(default)]
+    pub token_date: String,
+    #[serde(default)]
+    pub tv_no: String,
+    #[serde(default)]
+    pub tv_date: String,
+    #[serde(default)]
+    pub cheque_no: String,
+    #[serde(default)]
+    pub treasury_passed_date: String,
+    #[serde(default)]
+    pub mark_passed: bool,
 }

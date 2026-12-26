@@ -1,6 +1,6 @@
 [package]
 name = "wbifms-desktop"
-version = "1.0.0"
+version = "1.3.1"
 description = "WBIFMS Allotment, Bill & Sanction Order Management System (Offline Local Server)"
 authors = ["WBIFMS Office Automation"]
 edition = "2021"
@@ -36,6 +36,8 @@ directories = "6.0"
 open = "5.3"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
+flate2 = "1.1"
+sha2 = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [

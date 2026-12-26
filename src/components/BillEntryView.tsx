@@ -18,6 +18,7 @@ import type {
   BeneficiaryInput,
   BillAllotmentChargeInput,
   BillDetail,
+  BillFtoInput,
   BillType,
   BillTypeConfig,
   HoaMaster,
@@ -31,7 +32,18 @@ import {
   todayDDMMYYYY,
 } from "../utils/format";
 import { VbgramgBulkEntrySection } from "./VbgramgBulkEntrySection";
-import { supportsBillAndFileStatus } from "../utils/vbgramg";
+import { FtoSpreadsheetGrid } from "./FtoSpreadsheetGrid";
+import {
+  BeneficiarySpreadsheetGrid,
+  emptyBeneficiaryRow,
+  makeDefaultBeneficiaryRows,
+} from "./BeneficiarySpreadsheetGrid";
+import {
+  makeDefaultFtoRows,
+  sumFtoAmounts,
+  sumFtoDeductions,
+  supportsBillAndFileStatus,
+} from "../utils/vbgramg";
 
 interface BillEntryViewProps {
   financialYear: string;
@@ -41,13 +53,7 @@ interface BillEntryViewProps {
   onOpenPrintPreview: (bill: BillDetail) => void;
 }
 
-const emptyBeneficiary = (): BeneficiaryInput => ({
-  beneficiary_name: "",
-  amount: 0,
-  grn_number: "",
-  challan_no: "",
-  challan_date: "",
-});
+const emptyBeneficiary = (): BeneficiaryInput => emptyBeneficiaryRow();
 
 export const BillEntryView: React.FC<BillEntryViewProps> = ({
   financialYear,
@@ -85,10 +91,17 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [sgstDeduction, setSgstDeduction] = useState(0);
   const [sdDeduction, setSdDeduction] = useState(0);
   const [enableByTransfer, setEnableByTransfer] = useState(false);
-  const [byTransfer, setByTransfer] = useState(0);
+  const [byTransfers, setByTransfers] = useState<{ amount: number; transfer_to: string }[]>([
+    { amount: 0, transfer_to: "" },
+  ]);
+  const byTransferTotal = enableByTransfer
+    ? byTransfers.reduce((s, r) => s + (Number(r.amount) || 0), 0)
+    : 0;
   const [showBulkPaste, setShowBulkPaste] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [formatAsPba, setFormatAsPba] = useState(true);
+  const [vendorNames, setVendorNames] = useState<string[]>([]);
+  const [draftLoaded, setDraftLoaded] = useState(false);
 
   const [availableAllotments, setAvailableAllotments] = useState<AllotmentRecord[]>([]);
   const [charges, setCharges] = useState<BillAllotmentChargeInput[]>([
@@ -97,6 +110,82 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const [beneficiaries, setBeneficiaries] = useState<BeneficiaryInput[]>([
     emptyBeneficiary(),
   ]);
+
+  useEffect(() => {
+    fetch("/api/vendors")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (Array.isArray(list)) {
+          setVendorNames(list.map((v: { vendor_name: string }) => v.vendor_name).filter(Boolean));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!draftLoaded) return;
+    if (!billNo && !purposeText && beneficiaries.every((b) => !b.beneficiary_name && !b.amount)) {
+      return;
+    }
+    try {
+      localStorage.setItem(
+        "wbifms_bill_entry_draft_v1",
+        JSON.stringify({
+          billNo,
+          billDate,
+          selectedHoa,
+          hoaQuery,
+          purposeText,
+          billType,
+          sanctionOrderNo,
+          beneficiaries,
+          enableByTransfer,
+          byTransfers,
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    draftLoaded,
+    billNo,
+    billDate,
+    selectedHoa,
+    hoaQuery,
+    purposeText,
+    billType,
+    sanctionOrderNo,
+    beneficiaries,
+    enableByTransfer,
+    byTransfers,
+  ]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("wbifms_bill_entry_draft_v1");
+      if (raw && !initialHoa) {
+        const d = JSON.parse(raw);
+        if (d.billNo || d.purposeText) {
+          if (d.billNo) setBillNo(d.billNo);
+          if (d.billDate) setBillDate(d.billDate);
+          if (d.selectedHoa) setSelectedHoa(d.selectedHoa);
+          if (d.hoaQuery) setHoaQuery(d.hoaQuery);
+          if (d.purposeText) setPurposeText(d.purposeText);
+          if (d.sanctionOrderNo) setSanctionOrderNo(d.sanctionOrderNo);
+          if (Array.isArray(d.beneficiaries) && d.beneficiaries.length > 0) {
+            setBeneficiaries(d.beneficiaries);
+          }
+          if (d.enableByTransfer) setEnableByTransfer(true);
+          if (Array.isArray(d.byTransfers) && d.byTransfers.length > 0) {
+            setByTransfers(d.byTransfers);
+          }
+        }
+      }
+    } catch {
+      // ignore corrupt draft
+    }
+    setDraftLoaded(true);
+  }, []);
   const [allowOverdraft, setAllowOverdraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lastCreatedBill, setLastCreatedBill] = useState<BillDetail | null>(null);
@@ -108,6 +197,11 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
   const emdExcelRef = useRef<HTMLInputElement | null>(null);
   const pbaExcelRef = useRef<HTMLInputElement | null>(null);
   const isVbgramg = billType === "MGNREGA";
+  const isWbjit =
+    !isVbgramg &&
+    (billType.toUpperCase() === "WBJIT_BILLS" || billType.toUpperCase() === "WBJIT");
+  const [wbjitFtos, setWbjitFtos] = useState<BillFtoInput[]>(() => makeDefaultFtoRows(10));
+  const [wbjitDedMode, setWbjitDedMode] = useState<"BILL_WISE" | "FTO_WISE">("FTO_WISE");
 
   useEffect(() => {
     api.listHoas().then(setHoas).catch(() => {});
@@ -160,6 +254,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
     );
   }, [hoas, hoaQuery]);
 
+  const wbjitFtoSummary = useMemo(() => sumFtoDeductions(wbjitFtos), [wbjitFtos]);
+  const wbjitFtoGross = useMemo(() => sumFtoAmounts(wbjitFtos), [wbjitFtos]);
+  const isWbjitFtoWise = isWbjit && wbjitDedMode === "FTO_WISE";
+
   const beneficiaryTotal = useMemo(
     () =>
       Math.round(
@@ -175,13 +273,14 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       ) / 100,
     [charges]
   );
-  const deductionTotal =
-    (Number(itDeduction) || 0) +
-    (Number(cessDeduction) || 0) +
-    (Number(cgstDeduction) || 0) +
-    (Number(sgstDeduction) || 0) +
-    (Number(sdDeduction) || 0) +
-    (enableByTransfer ? Number(byTransfer) || 0 : 0);
+  const deductionTotal = isWbjitFtoWise
+    ? wbjitFtoSummary.totalDed + byTransferTotal
+    : (Number(itDeduction) || 0) +
+      (Number(cessDeduction) || 0) +
+      (Number(cgstDeduction) || 0) +
+      (Number(sgstDeduction) || 0) +
+      (Number(sdDeduction) || 0) +
+      byTransferTotal;
 
   const balanceMap = useMemo(() => {
     const map = new Map<string, AllotmentRecord>();
@@ -207,20 +306,22 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       .filter(Boolean) as { id: string; remaining: number; requested: number }[];
   }, [charges, balanceMap]);
 
+  const effectiveBillGross =
+    beneficiaryTotal > 0 ? beneficiaryTotal : isWbjit ? wbjitFtoGross : 0;
   const hasActiveCharges = chargeTotal > 0;
   const totalsMatch =
-    Math.round(beneficiaryTotal * 100) === Math.round(chargeTotal * 100) &&
-    beneficiaryTotal > 0;
+    Math.round(effectiveBillGross * 100) === Math.round(chargeTotal * 100) &&
+    effectiveBillGross > 0;
   const canSubmit =
-    beneficiaryTotal > 0 &&
-    deductionTotal <= beneficiaryTotal &&
+    effectiveBillGross > 0 &&
+    deductionTotal <= effectiveBillGross &&
     Boolean(billType) &&
     (!hasActiveCharges || totalsMatch) &&
     (overdraftItems.length === 0 || allowOverdraft);
 
   const autoMatchSingleAllotment = () => {
-    if (charges.length === 1 && beneficiaryTotal > 0) {
-      setCharges([{ ...charges[0], amount_charged: beneficiaryTotal }]);
+    if (charges.length === 1 && effectiveBillGross > 0) {
+      setCharges([{ ...charges[0], amount_charged: effectiveBillGross }]);
     }
   };
 
@@ -362,13 +463,48 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       onNotify("Please select a Head of Account first.", "error");
       return;
     }
-    if (beneficiaryTotal <= 0) {
+    const nonBlankBeneficiaries = beneficiaries.filter(
+      (b) => b.beneficiary_name.trim() !== "" || (Number(b.amount) || 0) > 0
+    );
+    const cleanWbjitFtos = isWbjit
+      ? wbjitFtos
+          .filter((f) => f.fto_no.trim() !== "" || (Number(f.fto_amount) || 0) > 0)
+          .map((f) => ({
+            fto_no: f.fto_no.trim(),
+            fto_amount: Math.round((Number(f.fto_amount) || 0) * 100) / 100,
+            it_deduction: isWbjitFtoWise ? Math.round((Number(f.it_deduction) || 0) * 100) / 100 : 0,
+            cess_deduction: isWbjitFtoWise ? Math.round((Number(f.cess_deduction) || 0) * 100) / 100 : 0,
+            cgst_deduction: isWbjitFtoWise ? Math.round((Number(f.cgst_deduction) || 0) * 100) / 100 : 0,
+            sgst_deduction: isWbjitFtoWise ? Math.round((Number(f.sgst_deduction) || 0) * 100) / 100 : 0,
+            sd_deduction: isWbjitFtoWise ? Math.round((Number(f.sd_deduction) || 0) * 100) / 100 : 0,
+          }))
+      : [];
+    const effectiveBeneficiaries =
+      nonBlankBeneficiaries.length > 0
+        ? nonBlankBeneficiaries
+        : isWbjit && wbjitFtoGross > 0
+        ? [
+            {
+              beneficiary_name: purposeText.trim() || `WBJIT Bill ${billNo.trim()}`,
+              amount: wbjitFtoGross,
+              grn_number: "",
+              challan_no: "",
+              challan_date: "",
+            },
+          ]
+        : [];
+    if (effectiveBeneficiaries.some((b) => b.beneficiary_name.trim() === "")) {
+      onNotify("Every filled row with an amount must also have a Description / Name.", "error");
+      return;
+    }
+    const effectiveGross = effectiveBeneficiaries.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+    if (effectiveGross <= 0) {
       onNotify("Total beneficiary / description amount must be greater than ₹0.", "error");
       return;
     }
-    if (hasActiveCharges && !totalsMatch) {
+    if (hasActiveCharges && Math.round(effectiveGross * 100) !== Math.round(chargeTotal * 100)) {
       onNotify(
-        `Beneficiary total (${formatINR(beneficiaryTotal)}) must match Allotment charge total (${formatINR(chargeTotal)}).`,
+        `Beneficiary total (${formatINR(effectiveGross)}) must match Allotment charge total (${formatINR(chargeTotal)}).`,
         "error"
       );
       return;
@@ -387,19 +523,25 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
         purpose_text: purposeText.trim(),
         gp_name: "",
         vbgramg_bill_type: "",
+        deduction_mode: isWbjitFtoWise ? "FTO_WISE" : "BILL_WISE",
         bill_status: supportsBillAndFileStatus(billType) ? "Prepared" : "",
         file_prep_status: supportsBillAndFileStatus(billType) ? "Pending" : "",
-        it_deduction: Number(itDeduction) || 0,
-        cess_deduction: Number(cessDeduction) || 0,
-        cgst_deduction: Number(cgstDeduction) || 0,
-        sgst_deduction: Number(sgstDeduction) || 0,
-        sd_deduction: Number(sdDeduction) || 0,
-        by_transfer: enableByTransfer ? Number(byTransfer) || 0 : 0,
-        beneficiaries: beneficiaries.map((b) => ({
+        it_deduction: isWbjitFtoWise ? wbjitFtoSummary.it : Number(itDeduction) || 0,
+        cess_deduction: isWbjitFtoWise ? wbjitFtoSummary.cess : Number(cessDeduction) || 0,
+        cgst_deduction: isWbjitFtoWise ? wbjitFtoSummary.cgst : Number(cgstDeduction) || 0,
+        sgst_deduction: isWbjitFtoWise ? wbjitFtoSummary.sgst : Number(sgstDeduction) || 0,
+        sd_deduction: isWbjitFtoWise ? wbjitFtoSummary.sd : Number(sdDeduction) || 0,
+        by_transfer: byTransferTotal,
+        by_transfers: enableByTransfer
+          ? byTransfers
+              .filter((r) => (Number(r.amount) || 0) > 0)
+              .map((r) => ({ amount: Number(r.amount) || 0, transfer_to: r.transfer_to.trim() }))
+          : [],
+        beneficiaries: effectiveBeneficiaries.map((b) => ({
           ...b,
           amount: Number(b.amount) || 0,
         })),
-        ftos: [],
+        ftos: cleanWbjitFtos,
         allotment_charges: charges
           .filter((c) => c.allotment_key && Number(c.amount_charged) > 0)
           .map((c) => ({
@@ -437,14 +579,20 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       setBillNo("");
       setSanctionOrderNo("");
       setPurposeText("");
-      setBeneficiaries([emptyBeneficiary()]);
+      setBeneficiaries(makeDefaultBeneficiaryRows(entryMode));
+      if (isWbjit) setWbjitFtos(makeDefaultFtoRows(10));
       setItDeduction(0);
       setCessDeduction(0);
       setCgstDeduction(0);
       setSgstDeduction(0);
       setSdDeduction(0);
       setEnableByTransfer(false);
-      setByTransfer(0);
+      setByTransfers([{ amount: 0, transfer_to: "" }]);
+      try {
+        localStorage.removeItem("wbifms_bill_entry_draft_v1");
+      } catch {
+        // ignore
+      }
       setCharges([
         {
           allotment_key: refreshed[0]?.allotment_key ?? "",
@@ -500,6 +648,10 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
                 setBillType(type.code);
                 setBatchSummary(null);
                 setFtoSyncSummary(null);
+                setBeneficiaries(makeDefaultBeneficiaryRows(type.entry_mode));
+                if (type.code.toUpperCase() === "WBJIT_BILLS" || type.code.toUpperCase() === "WBJIT") {
+                  setWbjitFtos(makeDefaultFtoRows(10));
+                }
               }}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
                 billType === type.code
@@ -851,7 +1003,7 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
               <p className="text-xs text-slate-500">Gross Amount</p>
-              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(beneficiaryTotal)}</p>
+              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(effectiveBillGross)}</p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
               <p className="text-xs text-slate-500">Total Deductions</p>
@@ -859,62 +1011,188 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
               <p className="text-xs text-slate-500">Net Payable</p>
-              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(Math.max(0, beneficiaryTotal - deductionTotal))}</p>
+              <p className="text-sm font-semibold font-mono text-slate-800">{formatINR(Math.max(0, effectiveBillGross - deductionTotal))}</p>
             </div>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            {([
-              ["IT", itDeduction, setItDeduction],
-              ["CESS", cessDeduction, setCessDeduction],
-              ["CGST", cgstDeduction, setCgstDeduction],
-              ["SGST", sgstDeduction, setSgstDeduction],
-              ["SD (optional)", sdDeduction, setSdDeduction],
-            ] as const).map(([label, value, setter]) => (
-              <label key={label} className="text-xs font-medium text-slate-700">
-                {label}
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={value}
-                  onChange={(e) => setter(Number(e.target.value) || 0)}
-                  className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-              </label>
-            ))}
+            {isWbjitFtoWise ? (
+              <p className="col-span-full text-xs text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
+                FTO-wise deduction mode active: enter IT, CESS, CGST, SGST, and SD directly inside each WBJIT FTO row below. Totals calculate automatically.
+              </p>
+            ) : (
+              ([
+                ["IT", itDeduction, setItDeduction],
+                ["CESS", cessDeduction, setCessDeduction],
+                ["CGST", cgstDeduction, setCgstDeduction],
+                ["SGST", sgstDeduction, setSgstDeduction],
+                ["SD (optional)", sdDeduction, setSdDeduction],
+              ] as const).map(([label, value, setter]) => (
+                <label key={label} className="text-xs font-medium text-slate-700">
+                  {label}
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={value}
+                    onChange={(e) => setter(Number(e.target.value) || 0)}
+                    className="mt-1 w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </label>
+              ))
+            )}
           </div>
-          {deductionTotal > beneficiaryTotal && (
+          {deductionTotal > effectiveBillGross && (
             <p className="text-xs text-red-700">Deductions + By Transfer cannot exceed the gross bill amount.</p>
           )}
-          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={enableByTransfer}
-                onChange={(e) => {
-                  const on = e.target.checked;
-                  setEnableByTransfer(on);
-                  if (!on) setByTransfer(0);
-                }}
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              Enable By Transfer (Optional)
-            </label>
-            {enableByTransfer && (
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-                <span>By Transfer (₹):</span>
+          <div className="pt-2 border-t border-slate-100 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
                 <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={byTransfer}
-                  onChange={(e) => setByTransfer(Number(e.target.value) || 0)}
-                  className="w-40 px-2.5 py-1.5 text-sm border border-indigo-300 rounded-lg font-mono bg-indigo-50/40"
+                  type="checkbox"
+                  checked={enableByTransfer}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    setEnableByTransfer(on);
+                    if (!on) setByTransfers([{ amount: 0, transfer_to: "" }]);
+                  }}
+                  className="rounded border-slate-300 text-indigo-600"
                 />
+                Enable By Transfer (Optional)
               </label>
+              {enableByTransfer && (
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="font-mono font-semibold text-indigo-800">
+                    Total By Transfer: {formatINR(byTransferTotal)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setByTransfers((prev) => [...prev, { amount: 0, transfer_to: "" }])
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-md hover:bg-indigo-100"
+                  >
+                    + Add By Transfer
+                  </button>
+                </div>
+              )}
+            </div>
+            {enableByTransfer && (
+              <div className="space-y-2">
+                {byTransfers.map((bt, idx) => (
+                  <div key={idx} className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-mono text-slate-400 w-5">{idx + 1}.</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="Amount (₹)"
+                      value={bt.amount}
+                      onChange={(e) =>
+                        setByTransfers((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, amount: Number(e.target.value) || 0 } : row
+                          )
+                        )
+                      }
+                      className="w-36 px-2.5 py-1.5 text-sm border border-indigo-300 rounded-lg font-mono bg-indigo-50/40"
+                    />
+                    <input
+                      type="text"
+                      placeholder="By Transfer To / Where (Optional, e.g. PF, IT, Holding A/c, HOA)"
+                      value={bt.transfer_to}
+                      onChange={(e) =>
+                        setByTransfers((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, transfer_to: e.target.value } : row
+                          )
+                        )
+                      }
+                      className="flex-1 min-w-[220px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                    {byTransfers.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setByTransfers((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="px-2 py-1 text-xs text-rose-600 hover:bg-rose-50 rounded border border-rose-200"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>
+
+        {/* Section 1b: WBJIT FTO Entry & Deductions (like Materials Bill in VB-G RAM-G) */}
+        {isWbjit && (
+          <div className="bg-white rounded-xl border border-indigo-200 p-5 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-semibold text-indigo-950 text-sm">
+                  WBJIT FTO Numbers, Amounts &amp; Deductions
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Enter FTO numbers, gross amounts, and deductions just like VB-G RAM-G Materials Bill. Pasting from Excel fills rows automatically.
+                </p>
+              </div>
+              <div className="inline-flex rounded-md border border-indigo-300 bg-white p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWbjitDedMode("FTO_WISE");
+                    setItDeduction(0);
+                    setCessDeduction(0);
+                    setCgstDeduction(0);
+                    setSgstDeduction(0);
+                    setSdDeduction(0);
+                  }}
+                  className={`px-3 py-1 font-semibold rounded transition-colors ${
+                    wbjitDedMode === "FTO_WISE"
+                      ? "bg-indigo-700 text-white"
+                      : "text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  FTO Wise
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (wbjitFtoSummary.totalDed > 0) {
+                      setItDeduction(wbjitFtoSummary.it);
+                      setCessDeduction(wbjitFtoSummary.cess);
+                      setCgstDeduction(wbjitFtoSummary.cgst);
+                      setSgstDeduction(wbjitFtoSummary.sgst);
+                      setSdDeduction(wbjitFtoSummary.sd);
+                    }
+                    setWbjitDedMode("BILL_WISE");
+                  }}
+                  className={`px-3 py-1 font-semibold rounded transition-colors ${
+                    wbjitDedMode === "BILL_WISE"
+                      ? "bg-indigo-700 text-white"
+                      : "text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  Total Bill Wise
+                </button>
+              </div>
+            </div>
+            <FtoSpreadsheetGrid
+              rows={wbjitFtos}
+              showDeductionColumns={wbjitDedMode === "FTO_WISE"}
+              onChange={(nextFtos) => {
+                setWbjitFtos(nextFtos);
+                const total = sumFtoAmounts(nextFtos);
+                if (total > 0 && beneficiaries.length === 1) {
+                  setBeneficiaries([{ ...beneficiaries[0], amount: total }]);
+                }
+              }}
+            />
+          </div>
+        )}
 
         {/* Section 2: Beneficiaries Grid */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
@@ -1081,108 +1359,20 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
             </div>
           )}
 
-          <div className="space-y-2">
-            {beneficiaries.map((b, idx) => (
-              <div
-                key={idx}
-                className="grid grid-cols-12 gap-2 items-center bg-slate-50/70 p-2 rounded-lg border border-slate-200/80"
-              >
-                <div className={entryMode === "EMD" ? "col-span-3" : "col-span-8"}>
-                  <input
-                    required
-                    placeholder={
-                      entryMode === "EMD"
-                        ? "Agency Name"
-                        : entryMode === "BENEFICIARY"
-                        ? "PBA BENEFICIARY ID- ... NAME- ..."
-                        : "Description (e.g. SD AND CESS TRANSFER TO HOLDING A/C)"
-                    }
-                    value={b.beneficiary_name}
-                    onChange={(e) => {
-                      const next = [...beneficiaries];
-                      next[idx] = { ...next[idx], beneficiary_name: e.target.value };
-                      setBeneficiaries(next);
-                    }}
-                    className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-
-                {entryMode === "EMD" && (
-                  <>
-                    <div className="col-span-2">
-                      <input
-                        placeholder="GRN No."
-                        value={b.grn_number}
-                        onChange={(e) => {
-                          const next = [...beneficiaries];
-                          next[idx] = { ...next[idx], grn_number: e.target.value };
-                          setBeneficiaries(next);
-                        }}
-                        className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <input
-                        placeholder="Challan No."
-                        value={b.challan_no}
-                        onChange={(e) => {
-                          const next = [...beneficiaries];
-                          next[idx] = { ...next[idx], challan_no: e.target.value };
-                          setBeneficiaries(next);
-                        }}
-                        className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <input
-                        placeholder="Challan Date"
-                        value={b.challan_date}
-                        onChange={(e) => {
-                          const next = [...beneficiaries];
-                          next[idx] = { ...next[idx], challan_date: e.target.value };
-                          setBeneficiaries(next);
-                        }}
-                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                      />
-                    </div>
-                  </>
-                )}
-
-                <div className={entryMode === "EMD" ? "col-span-2" : "col-span-3"}>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    placeholder="Amount (₹)"
-                    value={b.amount || ""}
-                    onChange={(e) => {
-                      const next = [...beneficiaries];
-                      next[idx] = {
-                        ...next[idx],
-                        amount: parseFloat(e.target.value) || 0,
-                      };
-                      setBeneficiaries(next);
-                    }}
-                    className="w-full px-2.5 py-1.5 text-sm font-mono text-right bg-white border border-slate-300 rounded-md"
-                  />
-                </div>
-
-                <div className="col-span-1 flex justify-end">
-                  <button
-                    type="button"
-                    disabled={beneficiaries.length === 1}
-                    onClick={() =>
-                      setBeneficiaries((prev) => prev.filter((_, i) => i !== idx))
-                    }
-                    className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-30"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          <BeneficiarySpreadsheetGrid
+            mode={
+              entryMode === "EMD"
+                ? "EMD"
+                : entryMode === "BENEFICIARY"
+                ? "BENEFICIARY"
+                : "STANDARD"
+            }
+            rows={beneficiaries}
+            onChange={setBeneficiaries}
+            vendorNames={vendorNames}
+            formatAsPba={formatAsPba}
+            onNotify={onNotify}
+          />
 
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-600 italic">

@@ -2263,13 +2263,14 @@ dependencies = [
 
 [[package]]
 name = "wbifms-desktop"
-version = "1.0.0"
+version = "1.3.1"
 dependencies = [
  "arboard",
  "axum",
  "calamine",
  "chrono",
  "directories",
+ "flate2",
  "image",
  "ksni",
  "mime_guess",
@@ -2281,6 +2282,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "tokio",
  "tower",

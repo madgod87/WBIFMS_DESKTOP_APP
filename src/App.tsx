@@ -1,18 +1,40 @@
-import React, { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
+import { AlertCircle, CheckCircle2, Info, PanelLeftOpen, Search, X } from "lucide-react";
 import { api } from "./api/client";
 import type { AppSettings, BillDetail, NavTab } from "./types/wbifms";
 import { currentIndianFY } from "./utils/format";
 import { Sidebar } from "./components/Sidebar";
-import { DashboardView } from "./components/DashboardView";
-import { AllotmentImportView } from "./components/AllotmentImportView";
-import { BillEntryView } from "./components/BillEntryView";
-import { BillsRegisterView } from "./components/BillsRegisterView";
-import { ReportsView } from "./components/ReportsView";
-import { HoaMasterView } from "./components/HoaMasterView";
-import { Eb02ScannerView } from "./components/Eb02ScannerView";
-import { SettingsView } from "./components/SettingsView";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { CommandPalette } from "./components/CommandPalette";
 import { SanctionPrintModal } from "./components/SanctionPrintModal";
+
+const OverviewDashboardView = lazy(() =>
+  import("./components/OverviewDashboardView").then((m) => ({ default: m.OverviewDashboardView }))
+);
+const DashboardView = lazy(() =>
+  import("./components/DashboardView").then((m) => ({ default: m.DashboardView }))
+);
+const AllotmentImportView = lazy(() =>
+  import("./components/AllotmentImportView").then((m) => ({ default: m.AllotmentImportView }))
+);
+const BillEntryView = lazy(() =>
+  import("./components/BillEntryView").then((m) => ({ default: m.BillEntryView }))
+);
+const BillsRegisterView = lazy(() =>
+  import("./components/BillsRegisterView").then((m) => ({ default: m.BillsRegisterView }))
+);
+const ReportsView = lazy(() =>
+  import("./components/ReportsView").then((m) => ({ default: m.ReportsView }))
+);
+const HoaMasterView = lazy(() =>
+  import("./components/HoaMasterView").then((m) => ({ default: m.HoaMasterView }))
+);
+const Eb02ScannerView = lazy(() =>
+  import("./components/Eb02ScannerView").then((m) => ({ default: m.Eb02ScannerView }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
 
 interface Toast {
   id: number;
@@ -21,6 +43,7 @@ interface Toast {
 }
 
 const VALID_TABS: NavTab[] = [
+  "overview",
   "dashboard",
   "allotments",
   "bill-entry",
@@ -34,7 +57,7 @@ const VALID_TABS: NavTab[] = [
 function readInitialUrlState(): { tab: NavTab; fy: string | null; report: string | null } {
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get("tab") as NavTab | null;
-  const tab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : "dashboard";
+  const tab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : "overview";
   const fy = params.get("fy")?.trim() || null;
   const report = params.get("report")?.trim() || null;
   return { tab, fy, report };
@@ -64,6 +87,35 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [serverOnline, setServerOnline] = useState(true);
   const [backedUpToday, setBackedUpToday] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [attentionFilter, setAttentionFilter] = useState<{
+    tab: NavTab;
+    key: string;
+    label: string;
+    ids: string[];
+  } | null>(null);
+  const [openBillId, setOpenBillId] = useState<number | null>(null);
+  const [focusAllotmentKey, setFocusAllotmentKey] = useState<string | null>(null);
+  const [focusHoa, setFocusHoa] = useState<string | null>(null);
+  const [sidebarHidden, setSidebarHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("wbifms_sidebar_hidden_v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebar = (next?: boolean) => {
+    setSidebarHidden((prev) => {
+      const value = typeof next === "boolean" ? next : !prev;
+      try {
+        localStorage.setItem("wbifms_sidebar_hidden_v1", value ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return value;
+    });
+  };
 
   const notify = (message: string, type: "success" | "error" | "info" = "info") => {
     setToast({ id: Date.now(), message, type });
@@ -104,19 +156,30 @@ export default function App() {
     window.history.replaceState(null, "", nextUrl);
   }, [activeTab, financialYear, initialReportKey]);
 
-  // F1-F6 keyboard navigation for fast office usage
+  // F1-F9 keyboard navigation for fast office usage
   useEffect(() => {
     const map: Record<string, NavTab> = {
-      F1: "dashboard",
-      F2: "allotments",
-      F3: "bill-entry",
-      F4: "bills",
-      F5: "reports",
-      F6: "hoa-master",
-      F7: "settings",
+      F1: "overview",
+      F2: "dashboard",
+      F3: "allotments",
+      F4: "bill-entry",
+      F5: "bills",
+      F6: "reports",
+      F7: "hoa-master",
       F8: "eb02-scanner",
+      F9: "settings",
     };
     const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
       if (map[e.key]) {
         e.preventDefault();
         setActiveTab(map[e.key]);
@@ -203,23 +266,26 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-gradient-to-br from-slate-100 via-indigo-50/35 to-emerald-50/30 print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
+    <div className="h-screen w-screen flex overflow-hidden bg-gradient-to-br from-[#F2F6F8] via-[#F7FAFB] to-[#ECF4F3] print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden">
-        <Sidebar
-        activeTab={activeTab}
-        onSelect={(tab) => {
-          if (tab !== "bill-entry") setQuickBillHoa(undefined);
-          setActiveTab(tab);
-        }}
-        financialYear={financialYear}
-        availableFYs={availableFYs}
-        onChangeFY={setFinancialYear}
-        onCreateFY={handleCreateFinancialYear}
-        onUpdateFY={handleUpdateFinancialYear}
-        onDeleteFY={handleDeleteFinancialYear}
-        backedUpToday={backedUpToday}
-        onQuickBackup={handleQuickBackup}
-      />
+        {!sidebarHidden && (
+          <Sidebar
+            activeTab={activeTab}
+            onSelect={(tab) => {
+              if (tab !== "bill-entry") setQuickBillHoa(undefined);
+              setActiveTab(tab);
+            }}
+            financialYear={financialYear}
+            availableFYs={availableFYs}
+            onChangeFY={setFinancialYear}
+            onCreateFY={handleCreateFinancialYear}
+            onUpdateFY={handleUpdateFinancialYear}
+            onDeleteFY={handleDeleteFinancialYear}
+            backedUpToday={backedUpToday}
+            onQuickBackup={handleQuickBackup}
+            onHideSidebar={() => toggleSidebar(true)}
+          />
+        )}
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {!serverOnline && (
@@ -237,6 +303,68 @@ export default function App() {
         )}
 
         <div className="flex-1 overflow-y-auto p-6">
+          <div className="flex items-center justify-between gap-2 mb-3 -mt-2 print:hidden">
+            <div>
+              {sidebarHidden && (
+                <button
+                  type="button"
+                  onClick={() => toggleSidebar(false)}
+                  title="Show and pin side menu (Ctrl+B)"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-navy-900 bg-white/95 hover:bg-white border border-slate-300 rounded-lg shadow-xs hover:border-teal-500 transition-colors"
+                >
+                  <PanelLeftOpen className="w-4 h-4 text-teal-700" />
+                  <span>Show Menu</span>
+                  <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 border border-slate-200 rounded">
+                    Ctrl+B
+                  </kbd>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs text-slate-500 bg-white/90 hover:bg-white border border-slate-200 rounded-lg shadow-xs hover:border-indigo-300 transition-colors"
+              title="Quick Search across Bills, FTOs, Beneficiaries, Allotments, HOAs (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <span>Quick Search...</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 border border-slate-200 rounded">
+                Ctrl+K
+              </kbd>
+            </button>
+          </div>
+          <ErrorBoundary scope={activeTab}>
+            <Suspense
+              fallback={
+                <div className="p-10 text-center text-sm text-slate-500">
+                  Loading view...
+                </div>
+              }
+            >
+          {activeTab === "overview" && (
+            <OverviewDashboardView
+              key={`overview-${refreshTick}`}
+              financialYear={financialYear}
+              settings={settings}
+              backedUpToday={backedUpToday}
+              onNotify={notify}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onOpenAttentionItem={(item) => {
+                setAttentionFilter({
+                  tab: item.target_tab,
+                  key: item.key,
+                  label: item.label,
+                  ids: item.filter_ids,
+                });
+                setActiveTab(item.target_tab);
+              }}
+              onOpenBillId={(billId) => {
+                setOpenBillId(billId);
+                setActiveTab("bills");
+              }}
+            />
+          )}
+
           {activeTab === "dashboard" && (
             <DashboardView
               key={`dash-${refreshTick}`}
@@ -246,6 +374,18 @@ export default function App() {
                 setQuickBillHoa(hoa);
                 setActiveTab("bill-entry");
               }}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onOpenAttentionItem={(item) => {
+                setAttentionFilter({
+                  tab: item.target_tab,
+                  key: item.key,
+                  label: item.label,
+                  ids: item.filter_ids,
+                });
+                setActiveTab(item.target_tab);
+              }}
+              focusHoa={focusHoa}
+              onClearFocusHoa={() => setFocusHoa(null)}
             />
           )}
 
@@ -254,6 +394,12 @@ export default function App() {
               financialYear={financialYear}
               onNotify={notify}
               onDataChanged={handleDataChanged}
+              attentionFilter={
+                attentionFilter && attentionFilter.tab === "allotments" ? attentionFilter : null
+              }
+              onClearAttentionFilter={() => setAttentionFilter(null)}
+              focusAllotmentKey={focusAllotmentKey}
+              onClearFocusAllotment={() => setFocusAllotmentKey(null)}
             />
           )}
 
@@ -275,6 +421,19 @@ export default function App() {
               onDataChanged={handleDataChanged}
               onOpenPrintPreview={(bill) => setPrintBills([bill])}
               onOpenBatchPrintPreview={(bills) => setPrintBills(bills)}
+              attentionFilter={
+                attentionFilter && attentionFilter.tab === "bills" ? attentionFilter : null
+              }
+              onClearAttentionFilter={() => setAttentionFilter(null)}
+              onResolveAttentionItem={(category, billId) => {
+                setAttentionFilter((prev) => {
+                  if (!prev || prev.key !== category) return prev;
+                  const nextIds = prev.ids.filter((id) => id !== String(billId));
+                  return { ...prev, ids: nextIds };
+                });
+              }}
+              openBillId={openBillId}
+              onClearOpenBill={() => setOpenBillId(null)}
             />
           )}
 
@@ -305,9 +464,49 @@ export default function App() {
               onDataChanged={handleDataChanged}
             />
           )}
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        financialYear={financialYear}
+        onClose={() => setPaletteOpen(false)}
+        onSelectResult={(result) => {
+          setAttentionFilter(null);
+          if (
+            result.financial_year &&
+            result.financial_year !== "ALL" &&
+            availableFYs.includes(result.financial_year)
+          ) {
+            setFinancialYear(result.financial_year);
+          }
+          if (
+            (result.kind === "bill" || result.kind === "fto" || result.kind === "beneficiary") &&
+            result.target_id
+          ) {
+            const id = Number(result.target_id);
+            if (Number.isFinite(id) && id > 0) {
+              setOpenBillId(id);
+            }
+            setActiveTab("bills");
+            return;
+          }
+          if (result.kind === "allotment" && result.target_id) {
+            setFocusAllotmentKey(result.target_id);
+            setActiveTab("allotments");
+            return;
+          }
+          if (result.kind === "hoa" && result.target_id) {
+            setFocusHoa(result.target_id);
+            setActiveTab("dashboard");
+            return;
+          }
+          setActiveTab(result.target_tab as NavTab);
+        }}
+      />
 
       {/* Toast Notification */}
       {toast && (

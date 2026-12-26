@@ -782,7 +782,18 @@ pub fn export_bill_register_bytes(
         "CGST (₹)",
         "SGST (₹)",
         "SD (₹)",
+        "By Transfer (₹)",
+        "By Transfer Details",
         "Net Payable (₹)",
+        "Reference No",
+        "TR Form",
+        "Module",
+        "Token No",
+        "Token Date",
+        "TV No",
+        "TV Date",
+        "Cheque No",
+        "Treasury Passed Date",
     ];
     for (col, h) in headers.iter().enumerate() {
         sheet
@@ -828,10 +839,31 @@ pub fn export_bill_register_bytes(
             (12, b.cgst_deduction),
             (13, b.sgst_deduction),
             (14, b.sd_deduction),
-            (15, b.net_amount),
+            (15, b.by_transfer),
         ] {
             sheet
                 .write_number_with_format(r, col, value, &cell_num)
+                .map_err(|e| e.to_string())?;
+        }
+        sheet
+            .write_string_with_format(r, 16, &b.by_transfer_details, &cell_text)
+            .map_err(|e| e.to_string())?;
+        sheet
+            .write_number_with_format(r, 17, b.net_amount, &cell_num)
+            .map_err(|e| e.to_string())?;
+        for (col, txt) in [
+            (18, &b.reference_no),
+            (19, &b.tr_form_no),
+            (20, &b.treasury_module),
+            (21, &b.token_no),
+            (22, &b.token_date),
+            (23, &b.tv_no),
+            (24, &b.tv_date),
+            (25, &b.cheque_no),
+            (26, &b.treasury_passed_date),
+        ] {
+            sheet
+                .write_string_with_format(r, col, txt, &cell_text)
                 .map_err(|e| e.to_string())?;
         }
         r += 1;
@@ -841,29 +873,22 @@ pub fn export_bill_register_bytes(
         sheet
             .write_string_with_format(r, 8, "TOTAL", &total_label)
             .map_err(|e| e.to_string())?;
-        let formula = format!("=SUM(J5:J{})", r);
-        sheet
-            .write_formula_with_format(r, 9, Formula::new(formula), &total_num)
-            .map_err(|e| e.to_string())?;
-        for col in 10_u16..15 {
+        for col in 9_u16..16 {
             let column_letter = char::from(b'A' + col as u8);
-            let formula = format!(
-                "=SUM({}5:{}{})",
-                column_letter, column_letter, r
-            );
+            let formula = format!("=SUM({}5:{}{})", column_letter, column_letter, r);
             sheet
                 .write_formula_with_format(r, col, Formula::new(formula), &total_num)
                 .map_err(|e| e.to_string())?;
         }
-        let net_formula = format!("=SUM(P5:P{})", r);
+        let net_formula = format!("=SUM(R5:R{})", r);
         sheet
-            .write_formula_with_format(r, 15, Formula::new(net_formula), &total_num)
+            .write_formula_with_format(r, 17, Formula::new(net_formula), &total_num)
             .map_err(|e| e.to_string())?;
     }
 
     let widths = [
         6.0, 20.0, 12.0, 16.0, 22.0, 13.0, 28.0, 24.0, 13.0, 18.0, 14.0, 14.0, 14.0, 14.0,
-        14.0, 18.0,
+        14.0, 16.0, 28.0, 18.0, 18.0, 10.0, 12.0, 12.0, 13.0, 14.0, 13.0, 14.0, 14.0,
     ];
     for (col, w) in widths.iter().enumerate() {
         sheet

@@ -38,6 +38,8 @@ import {
   VbgramgGpStatusReportView,
 } from "./VbgramgGpReports";
 import { HoaNoExpenditureReportView } from "./HoaNoExpenditureReport";
+import { ChallanTrackerReport } from "./ChallanTrackerReport";
+import { SurrenderPlanningReport } from "./SurrenderPlanningReport";
 import { buildAppTabUrl } from "../App";
 
 interface ReportsViewProps {
@@ -54,7 +56,9 @@ type ReportTab =
   | "mgnrega"
   | "vbgramg-gp-allotment"
   | "vbgramg-gp-status"
-  | "hoa-no-exp";
+  | "hoa-no-exp"
+  | "challan-quarterly"
+  | "surrender-planning";
 
 const VALID_REPORT_TABS: ReportTab[] = [
   "emd",
@@ -64,6 +68,8 @@ const VALID_REPORT_TABS: ReportTab[] = [
   "vbgramg-gp-allotment",
   "vbgramg-gp-status",
   "hoa-no-exp",
+  "challan-quarterly",
+  "surrender-planning",
 ];
 
 function fmtNum(v: number): string {
@@ -178,7 +184,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       !tab ||
       tab === "vbgramg-gp-allotment" ||
       tab === "vbgramg-gp-status" ||
-      tab === "hoa-no-exp"
+      tab === "hoa-no-exp" ||
+      tab === "challan-quarterly" ||
+      tab === "surrender-planning"
     ) {
       return;
     }
@@ -987,7 +995,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <ExternalLink className="w-3.5 h-3.5" />
             Open in New Tab
           </a>
-          {tab !== "vbgramg-gp-allotment" && tab !== "vbgramg-gp-status" && tab !== "hoa-no-exp" && (
+          {tab !== "vbgramg-gp-allotment" &&
+            tab !== "vbgramg-gp-status" &&
+            tab !== "hoa-no-exp" &&
+            tab !== "challan-quarterly" &&
+            tab !== "surrender-planning" && (
             <>
               <button
                 onClick={handleExport}
@@ -1112,6 +1124,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <Landmark className="w-3.5 h-3.5" />
           No Expenditure HOAs
         </button>
+        <button
+          type="button"
+          onClick={() => selectTab("challan-quarterly")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "challan-quarterly"
+              ? "bg-teal-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          TDS / GST Challans
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab("surrender-planning")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "surrender-planning"
+              ? "bg-sky-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          Surrender Planning
+        </button>
       </div>
 
       {tab === "vbgramg-gp-allotment" ? (
@@ -1120,6 +1154,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <VbgramgGpStatusReportView financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "hoa-no-exp" ? (
         <HoaNoExpenditureReportView financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "challan-quarterly" ? (
+        <ChallanTrackerReport financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "surrender-planning" ? (
+        <SurrenderPlanningReport financialYear={financialYear} onNotify={onNotify} />
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">

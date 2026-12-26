@@ -10,6 +10,7 @@ import type {
   DeleteAllDataResult,
   TypstStatus,
 } from "../types/wbifms";
+import { ProfilesAndExtrasPanel } from "./ProfilesPanel";
 
 interface SettingsViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
@@ -547,6 +548,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               placeholder="Optional: D:\WBIFMS_Backups or /home/user/WBIFMS_Backups"
               className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
             />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Auto-Backup Retention (files to keep)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={settings.backup_keep_count ?? 14}
+                  onChange={(e) =>
+                    setSettings((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            backup_keep_count: Math.max(1, Number(e.target.value) || 14),
+                          }
+                        : prev
+                    )
+                  }
+                  className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Office Unit Name (Multi-Office)
+                </label>
+                <input
+                  value={settings.office_unit_name ?? ""}
+                  onChange={(e) => update("office_unit_name", e.target.value)}
+                  placeholder="Optional: e.g. Block Office"
+                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Custom GP List (Comma-Separated)
+                </label>
+                <input
+                  value={settings.gp_names_csv ?? ""}
+                  onChange={(e) => update("gp_names_csv", e.target.value)}
+                  placeholder="Optional override for VB-G RAM-G GP list"
+                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
           </div>
 
           <div>
@@ -964,6 +1011,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <DatabaseBackup className="w-4 h-4" />
               Full Backup with PDFs (.zip)
             </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const saved = await api.downloadAuditPack(settings.default_fy || "ALL");
+                  onNotify(`Downloaded Audit Pack: ${saved}`, "success");
+                } catch (err) {
+                  onNotify(`Audit Pack export failed: ${String(err)}`, "error");
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-xs"
+              title="Download FY Audit Pack (.zip) with Excel registers, Audit History CSV, and SHA-256 manifest"
+            >
+              <DatabaseBackup className="w-4 h-4" />
+              FY Audit Pack (.zip)
+            </button>
             {settings.auto_backup_dir.trim() !== "" && (
               <button
                 type="button"
@@ -1091,6 +1154,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </a>
         </div>
       </div>
+
+      <ProfilesAndExtrasPanel
+        defaultFy={settings?.default_fy || "2026-2027"}
+        onNotify={onNotify}
+        onProfileSwitched={() => {
+          api.getSettings().then(setSettings).catch(() => {});
+          api.listBillTypes().then(setBillTypes).catch(() => {});
+          loadStatus();
+          onDataChanged();
+        }}
+      />
     </div>
   );
 };

@@ -257,6 +257,9 @@ mod tests {
             treasury_address: String::new(),
             emblem_path: String::new(),
             auto_backup_dir: String::new(),
+            backup_keep_count: 14,
+            office_unit_name: String::new(),
+            gp_names_csv: String::new(),
             typst_binary_path: String::new(),
             default_fy: "2026-2027".into(),
         };
