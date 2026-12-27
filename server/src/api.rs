@@ -227,6 +227,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/bills/eb02/commit", post(commit_eb02_upload))
         .route("/api/bills/eb02/reconcile", post(reconcile_eb02_upload))
         .route("/api/bills/{id}/treasury", axum::routing::put(update_bill_treasury_handler))
+        .route("/api/bills/rejected", get(list_rejected_bills_handler))
+        .route("/api/bills/{id}/reject", post(reject_bill_handler))
+        .route("/api/bills/{id}/restore", post(restore_rejected_bill_handler))
+        .route("/api/bills/check-duplicates", post(check_bill_duplicates_handler))
+        .route("/api/reports/sd-ledger", get(sd_ledger_report_handler))
+        .route("/api/sd-releases", post(create_sd_release_handler))
+        .route("/api/sd-releases/{id}", delete(delete_sd_release_handler))
+        .route("/api/vendors/payment-summary", get(vendor_payment_summary_handler))
+        .route("/api/vendors/ledger", get(vendor_ledger_handler))
+        .route("/api/allotments/audit-history", get(allotment_audit_history_handler))
         .route(
             "/api/attention-resolutions",
             get(list_attention_resolutions_handler)
@@ -451,6 +461,138 @@ async fn update_bill_treasury_handler(
 ) -> ApiResult<BillDetail> {
     run_db(state, move |conn, _| {
         db::update_bill_treasury_manual(conn, id, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn list_rejected_bills_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<crate::accounting::RejectedBillRow>> {
+    run_db(state, move |conn, _| {
+        crate::accounting::list_rejected_bills(conn, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn reject_bill_handler(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<crate::accounting::RejectBillRequest>,
+) -> ApiResult<crate::accounting::RejectedBillRow> {
+    run_db(state, move |conn, _| {
+        crate::accounting::reject_bill(conn, id, &req.reason)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn restore_rejected_bill_handler(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    run_db(state, move |conn, _| {
+        crate::accounting::restore_rejected_bill(conn, id)
+            .map(|_| StatusCode::NO_CONTENT)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn check_bill_duplicates_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::accounting::DuplicateCheckRequest>,
+) -> ApiResult<Vec<crate::accounting::DuplicateCheckHit>> {
+    run_db(state, move |conn, _| {
+        crate::accounting::check_bill_duplicates(conn, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn sd_ledger_report_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<crate::accounting::SdLedgerReport> {
+    run_db(state, move |conn, _| {
+        crate::accounting::report_sd_ledger(conn, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn create_sd_release_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::accounting::CreateSdReleaseRequest>,
+) -> ApiResult<crate::accounting::SdReleaseRow> {
+    run_db(state, move |conn, _| {
+        crate::accounting::create_sd_release(conn, &req)
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn delete_sd_release_handler(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    run_db(state, move |conn, _| {
+        crate::accounting::delete_sd_release(conn, id)
+            .map(|_| StatusCode::NO_CONTENT)
+            .map_err(db_err)
+    })
+    .await
+}
+
+async fn vendor_payment_summary_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<FyQuery>,
+) -> ApiResult<Vec<crate::accounting::VendorPaymentSummary>> {
+    run_db(state, move |conn, _| {
+        crate::accounting::list_vendor_payment_summaries(conn, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct VendorLedgerQuery {
+    name: String,
+    fy: Option<String>,
+}
+
+async fn vendor_ledger_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VendorLedgerQuery>,
+) -> ApiResult<crate::accounting::VendorLedgerResponse> {
+    run_db(state, move |conn, _| {
+        crate::accounting::get_vendor_payment_ledger(conn, &q.name, q.fy.as_deref())
+            .map(Json)
+            .map_err(db_err)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AllotmentAuditQuery {
+    allotment_key: Option<String>,
+}
+
+async fn allotment_audit_history_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<AllotmentAuditQuery>,
+) -> ApiResult<Vec<crate::accounting::AllotmentAuditEvent>> {
+    run_db(state, move |conn, _| {
+        crate::accounting::list_allotment_audit_history(conn, q.allotment_key.as_deref())
             .map(Json)
             .map_err(db_err)
     })
@@ -1004,6 +1146,7 @@ async fn auto_match_allotment_pdfs_commit(
 ) -> ApiResult<crate::allotment_pdf_matcher::AllotmentPdfAutoAttachSummary> {
     let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
     let mut links_json = String::new();
+    let mut new_allotments_json = String::new();
     let mut overwrite_existing = false;
     let mut fill_blank_memo = true;
     let mut fill_blank_remarks = false;
@@ -1019,6 +1162,12 @@ async fn auto_match_allotment_pdfs_commit(
                     .text()
                     .await
                     .map_err(|e| db_err(format!("Failed reading links payload: {}", e)))?;
+            }
+            Some("new_allotments") => {
+                new_allotments_json = field
+                    .text()
+                    .await
+                    .map_err(|e| db_err(format!("Failed reading new_allotments payload: {}", e)))?;
             }
             Some("overwrite_existing") => {
                 let v = field.text().await.unwrap_or_default();
@@ -1046,8 +1195,19 @@ async fn auto_match_allotment_pdfs_commit(
     }
 
     let links: Vec<crate::allotment_pdf_matcher::AllotmentPdfAutoAttachLink> =
-        serde_json::from_str(&links_json)
-            .map_err(|e| db_err(format!("Invalid links JSON: {}", e)))?;
+        if links_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&links_json)
+                .map_err(|e| db_err(format!("Invalid links JSON: {}", e)))?
+        };
+    let new_allotments: Vec<crate::allotment_pdf_matcher::AllotmentPdfNewAllotmentCommit> =
+        if new_allotments_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&new_allotments_json)
+                .map_err(|e| db_err(format!("Invalid new_allotments JSON: {}", e)))?
+        };
 
     run_db(state, move |conn, db_path| {
         crate::allotment_pdf_matcher::commit_auto_attach_allotment_pdfs(
@@ -1055,6 +1215,7 @@ async fn auto_match_allotment_pdfs_commit(
             db_path,
             uploads,
             &links,
+            &new_allotments,
             overwrite_existing,
             fill_blank_memo,
             fill_blank_remarks,

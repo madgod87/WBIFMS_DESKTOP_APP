@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
+  Clock,
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
@@ -37,9 +38,11 @@ import {
   VbgramgGpAllotmentReportView,
   VbgramgGpStatusReportView,
 } from "./VbgramgGpReports";
+import { VbgramgPendingAgingReportView } from "./VbgramgPendingAgingReport";
 import { HoaNoExpenditureReportView } from "./HoaNoExpenditureReport";
 import { ChallanTrackerReport } from "./ChallanTrackerReport";
 import { SurrenderPlanningReport } from "./SurrenderPlanningReport";
+import { SdLedgerReport } from "./SdLedgerReport";
 import { buildAppTabUrl } from "../App";
 
 interface ReportsViewProps {
@@ -56,9 +59,11 @@ type ReportTab =
   | "mgnrega"
   | "vbgramg-gp-allotment"
   | "vbgramg-gp-status"
+  | "vbgramg-pending-aging"
   | "hoa-no-exp"
   | "challan-quarterly"
-  | "surrender-planning";
+  | "surrender-planning"
+  | "sd-ledger";
 
 const VALID_REPORT_TABS: ReportTab[] = [
   "emd",
@@ -67,9 +72,11 @@ const VALID_REPORT_TABS: ReportTab[] = [
   "mgnrega",
   "vbgramg-gp-allotment",
   "vbgramg-gp-status",
+  "vbgramg-pending-aging",
   "hoa-no-exp",
   "challan-quarterly",
   "surrender-planning",
+  "sd-ledger",
 ];
 
 function fmtNum(v: number): string {
@@ -184,9 +191,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       !tab ||
       tab === "vbgramg-gp-allotment" ||
       tab === "vbgramg-gp-status" ||
+      tab === "vbgramg-pending-aging" ||
       tab === "hoa-no-exp" ||
       tab === "challan-quarterly" ||
-      tab === "surrender-planning"
+      tab === "surrender-planning" ||
+      tab === "sd-ledger"
     ) {
       return;
     }
@@ -864,6 +873,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       accent: "border-indigo-200 hover:border-indigo-400 bg-indigo-50/35",
     },
     {
+      id: "vbgramg-pending-aging",
+      title: "VB-G RAM-G Submitted & File Pending Aging",
+      subtitle:
+        "GP-wise count & amount of Submitted bills with File Prep Pending for > 3 days (adjustable 3, 4, 5, ... max days) + viewable & downloadable bill lists.",
+      badge: "NEW · Pending Aging",
+      icon: <Clock className="w-5 h-5 text-rose-700" />,
+      accent: "border-rose-200 hover:border-rose-400 bg-rose-50/35",
+    },
+    {
       id: "emd",
       title: "1. EMD Released Beneficiaries",
       subtitle:
@@ -907,6 +925,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       badge: "Zero Exp",
       icon: <Landmark className="w-5 h-5 text-rose-700" />,
       accent: "border-rose-200 hover:border-rose-400 bg-rose-50/35",
+    },
+    {
+      id: "challan-quarterly",
+      title: "6. Quarterly TDS / GST Challans",
+      subtitle:
+        "Track quarterly IT, Labour CESS, CGST, SGST, SD, and By Transfer deductions vs. deposited Treasury GRN / challans (24Q / 26Q / GSTR-7).",
+      badge: "TDS / GST",
+      icon: <FileText className="w-5 h-5 text-indigo-700" />,
+      accent: "border-indigo-200 hover:border-indigo-400 bg-indigo-50/35",
+    },
+    {
+      id: "surrender-planning",
+      title: "7. Allotment Surrender Planning",
+      subtitle:
+        "Allotment utilization & aging sheet (30 / 60 / 90+ days) highlighting unspent grant balances for FY surrender review with Excel & PDF export.",
+      badge: "Allotments",
+      icon: <TableProperties className="w-5 h-5 text-sky-700" />,
+      accent: "border-sky-200 hover:border-sky-400 bg-sky-50/35",
+    },
+    {
+      id: "sd-ledger",
+      title: "8. SD Deduction & Surrender Ledger",
+      subtitle:
+        "Dedicated Security Deposit (SD) tracker showing SD deducted, SD released / surrendered, and SD pending to surrender per vendor or bill (excludes EMD).",
+      badge: "SD Only",
+      icon: <ShieldCheck className="w-5 h-5 text-amber-700" />,
+      accent: "border-amber-200 hover:border-amber-400 bg-amber-50/35",
     },
   ];
 
@@ -997,9 +1042,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </a>
           {tab !== "vbgramg-gp-allotment" &&
             tab !== "vbgramg-gp-status" &&
+            tab !== "vbgramg-pending-aging" &&
             tab !== "hoa-no-exp" &&
             tab !== "challan-quarterly" &&
-            tab !== "surrender-planning" && (
+            tab !== "surrender-planning" &&
+            tab !== "sd-ledger" && (
             <>
               <button
                 onClick={handleExport}
@@ -1056,14 +1103,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           type="button"
           onClick={() => selectTab("vbgramg-gp-status")}
           className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
-            tab === "vbgramg-gp-status" ||
-      tab === "hoa-no-exp"
+            tab === "vbgramg-gp-status"
               ? "bg-indigo-700 text-white"
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
           <FileCheck2 className="w-3.5 h-3.5" />
           VB-G RAM-G GP Status Tracker
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab("vbgramg-pending-aging")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "vbgramg-pending-aging"
+              ? "bg-rose-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5" />
+          Submitted &amp; File Pending Aging
         </button>
         <button
           type="button"
@@ -1144,7 +1202,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          Surrender Planning
+          Allotment Surrender
+        </button>
+        <button
+          type="button"
+          onClick={() => selectTab("sd-ledger")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "sd-ledger"
+              ? "bg-amber-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          SD Deduction Ledger
         </button>
       </div>
 
@@ -1152,12 +1221,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <VbgramgGpAllotmentReportView financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "vbgramg-gp-status" ? (
         <VbgramgGpStatusReportView financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "vbgramg-pending-aging" ? (
+        <VbgramgPendingAgingReportView financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "hoa-no-exp" ? (
         <HoaNoExpenditureReportView financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "challan-quarterly" ? (
         <ChallanTrackerReport financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "surrender-planning" ? (
         <SurrenderPlanningReport financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "sd-ledger" ? (
+        <SdLedgerReport financialYear={financialYear} onNotify={onNotify} />
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">

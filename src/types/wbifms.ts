@@ -7,6 +7,7 @@ export type NavTab =
   | "reports"
   | "hoa-master"
   | "eb02-scanner"
+  | "vendors"
   | "settings";
 
 export interface HoaMaster {
@@ -768,6 +769,32 @@ export interface AllotmentPdfMatchCandidate {
   match_reason: string;
 }
 
+export interface AllotmentPdfNewAllotmentDraft {
+  wbifms_allotment_id: string;
+  hoa_accounting: string;
+  financial_year: string;
+  allotment_date: string;
+  memo_no: string;
+  agency_name: string;
+  remarks: string;
+  allotment_type: string;
+  allotted_amount: number;
+  extracted_amounts: number[];
+}
+
+export interface AllotmentPdfNewAllotmentCommit {
+  filename: string;
+  wbifms_allotment_id: string;
+  hoa_accounting: string;
+  financial_year: string;
+  allotment_date: string;
+  memo_no: string;
+  agency_name: string;
+  remarks: string;
+  allotment_type: string;
+  allotted_amount: number;
+}
+
 export interface AllotmentPdfAutoMatchFileResult {
   filename: string;
   size_bytes: number;
@@ -779,6 +806,7 @@ export interface AllotmentPdfAutoMatchFileResult {
   extracted_hoas: string[];
   message: string;
   matches: AllotmentPdfMatchCandidate[];
+  suggested_new_allotment?: AllotmentPdfNewAllotmentDraft | null;
 }
 
 export interface AllotmentPdfAutoMatchPreviewResponse {
@@ -804,6 +832,7 @@ export interface AllotmentPdfAutoAttachSummary {
   skipped_existing_count: number;
   memo_filled_count: number;
   remarks_filled_count: number;
+  created_allotments_count?: number;
   errors: string[];
 }
 

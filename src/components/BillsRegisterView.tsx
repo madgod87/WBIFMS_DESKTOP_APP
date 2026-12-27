@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Search,
   Trash2,
@@ -11,13 +11,16 @@ import {
   ArrowRightLeft,
   Link2,
   ArrowUpDown,
+  ChevronDown,
+  CheckSquare,
+  Square,
+  X,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
   AllotmentRecord,
   BillDetail,
   BillSummary,
-  BillType,
   BillTypeConfig,
 } from "../types/wbifms";
 import { formatDateDDMMYYYY, formatINR } from "../utils/format";
@@ -152,9 +155,30 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   onClearOpenBill,
 }) => {
   const [bills, setBills] = useState<BillSummary[]>([]);
+  const [registerView, setRegisterView] = useState<"ACTIVE" | "REJECTED">("ACTIVE");
+  const [rejectedBills, setRejectedBills] = useState<
+    Array<{
+      bill_id: number;
+      bill_no: string;
+      bill_date: string;
+      bill_type: string;
+      sanction_order_no: string;
+      sanction_date: string;
+      hoa_accounting: string;
+      financial_year: string;
+      purpose_text: string;
+      gp_name: string;
+      total_amount: number;
+      net_amount: number;
+      rejected_reason: string;
+      rejected_at: string;
+    }>
+  >([]);
   const [search, setSearch] = useState("");
   const [ftoSearch, setFtoSearch] = useState("");
-  const [billTypeFilter, setBillTypeFilter] = useState<"ALL" | BillType>("ALL");
+  const [selectedBillTypes, setSelectedBillTypes] = useState<Set<string>>(new Set());
+  const [typeMenuOpen, setTypeMenuOpen] = useState(false);
+  const typeMenuRef = useRef<HTMLDivElement | null>(null);
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
   const [allotments, setAllotments] = useState<AllotmentRecord[]>([]);
   const [editingBill, setEditingBill] = useState<BillDetail | null>(null);
@@ -185,6 +209,24 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
   const [selectedExportKeys, setSelectedExportKeys] = useState<string[]>(DEFAULT_REGISTER_EXPORT_KEYS);
 
   useEffect(() => {
+    if (!typeMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (typeMenuRef.current && !typeMenuRef.current.contains(e.target as Node)) {
+        setTypeMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTypeMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [typeMenuOpen]);
+
+  useEffect(() => {
     if (!openBillId || openBillId <= 0) return;
     api
       .getBillDetail(openBillId)
@@ -200,10 +242,98 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
 
   const loadBills = async () => {
     try {
-      const rows = await api.listBills(financialYear);
+      const [rows, rejRows] = await Promise.all([
+        api.listBills(financialYear),
+        fetch(`/api/bills/rejected?fy=${encodeURIComponent(financialYear)}`)
+          .then((r) => (r.ok ? r.json() : []))
+          .catch(() => []),
+      ]);
       setBills(rows);
+      setRejectedBills(Array.isArray(rejRows) ? rejRows : []);
     } catch (err) {
       onNotify(`Failed loading bills: ${String(err)}`, "error");
+    }
+  };
+
+  const handleRejectBill = async (billId: number, billNo: string) => {
+    const reason = window.prompt(
+      `Reject bill '${billNo}'?\n\nIts amount will be released from HOA & Allotment balances and moved to the Rejected Bills database (you can restore it anytime if marked by mistake).\n\nRejection reason (optional):`,
+      ""
+    );
+    if (reason === null) return;
+    try {
+      const res = await fetch(`/api/bills/${billId}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      onNotify(`Bill '${billNo}' moved to Rejected Bills & balance released.`, "info");
+      await loadBills();
+      onDataChanged();
+    } catch (err) {
+      onNotify(`Reject failed: ${String(err)}`, "error");
+    }
+  };
+
+  const handleRestoreRejected = async (billId: number, billNo: string) => {
+    try {
+      const res = await fetch(`/api/bills/${billId}/restore`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      onNotify(`Bill '${billNo}' restored to Active Bills & balance re-applied.`, "success");
+      await loadBills();
+      onDataChanged();
+    } catch (err) {
+      onNotify(`Restore failed: ${String(err)}`, "error");
+    }
+  };
+
+  const handleExportRejected = async (format: "excel" | "pdf") => {
+    try {
+      const payload = {
+        filename_prefix: `Rejected_Bills_${financialYear}`,
+        sheet_name: "Rejected Bills",
+        title: "Rejected Bills Database",
+        subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear} · ${rejectedBills.length} Rejected Bill(s) (excluded from HOA balances)`,
+        landscape: true,
+        columns: [
+          { label: "Bill No", align: "left" as const, width: 14 },
+          { label: "Bill Date", align: "center" as const, width: 12 },
+          { label: "Type", align: "left" as const, width: 12 },
+          { label: "HOA", align: "left" as const, width: 26 },
+          { label: "Gross (₹)", align: "right" as const, width: 14 },
+          { label: "Net (₹)", align: "right" as const, width: 14 },
+          { label: "Rejected Reason", align: "left" as const, width: 28 },
+          { label: "Rejected At", align: "left" as const, width: 18 },
+        ],
+        rows: rejectedBills.map((r) => [
+          r.bill_no,
+          r.bill_date,
+          r.bill_type,
+          r.hoa_accounting,
+          r.total_amount.toFixed(2),
+          r.net_amount.toFixed(2),
+          r.rejected_reason,
+          r.rejected_at,
+        ]),
+        totals: [
+          "TOTAL",
+          `${rejectedBills.length} Bill(s)`,
+          "",
+          "",
+          rejectedBills.reduce((s, r) => s + r.total_amount, 0).toFixed(2),
+          rejectedBills.reduce((s, r) => s + r.net_amount, 0).toFixed(2),
+          "",
+          "",
+        ],
+      };
+      const saved =
+        format === "excel"
+          ? await api.downloadReportExcel(payload)
+          : await api.downloadReportPdf(payload);
+      onNotify(`Downloaded ${format.toUpperCase()}: ${saved}`, "success");
+    } catch (err) {
+      onNotify(`Export failed: ${String(err)}`, "error");
     }
   };
 
@@ -297,6 +427,10 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
         sheet_name: "Bill Register",
         title: "Bills Register Report",
         subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear}${
+          selectedBillTypes.size > 0
+            ? ` | Types: ${Array.from(selectedBillTypes).join(", ")}`
+            : ""
+        }${
           attentionFilter ? ` | Queue: ${attentionFilter.label}` : ""
         }${isFiltered ? ` | Filtered (${rowsToExport.length} bills)` : ` | Total Bills: ${rowsToExport.length}`}`,
         landscape: cols.length > 7,
@@ -330,7 +464,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     if (attentionIdSet && !attentionIdSet.has(String(b.bill_id))) {
       return false;
     }
-    if (billTypeFilter !== "ALL" && b.bill_type !== billTypeFilter) {
+    if (selectedBillTypes.size > 0 && !selectedBillTypes.has(b.bill_type)) {
       return false;
     }
     const statusEnabled = supportsBillAndFileStatus(b.bill_type);
@@ -376,7 +510,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     ftoSearch.trim() !== "" ||
     billStatusFilter !== "" ||
     filePrepFilter !== "" ||
-    billTypeFilter !== "ALL" ||
+    selectedBillTypes.size > 0 ||
     activeColFilterCount > 0;
   const { visibleRows: visibleBills } = paginateRows(sortedFiltered, page, pageSize);
 
@@ -420,7 +554,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
     }
 
     setSelectedBillIds(new Set(matchedIds));
-    setBillTypeFilter("ALL");
+    setSelectedBillTypes(new Set());
     setSearch("");
     setFtoSearch("");
     setPage(1);
@@ -728,7 +862,125 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
         </div>
       </div>
 
-      {attentionFilter && (
+      {/* Active vs Rejected Database Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl border border-slate-300 bg-white p-1 text-xs shadow-xs">
+          <button
+            type="button"
+            onClick={() => setRegisterView("ACTIVE")}
+            className={`px-3.5 py-1.5 rounded-lg font-semibold transition-colors ${
+              registerView === "ACTIVE" ? "bg-navy-900 text-white" : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            Active Bills ({bills.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setRegisterView("REJECTED")}
+            className={`px-3.5 py-1.5 rounded-lg font-semibold transition-colors ${
+              registerView === "REJECTED" ? "bg-rose-700 text-white" : "text-rose-700 hover:bg-rose-50"
+            }`}
+          >
+            Rejected Bills Database ({rejectedBills.length})
+          </button>
+        </div>
+        {registerView === "REJECTED" && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportRejected("excel")}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Rejected Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportRejected("pdf")}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Export Rejected PDF
+            </button>
+          </div>
+        )}
+      </div>
+
+      {registerView === "REJECTED" ? (
+        <div className="bg-white rounded-xl border border-rose-200 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 bg-rose-50 border-b border-rose-200 text-xs text-rose-900">
+            Rejected bills are <strong>excluded from HOA Closing Balances &amp; Allotment Balances</strong> while preserving serial numbers and full audit history. Click <strong>Restore to Active</strong> if a bill was rejected by mistake.
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 border-b text-slate-600 uppercase">
+                <tr>
+                  <th className="py-2.5 px-3 text-left">Bill No / Date</th>
+                  <th className="py-2.5 px-3 text-left">Type</th>
+                  <th className="py-2.5 px-3 text-left">HOA</th>
+                  <th className="py-2.5 px-3 text-right">Gross / Net</th>
+                  <th className="py-2.5 px-3 text-left">Rejection Reason</th>
+                  <th className="py-2.5 px-3 text-left">Rejected At</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rejectedBills.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-slate-400">
+                      No rejected bills for this Financial Year.
+                    </td>
+                  </tr>
+                ) : (
+                  rejectedBills.map((r) => (
+                    <tr key={r.bill_id} className="hover:bg-rose-50/30">
+                      <td className="py-2.5 px-3">
+                        <div className="font-mono font-bold text-rose-900">{r.bill_no}</div>
+                        <div className="text-[11px] text-slate-500">{r.bill_date} · FY {r.financial_year}</div>
+                      </td>
+                      <td className="py-2.5 px-3">{r.bill_type}</td>
+                      <td className="py-2.5 px-3 font-mono text-[11px]">{r.hoa_accounting}</td>
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        <div className="font-semibold">{formatINR(r.total_amount)}</div>
+                        {r.net_amount !== r.total_amount && (
+                          <div className="text-[10px] text-slate-500">Net {formatINR(r.net_amount)}</div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700 max-w-[240px]">
+                        {r.rejected_reason || <span className="text-slate-400">—</span>}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
+                        {r.rejected_at}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleRestoreRejected(r.bill_id, r.bill_no)}
+                            className="px-2.5 py-1 rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[10px] font-bold"
+                          >
+                            Restore to Active
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit rejected bill"
+                            onClick={() => void handleEdit(r.bill_id)}
+                            className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {registerView === "ACTIVE" && attentionFilter && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-950">
           <span>
             <strong>Needs Attention Filter:</strong> {attentionFilter.label} ({filtered.length} matching bill(s) shown)
@@ -743,7 +995,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
         </div>
       )}
 
-      {showColPicker && (
+      {registerView === "ACTIVE" && showColPicker && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-indigo-950">
@@ -809,6 +1061,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
         </div>
       )}
 
+      {registerView === "ACTIVE" && (
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -975,20 +1228,94 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={billTypeFilter}
-              onChange={(e) => {
-                setBillTypeFilter(e.target.value as "ALL" | BillType);
-                setPage(1);
-              }}
-              aria-label="Filter by Bill Type"
-              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white text-slate-700"
-            >
-              <option value="ALL">All Bill Types</option>
-              {billTypes.map((type) => (
-                <option key={type.code} value={type.code}>{type.display_name}</option>
-              ))}
-            </select>
+            <div className="relative" ref={typeMenuRef}>
+              <button
+                type="button"
+                onClick={() => setTypeMenuOpen((v) => !v)}
+                aria-label="Filter by Bill Type"
+                title={
+                  selectedBillTypes.size > 0
+                    ? Array.from(selectedBillTypes)
+                        .map((code) => billTypes.find((t) => t.code === code)?.display_name ?? code)
+                        .join(", ")
+                    : "All Bill Types"
+                }
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-sm border rounded-lg transition-colors ${
+                  selectedBillTypes.size > 0
+                    ? "bg-indigo-50 border-indigo-400 text-indigo-900 font-semibold"
+                    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <span className="truncate max-w-[190px]">
+                  {selectedBillTypes.size === 0
+                    ? "All Bill Types"
+                    : selectedBillTypes.size === 1
+                    ? (() => {
+                        const code = Array.from(selectedBillTypes)[0];
+                        return billTypes.find((t) => t.code === code)?.display_name ?? code;
+                      })()
+                    : `${selectedBillTypes.size} Bill Types`}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+              </button>
+              {typeMenuOpen && (
+                <div className="absolute right-0 mt-1.5 z-40 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-2 space-y-1">
+                  <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100">
+                    <span className="text-[11px] font-bold text-slate-600 uppercase">
+                      Select Bill Types
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBillTypes(new Set());
+                        setPage(1);
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                    >
+                      All / Clear
+                    </button>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto space-y-0.5 py-0.5">
+                    {billTypes.map((type) => {
+                      const checked = selectedBillTypes.has(type.code);
+                      const count = bills.filter((b) => b.bill_type === type.code).length;
+                      return (
+                        <button
+                          key={type.code}
+                          type="button"
+                          onClick={() => {
+                            setSelectedBillTypes((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(type.code)) next.delete(type.code);
+                              else next.add(type.code);
+                              return next;
+                            });
+                            setPage(1);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs text-left transition-colors ${
+                            checked
+                              ? "bg-indigo-50 text-indigo-950 font-semibold"
+                              : "text-slate-700 hover:bg-slate-100"
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            {checked ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
+                            <span className="truncate">{type.display_name}</span>
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
             <div className="relative w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
@@ -1001,39 +1328,47 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
               />
             </div>
-            {editingBill && (
-              <BillEditModal
-                bill={editingBill}
-                billTypes={billTypes}
-                initialFocusTreasury={focusTreasuryOnEdit}
-                onClose={() => {
-                  setEditingBill(null);
-                  setFocusTreasuryOnEdit(false);
-                }}
-                onNotify={onNotify}
-                onSaved={(saved) => {
-                  setEditingBill(null);
-                  setFocusTreasuryOnEdit(false);
-                  onNotify(`Bill '${saved.bill_no}' updated. Allotment balances recalculated.`, "success");
-                  void loadBills();
-                  onDataChanged();
-                }}
-              />
-            )}
-            {historyBill && (
-              <BillAuditHistoryModal
-                billId={historyBill.bill_id}
-                billNo={historyBill.bill_no}
-                onClose={() => setHistoryBill(null)}
-                onNotify={onNotify}
-                onRestored={() => {
-                  void loadBills();
-                  onDataChanged();
-                }}
-              />
-            )}
           </div>
         </div>
+
+        {selectedBillTypes.size > 0 && (
+          <div className="border-b border-indigo-100 bg-indigo-50/50 px-4 py-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-indigo-900 mr-1">
+              Filtered Bill Types:
+            </span>
+            {Array.from(selectedBillTypes).map((code) => {
+              const label = billTypes.find((t) => t.code === code)?.display_name ?? code;
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => {
+                    setSelectedBillTypes((prev) => {
+                      const next = new Set(prev);
+                      next.delete(code);
+                      return next;
+                    });
+                    setPage(1);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-indigo-300 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+                >
+                  {label}
+                  <X className="w-3 h-3" />
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedBillTypes(new Set());
+                setPage(1);
+              }}
+              className="text-[11px] text-indigo-700 hover:text-indigo-900 underline ml-1"
+            >
+              Clear types
+            </button>
+          </div>
+        )}
 
         <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-navy-900 whitespace-nowrap">
@@ -1587,6 +1922,14 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                           <Download className="w-3.5 h-3.5" />
                         </button>
 
+                        <button
+                          type="button"
+                          title="Mark bill as Rejected (releases HOA & Allotment balance; preserved in Rejected Bills DB)"
+                          onClick={() => void handleRejectBill(b.bill_id, b.bill_no)}
+                          className="px-2 py-1 rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50 text-[10px] font-bold"
+                        >
+                          Reject
+                        </button>
                         {confirmDelete === b.bill_id ? (
                           <div className="flex items-center gap-1 ml-1">
                             <button
@@ -1625,15 +1968,49 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           pageSize={pageSize}
           onPageChange={setPage}
           onPageSizeChange={setPageSize}
-          activeFilterCount={activeColFilterCount}
+          activeFilterCount={activeColFilterCount + (selectedBillTypes.size > 0 ? 1 : 0)}
           onClearFilters={() => {
             setColFilters({ bill: "", type: "", sanction: "", hoa: "", amount: "" });
+            setSelectedBillTypes(new Set());
             setBillStatusFilter("");
             setFilePrepFilter("");
             setPage(1);
           }}
         />
       </div>
+      )}
+
+      {editingBill && (
+        <BillEditModal
+          bill={editingBill}
+          billTypes={billTypes}
+          initialFocusTreasury={focusTreasuryOnEdit}
+          onClose={() => {
+            setEditingBill(null);
+            setFocusTreasuryOnEdit(false);
+          }}
+          onNotify={onNotify}
+          onSaved={(saved) => {
+            setEditingBill(null);
+            setFocusTreasuryOnEdit(false);
+            onNotify(`Bill '${saved.bill_no}' updated. Allotment balances recalculated.`, "success");
+            void loadBills();
+            onDataChanged();
+          }}
+        />
+      )}
+      {historyBill && (
+        <BillAuditHistoryModal
+          billId={historyBill.bill_id}
+          billNo={historyBill.bill_no}
+          onClose={() => setHistoryBill(null)}
+          onNotify={onNotify}
+          onRestored={() => {
+            void loadBills();
+            onDataChanged();
+          }}
+        />
+      )}
     </div>
   );
 };

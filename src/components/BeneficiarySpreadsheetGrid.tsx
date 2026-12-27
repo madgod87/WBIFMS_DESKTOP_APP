@@ -48,6 +48,7 @@ export const BeneficiarySpreadsheetGrid: React.FC<BeneficiarySpreadsheetGridProp
   compact = false,
 }) => {
   const isEmd = mode === "EMD";
+  const allowVendorSuggest = mode !== "BENEFICIARY";
   const fields: FieldKey[] = isEmd
     ? ["beneficiary_name", "grn_number", "challan_no", "challan_date", "amount"]
     : ["beneficiary_name", "amount"];
@@ -158,11 +159,13 @@ export const BeneficiarySpreadsheetGrid: React.FC<BeneficiarySpreadsheetGridProp
 
   return (
     <div className="space-y-2">
-      <datalist id="wbifms-vendors">
-        {vendorNames.map((n) => (
-          <option key={n} value={n} />
-        ))}
-      </datalist>
+      {allowVendorSuggest && (
+        <datalist id="wbifms-vendors">
+          {vendorNames.map((n) => (
+            <option key={n} value={n} />
+          ))}
+        </datalist>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-slate-500">
@@ -234,7 +237,7 @@ export const BeneficiarySpreadsheetGrid: React.FC<BeneficiarySpreadsheetGridProp
                   <td className="p-0 border-r border-slate-200">
                     <input
                       type="text"
-                      list="wbifms-vendors"
+                      list={allowVendorSuggest ? "wbifms-vendors" : undefined}
                       value={row.beneficiary_name}
                       onPaste={(e) => handlePaste(e, idx, "beneficiary_name")}
                       onChange={(e) => updateCell(idx, "beneficiary_name", e.target.value)}

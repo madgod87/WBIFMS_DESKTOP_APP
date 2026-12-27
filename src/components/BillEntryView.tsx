@@ -32,6 +32,7 @@ import {
   todayDDMMYYYY,
 } from "../utils/format";
 import { VbgramgBulkEntrySection } from "./VbgramgBulkEntrySection";
+import { checkAndConfirmDuplicates } from "../utils/duplicateGuard";
 import { FtoSpreadsheetGrid } from "./FtoSpreadsheetGrid";
 import {
   BeneficiarySpreadsheetGrid,
@@ -509,6 +510,13 @@ export const BillEntryView: React.FC<BillEntryViewProps> = ({
       );
       return;
     }
+
+    const proceedDup = await checkAndConfirmDuplicates({
+      grnNumbers: entryMode === "EMD" ? effectiveBeneficiaries.map((b) => b.grn_number) : [],
+      challanNos: entryMode === "EMD" ? effectiveBeneficiaries.map((b) => b.challan_no) : [],
+      ftoNos: isWbjit ? cleanWbjitFtos.map((f) => f.fto_no) : [],
+    });
+    if (!proceedDup) return;
 
     setSaving(true);
     try {

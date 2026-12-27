@@ -22,6 +22,7 @@ import {
   VBGRAMG_GP_NAMES,
 } from "../utils/vbgramg";
 import { FtoSpreadsheetGrid } from "./FtoSpreadsheetGrid";
+import { checkAndConfirmDuplicates } from "../utils/duplicateGuard";
 
 interface BillEditModalProps {
   bill: BillDetail;
@@ -202,6 +203,14 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
 
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault();
+    const proceedDup = await checkAndConfirmDuplicates({
+      excludeBillId: bill.bill_id,
+      grnNumbers: isEmdBill ? form.beneficiaries.map((b) => b.grn_number) : [],
+      challanNos: isEmdBill ? form.beneficiaries.map((b) => b.challan_no) : [],
+      ftoNos: (form.ftos || []).map((f) => f.fto_no),
+    });
+    if (!proceedDup) return;
+
     setSaving(true);
     try {
       const cleanFtos = (form.ftos || [])

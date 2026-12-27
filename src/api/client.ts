@@ -18,6 +18,7 @@ import type {
   AllotmentPdfAutoAttachLink,
   AllotmentPdfAutoAttachSummary,
   AllotmentPdfAutoMatchPreviewResponse,
+  AllotmentPdfNewAllotmentCommit,
   DashboardInsightsResponse,
   Eb02CommitBillInput,
   Eb02CommitSummary,
@@ -361,10 +362,14 @@ export const api = {
       overwriteExisting: boolean;
       fillBlankMemo: boolean;
       fillBlankRemarks: boolean;
+      newAllotments?: AllotmentPdfNewAllotmentCommit[];
     }
   ) => {
     const form = new FormData();
     form.append("links", JSON.stringify(links));
+    if (options.newAllotments && options.newAllotments.length > 0) {
+      form.append("new_allotments", JSON.stringify(options.newAllotments));
+    }
     form.append("overwrite_existing", options.overwriteExisting ? "true" : "false");
     form.append("fill_blank_memo", options.fillBlankMemo ? "true" : "false");
     form.append("fill_blank_remarks", options.fillBlankRemarks ? "true" : "false");

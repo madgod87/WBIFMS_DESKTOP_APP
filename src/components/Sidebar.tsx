@@ -19,6 +19,7 @@ import {
   Globe,
   ExternalLink,
   PanelLeftClose,
+  Store,
 } from "lucide-react";
 import type { NavTab } from "../types/wbifms";
 import { buildAppTabUrl } from "../App";
@@ -46,6 +47,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode; shortcut: s
   { id: "reports", label: "Reports Center", icon: <BarChart3 className="w-4 h-4" />, shortcut: "F6" },
   { id: "hoa-master", label: "HOA Master", icon: <BookOpen className="w-4 h-4" />, shortcut: "F7" },
   { id: "eb02-scanner", label: "EB-02 Bill Scanner", icon: <FileSearch className="w-4 h-4" />, shortcut: "F8" },
+  { id: "vendors", label: "Vendors Directory", icon: <Store className="w-4 h-4" />, shortcut: "F10" },
   { id: "settings", label: "Settings & Backup", icon: <Settings className="w-4 h-4" />, shortcut: "F9" },
 ];
 

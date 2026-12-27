@@ -16,6 +16,7 @@ import {
   Paperclip,
   Download,
   ExternalLink,
+  History,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -42,6 +43,7 @@ import {
   TablePagination,
 } from "./TableControls";
 import { AllotmentPdfAutoAttachModal } from "./AllotmentPdfAutoAttachModal";
+import { AllotmentAuditHistoryModal } from "./AllotmentAuditHistoryModal";
 
 interface AllotmentImportViewProps {
   financialYear: string;
@@ -113,6 +115,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
   const [pdfTargetKey, setPdfTargetKey] = useState<string | null>(null);
   const [uploadingPdfKey, setUploadingPdfKey] = useState<string | null>(null);
   const [viewingPdfAllot, setViewingPdfAllot] = useState<AllotmentRecord | null>(null);
+  const [historyAllot, setHistoryAllot] = useState<AllotmentRecord | null>(null);
 
   const loadAllotments = async () => {
     try {
@@ -549,10 +552,10 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             type="button"
             onClick={() => setShowAutoAttach(true)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800 shadow-xs"
-            title="Drop a folder of PDFs or ZIP to auto-attach by DDO (mandatory) + HOA + Amount + Date (±2d)"
+            title="Select multiple PDFs, a folder, or ZIP to auto-attach by DDO (mandatory) + HOA + Amount + Date (±2d) — or create new allotments for unmatched same-DDO PDFs"
           >
             <Paperclip className="w-4 h-4" />
-            Auto-Attach PDF Folder / ZIP
+            Auto-Attach PDFs / ZIP
           </button>
           <button
             onClick={() => setShowManual((v) => !v)}
@@ -982,164 +985,159 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
           />
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b">
+          <table className="w-full table-fixed text-xs">
+            <thead className="bg-slate-50 text-slate-600 text-[11px] uppercase border-b">
               <tr>
-                <th className="py-2.5 px-3 text-left">Allotment / Sanction ID</th>
-                <th className="py-2.5 px-3 text-left">Type</th>
-                <th className="py-2.5 px-3 text-left">Agency Name</th>
-                <th className="py-2.5 px-3 text-left">Head of Account</th>
-                <th className="py-2.5 px-3 text-left">Date</th>
-                <th className="py-2.5 px-3 text-left">Memo</th>
-                <th className="py-2.5 px-3 text-right">Net Allotted</th>
-                <th className="py-2.5 px-3 text-right">Billed</th>
-                <th className="py-2.5 px-3 text-right">Remaining</th>
-                <th className="py-2.5 px-3 text-left">Remarks</th>
-                <th className="py-2.5 px-3 text-left">Allotment PDF</th>
-                <th className="py-2.5 px-3 text-right">Edit</th>
+                <th className="py-2 px-2.5 text-left w-[15%]">ID / Type / Date</th>
+                <th className="py-2 px-2.5 text-left w-[24%]">HOA &amp; Agency</th>
+                <th className="py-2 px-2 text-right w-[10%]">Net Allotted</th>
+                <th className="py-2 px-2 text-right w-[9%]">Billed</th>
+                <th className="py-2 px-2 text-right w-[10%]">Remaining</th>
+                <th className="py-2 px-2 text-left w-[12%]">Remarks</th>
+                <th className="py-2 px-2 text-center w-[12%]">PDF</th>
+                <th className="py-2 px-2 text-right w-[8%]">Actions</th>
               </tr>
-              <tr className="bg-slate-100/80 border-t border-slate-200">
-                <th className="py-1.5 px-2">
+              <tr className="bg-slate-100/80 border-t border-slate-200 normal-case">
+                <th className="py-1.5 px-2 space-y-1">
                   <ColumnFilterInput
                     value={colFilters.id}
                     onChange={(v) => { setColFilters((c) => ({ ...c, id: v })); setPage(1); }}
-                    placeholder="Filter ID..."
+                    placeholder="ID / memo..."
                   />
+                  <div className="flex gap-1">
+                    <select
+                      value={colFilters.type}
+                      onChange={(e) => { setColFilters((c) => ({ ...c, type: e.target.value })); setPage(1); }}
+                      className="w-1/2 px-1 py-0.5 text-[10px] font-normal bg-white border border-slate-200 rounded text-slate-800"
+                    >
+                      <option value="">All</option>
+                      <option value="WBJIT">WBJIT</option>
+                      <option value="E-BILLING">E-BILLING</option>
+                      <option value="UNASSIGNED">None</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={colFilters.date}
+                      onChange={(e) => { setColFilters((c) => ({ ...c, date: e.target.value })); setPage(1); }}
+                      placeholder="Date"
+                      className="w-1/2 px-1 py-0.5 text-[10px] font-normal bg-white border border-slate-200 rounded text-slate-800"
+                    />
+                  </div>
                 </th>
-                <th className="py-1.5 px-2">
-                  <select
-                    value={colFilters.type}
-                    onChange={(e) => { setColFilters((c) => ({ ...c, type: e.target.value })); setPage(1); }}
-                    className="w-full px-1.5 py-1 text-[11px] font-normal normal-case bg-white border border-slate-200 rounded-md text-slate-800"
-                  >
-                    <option value="">All</option>
-                    <option value="WBJIT">WBJIT</option>
-                    <option value="E-BILLING">E-BILLING</option>
-                    <option value="UNASSIGNED">Unassigned</option>
-                  </select>
-                </th>
-                <th className="py-1.5 px-2">
+                <th className="py-1.5 px-2 space-y-1">
+                  <ColumnFilterInput
+                    value={colFilters.hoa}
+                    onChange={(v) => { setColFilters((c) => ({ ...c, hoa: v })); setPage(1); }}
+                    placeholder="Filter HOA..."
+                  />
                   <ColumnFilterInput
                     value={colFilters.agency}
                     onChange={(v) => { setColFilters((c) => ({ ...c, agency: v })); setPage(1); }}
                     placeholder="Filter agency..."
                   />
                 </th>
-                <th className="py-1.5 px-2">
-                  <ColumnFilterInput
-                    value={colFilters.hoa}
-                    onChange={(v) => { setColFilters((c) => ({ ...c, hoa: v })); setPage(1); }}
-                    placeholder="Filter HOA..."
-                  />
-                </th>
-                <th className="py-1.5 px-2">
-                  <ColumnFilterInput
-                    value={colFilters.date}
-                    onChange={(v) => { setColFilters((c) => ({ ...c, date: v })); setPage(1); }}
-                    placeholder="Date..."
-                  />
-                </th>
-                <th className="py-1.5 px-2">
-                  <ColumnFilterInput
-                    value={colFilters.memo}
-                    onChange={(v) => { setColFilters((c) => ({ ...c, memo: v })); setPage(1); }}
-                    placeholder="Memo..."
-                  />
-                </th>
-                <th className="py-1.5 px-2">
+                <th className="py-1.5 px-1.5 align-top">
                   <ColumnFilterInput
                     value={colFilters.net}
                     onChange={(v) => { setColFilters((c) => ({ ...c, net: v })); setPage(1); }}
-                    placeholder="e.g. >0"
+                    placeholder=">0"
                     alignRight
                   />
                 </th>
-                <th className="py-1.5 px-2">
+                <th className="py-1.5 px-1.5 align-top">
                   <ColumnFilterInput
                     value={colFilters.billed}
                     onChange={(v) => { setColFilters((c) => ({ ...c, billed: v })); setPage(1); }}
-                    placeholder="e.g. >0"
+                    placeholder=">0"
                     alignRight
                   />
                 </th>
-                <th className="py-1.5 px-2">
+                <th className="py-1.5 px-1.5 align-top">
                   <ColumnFilterInput
                     value={colFilters.remaining}
                     onChange={(v) => { setColFilters((c) => ({ ...c, remaining: v })); setPage(1); }}
-                    placeholder="e.g. >0"
+                    placeholder=">0"
                     alignRight
                   />
                 </th>
-                <th className="py-1.5 px-2">
+                <th className="py-1.5 px-1.5 align-top">
                   <ColumnFilterInput
                     value={colFilters.remarks}
                     onChange={(v) => { setColFilters((c) => ({ ...c, remarks: v })); setPage(1); }}
                     placeholder="Remarks..."
                   />
                 </th>
-                <th className="py-1.5 px-2"></th>
-                <th className="py-1.5 px-3"></th>
+                <th className="py-1.5 px-1.5"></th>
+                <th className="py-1.5 px-1.5"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleAllotments.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     {allotments.length === 0 ? "No allotments stored yet." : "No allotments match your search/column filters."}
                   </td>
                 </tr>
               ) : (
                 visibleAllotments.map((a) => (
-                  <tr key={a.allotment_key} className="hover:bg-slate-50">
-                    <td className="py-2 px-3 font-mono font-semibold text-navy-900">
-                      {a.wbifms_allotment_id}
+                  <tr key={a.allotment_key} className="hover:bg-slate-50 align-top">
+                    <td className="py-2 px-2.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="font-mono font-bold text-navy-900 break-all">
+                          {a.wbifms_allotment_id}
+                        </span>
+                        {a.allotment_type === "WBJIT" ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9px] font-semibold">
+                            WBJIT
+                          </span>
+                        ) : a.allotment_type === "E-BILLING" ? (
+                          <span className="px-1.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-semibold">
+                            E-BILL
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                        {a.allotment_date}
+                        {a.memo_no ? ` · ${a.memo_no}` : ""}
+                      </div>
                     </td>
-                    <td className="py-2 px-3 text-xs whitespace-nowrap">
-                      {a.allotment_type === "WBJIT" ? (
-                        <span className="inline-block px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-semibold">
-                          WBJIT
-                        </span>
-                      ) : a.allotment_type === "E-BILLING" ? (
-                        <span className="inline-block px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-semibold">
-                          E-BILLING
-                        </span>
-                      ) : (
-                        <span className="text-slate-300">—</span>
+                    <td className="py-2 px-2.5 min-w-0">
+                      <div className="font-mono text-[11px] font-medium text-slate-900 break-words leading-snug">
+                        {a.hoa_accounting}
+                      </div>
+                      {a.agency_name && (
+                        <div className="text-[10px] text-slate-500 mt-0.5 break-words leading-snug">
+                          {a.agency_name}
+                        </div>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-xs text-slate-700">
-                      {a.agency_name || "—"}
-                    </td>
-                    <td className="py-2 px-3 font-mono text-xs">{a.hoa_accounting}</td>
-                    <td className="py-2 px-3 text-xs">{a.allotment_date}</td>
-                    <td className="py-2 px-3 text-xs text-slate-600">{a.memo_no || "—"}</td>
-                    <td className="py-2 px-3 text-right font-mono text-xs">
+                    <td className="py-2 px-2 text-right font-mono text-[11px] whitespace-nowrap">
                       {formatINR(a.net_allotted)}
                     </td>
-                    <td className="py-2 px-3 text-right font-mono text-xs text-amber-700">
+                    <td className="py-2 px-2 text-right font-mono text-[11px] text-amber-700 whitespace-nowrap">
                       {formatINR(a.total_billed)}
                     </td>
                     <td
-                      className={`py-2 px-3 text-right font-mono text-xs font-semibold ${
+                      className={`py-2 px-2 text-right font-mono text-[11px] font-semibold whitespace-nowrap ${
                         a.remaining_balance <= 0 ? "text-red-600" : "text-emerald-700"
                       }`}
                     >
                       {formatINR(a.remaining_balance)}
                     </td>
-                    <td className="py-2 px-3 text-xs text-slate-600 max-w-[200px]">
+                    <td className="py-2 px-2 text-[10px] text-slate-600 break-words leading-snug">
                       {a.remarks || <span className="text-slate-300">—</span>}
                     </td>
-                    <td className="py-2 px-3 text-xs whitespace-nowrap">
+                    <td className="py-2 px-1.5 text-center">
                       {a.has_pdf ? (
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-0.5">
                           <button
                             type="button"
                             onClick={() => setViewingPdfAllot(a)}
                             title={`View / Print ${a.pdf_filename || "Allotment PDF"}`}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-medium"
+                            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 text-[10px] font-semibold"
                           >
                             <Printer className="w-3 h-3" />
-                            View / Print
+                            View
                           </button>
                           <button
                             type="button"
@@ -1164,22 +1162,32 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
                           type="button"
                           disabled={uploadingPdfKey === a.allotment_key}
                           onClick={() => handleAttachPdfClick(a.allotment_key)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-dashed border-slate-300 text-slate-600 hover:border-indigo-400 hover:text-indigo-700 hover:bg-indigo-50/50"
+                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded border border-dashed border-slate-300 text-slate-600 hover:border-teal-500 hover:text-teal-700 hover:bg-teal-50/50 text-[10px]"
                         >
                           <Paperclip className="w-3 h-3" />
-                          {uploadingPdfKey === a.allotment_key ? "Uploading..." : "Attach PDF"}
+                          {uploadingPdfKey === a.allotment_key ? "..." : "Attach"}
                         </button>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openEditAllotment(a)}
-                        title="Edit allotment & remarks"
-                        className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
+                    <td className="py-2 px-1.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setHistoryAllot(a)}
+                          title="View allotment edit & PDF audit history"
+                          className="p-1 rounded border border-slate-200 text-slate-600 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-200"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditAllotment(a)}
+                          title="Edit allotment & remarks"
+                          className="p-1 rounded border border-slate-200 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -1479,6 +1487,14 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             />
           </div>
         </div>
+      )}
+
+      {historyAllot && (
+        <AllotmentAuditHistoryModal
+          allotmentKey={historyAllot.allotment_key}
+          allotmentId={historyAllot.wbifms_allotment_id}
+          onClose={() => setHistoryAllot(null)}
+        />
       )}
 
       {showAutoAttach && (

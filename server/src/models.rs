@@ -690,6 +690,8 @@ pub struct ReportExcelRequest {
     pub sheet_name: String,
     pub title: String,
     pub subtitle: String,
+    #[serde(default)]
+    pub landscape: bool,
     pub columns: Vec<ReportPdfColumn>,
     pub rows: Vec<Vec<String>>,
     #[serde(default)]

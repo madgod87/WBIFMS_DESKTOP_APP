@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Plus, Trash2, Save, CheckCircle2, Copy } from "lucide-react";
 import { api } from "../api/client";
+import { checkAndConfirmDuplicates } from "../utils/duplicateGuard";
 import type {
   BillDetail,
   BillFtoInput,
@@ -295,6 +296,12 @@ export const VbgramgBulkEntrySection: React.FC<VbgramgBulkEntrySectionProps> = (
         return;
       }
     }
+
+    const allFtoNos = validCandidates.flatMap((r) =>
+      r.ftos.map((f) => f.fto_no.trim()).filter(Boolean)
+    );
+    const proceedFto = await checkAndConfirmDuplicates({ ftoNos: allFtoNos });
+    if (!proceedFto) return;
 
     setSaving(true);
     let createdCount = 0;

@@ -1,4 +1,5 @@
 pub mod access_import;
+pub mod accounting;
 pub mod allotment_pdf_matcher;
 pub mod api;
 pub mod audit_pack;

@@ -175,6 +175,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     migrate_bills_table_if_needed(&conn)?;
     migrate_bill_identity_if_needed(&conn)?;
     migrate_bill_vbgramg_and_status_columns(&conn)?;
+    crate::migrations::ensure_bill_rejected_columns(&conn)?;
     seed_default_bill_types(&conn)?;
 
     conn.execute_batch(
@@ -201,9 +202,11 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
         FROM allotments a
         LEFT JOIN hoa_master h ON h.hoa_accounting = a.hoa_accounting
         LEFT JOIN (
-            SELECT allotment_key, SUM(amount_charged) AS total_charged
-            FROM bill_allotment_map
-            GROUP BY allotment_key
+            SELECT bm.allotment_key, SUM(bm.amount_charged) AS total_charged
+            FROM bill_allotment_map bm
+            JOIN bills b ON b.bill_id = bm.bill_id
+            WHERE COALESCE(b.is_rejected, 0) = 0
+            GROUP BY bm.allotment_key
         ) m ON m.allotment_key = a.allotment_key;
 
         DROP VIEW IF EXISTS v_hoa_closing_balance;
@@ -211,7 +214,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
         WITH keys AS (
             SELECT hoa_accounting, financial_year FROM allotments
             UNION
-            SELECT hoa_accounting, financial_year FROM bills
+            SELECT hoa_accounting, financial_year FROM bills WHERE COALESCE(is_rejected, 0) = 0
         ),
         allot_agg AS (
             SELECT
@@ -235,6 +238,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
                 FROM beneficiaries
                 GROUP BY bill_id
             ) ben ON ben.bill_id = b.bill_id
+            WHERE COALESCE(b.is_rejected, 0) = 0
             GROUP BY b.hoa_accounting, b.financial_year
         )
         SELECT
@@ -2047,8 +2051,17 @@ pub fn add_manual_allotment(
     )
     .map_err(|e| format!("Failed saving allotment: {}", e))?;
     tx.commit().map_err(|e| e.to_string())?;
-
-    get_allotment_by_key(conn, &key)
+    let saved = get_allotment_by_key(conn, &key)?;
+    crate::accounting::insert_allotment_audit_history(
+        conn,
+        &saved.allotment_key,
+        &saved.wbifms_allotment_id,
+        "MANUAL_UPSERT",
+        &format!("Saved manual allotment ₹{:.2} ({})", saved.allotted_amount, saved.hoa_accounting),
+        None,
+        serde_json::to_string(&saved).ok(),
+    );
+    Ok(saved)
 }
 
 fn get_allotment_by_key(conn: &Connection, key: &str) -> Result<AllotmentRecord, String> {
@@ -2181,7 +2194,17 @@ pub fn save_allotment_pdf(
     )
     .map_err(|e| format!("Failed recording allotment PDF metadata: {}", e))?;
 
-    get_allotment_by_key(conn, key)
+    let saved = get_allotment_by_key(conn, key)?;
+    crate::accounting::insert_allotment_audit_history(
+        conn,
+        &saved.allotment_key,
+        &saved.wbifms_allotment_id,
+        "PDF_ATTACHED",
+        &format!("Attached PDF '{}'", orig),
+        None,
+        serde_json::to_string(&saved).ok(),
+    );
+    Ok(saved)
 }
 
 pub fn get_allotment_pdf_bytes(
@@ -2223,6 +2246,7 @@ pub fn delete_allotment_pdf(
         )
         .optional()
         .map_err(|e| e.to_string())?;
+    let before_allot = get_allotment_by_key(conn, key).ok();
     conn.execute(
         "DELETE FROM allotment_pdfs WHERE allotment_key = ?1",
         params![key],
@@ -2234,7 +2258,17 @@ pub fn delete_allotment_pdf(
             let _ = std::fs::remove_file(path);
         }
     }
-    get_allotment_by_key(conn, key)
+    let after_allot = get_allotment_by_key(conn, key)?;
+    crate::accounting::insert_allotment_audit_history(
+        conn,
+        &after_allot.allotment_key,
+        &after_allot.wbifms_allotment_id,
+        "PDF_DELETED",
+        "Removed attached PDF order",
+        before_allot.as_ref().and_then(|a| serde_json::to_string(a).ok()),
+        serde_json::to_string(&after_allot).ok(),
+    );
+    Ok(after_allot)
 }
 
 pub fn list_allotment_pdfs(conn: &Connection) -> Result<Vec<AllotmentPdfMeta>, String> {
@@ -2374,7 +2408,20 @@ pub fn update_allotment(
     }
 
     tx.commit().map_err(|e| e.to_string())?;
-    get_allotment_by_key(conn, &new_key)
+    let updated = get_allotment_by_key(conn, &new_key)?;
+    crate::accounting::insert_allotment_audit_history(
+        conn,
+        &updated.allotment_key,
+        &updated.wbifms_allotment_id,
+        "UPDATED",
+        &format!(
+            "Updated allotment (₹{:.2} -> ₹{:.2}, withdrawal ₹{:.2} -> ₹{:.2})",
+            existing.allotted_amount, updated.allotted_amount, existing.withdrawal, updated.withdrawal
+        ),
+        serde_json::to_string(&existing).ok(),
+        serde_json::to_string(&updated).ok(),
+    );
+    Ok(updated)
 }
 
 pub fn list_allotments(
@@ -2494,11 +2541,11 @@ pub fn get_dashboard_stats(
     let total_allotments: i64 = hoa_balances.iter().map(|h| h.allotment_count).sum();
 
     let total_bills: i64 = if filter_all {
-        conn.query_row("SELECT COUNT(*) FROM bills", [], |r| r.get(0))
+        conn.query_row("SELECT COUNT(*) FROM bills WHERE COALESCE(is_rejected, 0) = 0", [], |r| r.get(0))
             .unwrap_or(0)
     } else {
         conn.query_row(
-            "SELECT COUNT(*) FROM bills WHERE financial_year = ?1",
+            "SELECT COUNT(*) FROM bills WHERE COALESCE(is_rejected, 0) = 0 AND financial_year = ?1",
             params![financial_year],
             |r| r.get(0),
         )
@@ -4540,7 +4587,8 @@ pub fn report_vbgramg_gp_status(
              SELECT bill_id, SUM(amount) AS gross, GROUP_CONCAT(beneficiary_name, ' | ') AS desc_txt
              FROM beneficiaries GROUP BY bill_id
          ) ben ON ben.bill_id = b.bill_id
-         WHERE UPPER(TRIM(b.bill_type)) IN ('MGNREGA', 'VBGRAMG')",
+         WHERE UPPER(TRIM(b.bill_type)) IN ('MGNREGA', 'VBGRAMG')
+           AND COALESCE(b.is_rejected, 0) = 0",
     );
     if filter_fy.is_some() {
         bill_sql.push_str(" AND b.financial_year = ?1");
@@ -4804,7 +4852,9 @@ pub fn list_bills(
         .filter(|s| !s.is_empty() && *s != "ALL");
 
     if filter_fy.is_some() {
-        sql.push_str(" WHERE b.financial_year = ?1");
+        sql.push_str(" WHERE COALESCE(b.is_rejected, 0) = 0 AND b.financial_year = ?1");
+    } else {
+        sql.push_str(" WHERE COALESCE(b.is_rejected, 0) = 0");
     }
 
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -5321,6 +5371,7 @@ pub fn update_bill_treasury_manual(
     if bill_id <= 0 {
         return Err("Invalid bill ID.".into());
     }
+    let before_detail = get_bill_detail(conn, bill_id).ok();
     let passed_dt = if !req.treasury_passed_date.trim().is_empty() {
         req.treasury_passed_date.trim().to_string()
     } else if req.mark_passed && !req.tv_date.trim().is_empty() {
@@ -5386,7 +5437,15 @@ pub fn update_bill_treasury_manual(
     if n == 0 {
         return Err(format!("Bill ID {} not found.", bill_id));
     }
-    get_bill_detail(conn, bill_id)
+    let after_detail = get_bill_detail(conn, bill_id)?;
+    let _ = insert_bill_audit_history(
+        conn,
+        "TREASURY_UPDATED",
+        current_audit_actor(),
+        before_detail.as_ref(),
+        Some(&after_detail),
+    );
+    Ok(after_detail)
 }
 
 pub fn list_attention_resolutions(
@@ -5495,7 +5554,11 @@ pub fn get_dashboard_insights(
     } else {
         Some(fy_clean)
     };
-    let fy_clause_b = if fy_opt.is_some() { " AND b.financial_year = ?1" } else { "" };
+    let fy_clause_b = if fy_opt.is_some() {
+        " AND COALESCE(b.is_rejected, 0) = 0 AND b.financial_year = ?1"
+    } else {
+        " AND COALESCE(b.is_rejected, 0) = 0"
+    };
     let fy_clause_a = if fy_opt.is_some() { " AND a.financial_year = ?1" } else { "" };
 
     let scalar_pair = |sql: &str| -> (usize, f64) {

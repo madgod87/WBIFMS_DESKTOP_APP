@@ -34,6 +34,21 @@ pub struct AllotmentPdfMatchCandidate {
     pub match_reason: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AllotmentPdfNewAllotmentDraft {
+    pub wbifms_allotment_id: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub allotment_date: String,
+    pub memo_no: String,
+    pub agency_name: String,
+    pub remarks: String,
+    pub allotment_type: String,
+    pub allotted_amount: f64,
+    #[serde(default)]
+    pub extracted_amounts: Vec<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AllotmentPdfAutoMatchFileResult {
     pub filename: String,
@@ -46,6 +61,8 @@ pub struct AllotmentPdfAutoMatchFileResult {
     pub extracted_hoas: Vec<String>,
     pub message: String,
     pub matches: Vec<AllotmentPdfMatchCandidate>,
+    #[serde(default)]
+    pub suggested_new_allotment: Option<AllotmentPdfNewAllotmentDraft>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,11 +88,31 @@ pub struct AllotmentPdfAutoAttachLink {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllotmentPdfNewAllotmentCommit {
+    pub filename: String,
+    pub wbifms_allotment_id: String,
+    pub hoa_accounting: String,
+    pub financial_year: String,
+    pub allotment_date: String,
+    #[serde(default)]
+    pub memo_no: String,
+    #[serde(default)]
+    pub agency_name: String,
+    #[serde(default)]
+    pub remarks: String,
+    #[serde(default)]
+    pub allotment_type: String,
+    pub allotted_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AllotmentPdfAutoAttachSummary {
     pub attached_count: usize,
     pub skipped_existing_count: usize,
     pub memo_filled_count: usize,
     pub remarks_filled_count: usize,
+    #[serde(default)]
+    pub created_allotments_count: usize,
     pub errors: Vec<String>,
 }
 
@@ -158,6 +195,162 @@ fn re_purpose() -> &'static Regex {
         Regex::new(r"(?i)(?:Purpose\s+of\s+(?:Sanction|Grant)|Remarks|Sub)\s*[:\-]\s*([^\r\n]{4,180})")
             .unwrap()
     })
+}
+
+fn re_allotment_id() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:Sub[\s\-]*Allotment|Allotment)\s*(?:Id|ID|No\.?)\s*[:\-#]?\s*([A-Za-z0-9][A-Za-z0-9/\-_]{1,28})",
+        )
+        .unwrap()
+    })
+}
+
+fn re_agency_from_pdf() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:Allotment\s+From\s+DO\s*[-:]\s*[A-Z0-9]+\s*[-–]\s*|Department\s+of\s+|Directorate\s+of\s+)([^\r\n]{3,90})",
+        )
+        .unwrap()
+    })
+}
+
+fn re_filename_allot_id() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[_\-\s])(D-[A-Za-z0-9\-]+|\d{3,8})(?:[_\-\s].*)?\.pdf$").unwrap()
+    })
+}
+
+fn re_labeled_amount() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:Total(?:\s+Amount|\s+Allotted)?|Sanctioned\s+Amount|Allotted\s+Amount|Grand\s+Total|Rs\.?|₹)\s*[:\-]?\s*(\d{1,3}(?:,\d{2,3})+|\d{3,11})(?:\.(\d{1,2}))?",
+        )
+        .unwrap()
+    })
+}
+
+fn derive_fy_from_date(nd: NaiveDate) -> String {
+    use chrono::Datelike;
+    if nd.month() >= 4 {
+        format!("{}-{}", nd.year(), nd.year() + 1)
+    } else {
+        format!("{}-{}", nd.year() - 1, nd.year())
+    }
+}
+
+fn extract_suggested_new_allotment(
+    filename: &str,
+    full_text: &str,
+    info: &ExtractedAllotmentPdfInfo,
+    fy_filter: Option<&str>,
+) -> AllotmentPdfNewAllotmentDraft {
+    // 1. Allotment ID: prefer explicit PDF label, else filename pattern (e.g. `_2294.pdf` or `D-1234.pdf`)
+    let id_from_text = re_allotment_id()
+        .captures_iter(full_text)
+        .map(|c| c[1].trim().trim_end_matches(['.', ',', ';']).to_string())
+        .find(|cand| {
+            let up = cand.to_ascii_uppercase();
+            !matches!(up.as_str(), "NO" | "ID" | "DATE" | "DT" | "OF" | "THE")
+                && cand.bytes().any(|b| b.is_ascii_digit())
+                && parse_ddmmyyyy_naive(cand).is_none()
+        });
+    let id_from_file = re_filename_allot_id()
+        .captures(filename)
+        .map(|c| c[1].trim().to_string())
+        .filter(|s| parse_ddmmyyyy_naive(s).is_none() && s.len() <= 24);
+    let wbifms_allotment_id = id_from_text.or(id_from_file).unwrap_or_default();
+
+    // 2. HOA
+    let hoa_accounting = info.hoas.iter().next().cloned().unwrap_or_default();
+
+    // 3. Date & FY
+    let allotment_date = info.date_strings.first().cloned().unwrap_or_default();
+    let financial_year = if let Some(first_nd) = info.dates.first() {
+        derive_fy_from_date(*first_nd)
+    } else {
+        let f = fy_filter.unwrap_or("").trim();
+        if !f.is_empty() && !f.eq_ignore_ascii_case("ALL") {
+            f.to_string()
+        } else {
+            derive_fy_from_date(chrono::Local::now().date_naive())
+        }
+    };
+
+    // 4. Agency / Issuing Office
+    let agency_name = re_agency_from_pdf()
+        .captures(full_text)
+        .map(|c| {
+            let raw = c[1].trim();
+            raw.split(" to ")
+                .next()
+                .unwrap_or(raw)
+                .trim()
+                .trim_end_matches(['.', ',', ';', '-'])
+                .chars()
+                .take(80)
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+
+    // 5. Amounts (prefer labeled amounts, fallback to extracted set)
+    let mut labeled: BTreeSet<i64> = BTreeSet::new();
+    for caps in re_labeled_amount().captures_iter(full_text) {
+        let int_s = caps[1].replace(',', "");
+        if let Ok(whole) = int_s.parse::<i64>() {
+            if whole > 0 && whole <= 99_999_999_999 {
+                let frac = caps
+                    .get(2)
+                    .map(|fm| {
+                        let fs = fm.as_str();
+                        if fs.len() == 1 {
+                            fs.parse::<i64>().unwrap_or(0) * 10
+                        } else {
+                            fs.parse::<i64>().unwrap_or(0)
+                        }
+                    })
+                    .unwrap_or(0);
+                if let Some(p) = whole.checked_mul(100).and_then(|v| v.checked_add(frac)) {
+                    labeled.insert(p);
+                }
+            }
+        }
+    }
+    let mut candidate_paise: Vec<i64> = if !labeled.is_empty() {
+        labeled.into_iter().collect()
+    } else {
+        info.amount_paise_set.iter().copied().collect()
+    };
+    candidate_paise.sort_by(|a, b| b.cmp(a));
+    // Also merge top general amounts so user has a handy dropdown if needed
+    for p in info.amount_paise_set.iter().rev() {
+        if !candidate_paise.contains(p) && candidate_paise.len() < 12 {
+            candidate_paise.push(*p);
+        }
+    }
+    let extracted_amounts: Vec<f64> = candidate_paise
+        .into_iter()
+        .take(12)
+        .map(|p| (p as f64) / 100.0)
+        .collect();
+    let allotted_amount = extracted_amounts.first().copied().unwrap_or(0.0);
+
+    AllotmentPdfNewAllotmentDraft {
+        wbifms_allotment_id,
+        hoa_accounting,
+        financial_year,
+        allotment_date,
+        memo_no: info.memo_no.clone(),
+        agency_name,
+        remarks: info.remarks.clone(),
+        allotment_type: "E-BILLING".to_string(),
+        allotted_amount,
+        extracted_amounts,
+    }
 }
 
 pub fn parse_ddmmyyyy_naive(raw: &str) -> Option<NaiveDate> {
@@ -619,6 +812,7 @@ pub fn preview_auto_match_allotment_pdfs(
                 extracted_hoas: Vec::new(),
                 message: "Not a valid PDF file (%PDF header missing).".into(),
                 matches: Vec::new(),
+                suggested_new_allotment: None,
             });
             continue;
         }
@@ -637,6 +831,7 @@ pub fn preview_auto_match_allotment_pdfs(
                     extracted_hoas: Vec::new(),
                     message: format!("Failed extracting text: {}", err),
                     matches: Vec::new(),
+                    suggested_new_allotment: None,
                 });
                 continue;
             }
@@ -656,6 +851,7 @@ pub fn preview_auto_match_allotment_pdfs(
                 extracted_hoas: Vec::new(),
                 message: "Scanned/image PDF (no selectable text found). Attach manually.".into(),
                 matches: Vec::new(),
+                suggested_new_allotment: None,
             });
             continue;
         }
@@ -672,6 +868,7 @@ pub fn preview_auto_match_allotment_pdfs(
                 extracted_hoas: info.hoas.into_iter().collect(),
                 message: format!("Mandatory DDO Code '{}' not found in PDF text.", ddo),
                 matches: Vec::new(),
+                suggested_new_allotment: None,
             });
             continue;
         }
@@ -679,6 +876,7 @@ pub fn preview_auto_match_allotment_pdfs(
         let matches = match_extracted_pdf_to_rows(&info, &ddo, &db_rows);
         if matches.is_empty() {
             unmatched_files += 1;
+            let draft = extract_suggested_new_allotment(&filename, &text, &info, fy_filter);
             results.push(AllotmentPdfAutoMatchFileResult {
                 filename,
                 size_bytes,
@@ -688,9 +886,10 @@ pub fn preview_auto_match_allotment_pdfs(
                 extracted_remarks: info.remarks,
                 extracted_dates: info.date_strings,
                 extracted_hoas: info.hoas.into_iter().collect(),
-                message: "DDO matched, but no allotment row matched HOA + Exact Amount + Date (±2 days)."
+                message: "DDO matched, no existing row matched — review extracted details below to create new allotment & attach PDF."
                     .into(),
                 matches,
+                suggested_new_allotment: Some(draft),
             });
         } else {
             matched_files += 1;
@@ -706,6 +905,7 @@ pub fn preview_auto_match_allotment_pdfs(
                 extracted_hoas: info.hoas.into_iter().collect(),
                 message: format!("Matched {} allotment row(s).", matches.len()),
                 matches,
+                suggested_new_allotment: None,
             });
         }
     }
@@ -727,6 +927,7 @@ pub fn commit_auto_attach_allotment_pdfs(
     db_path: &Path,
     uploads: Vec<(String, Vec<u8>)>,
     links: &[AllotmentPdfAutoAttachLink],
+    new_allotments: &[AllotmentPdfNewAllotmentCommit],
     overwrite_existing: bool,
     fill_blank_memo: bool,
     fill_blank_remarks: bool,
@@ -742,6 +943,7 @@ pub fn commit_auto_attach_allotment_pdfs(
     let mut skipped_existing_count = 0usize;
     let mut memo_filled_count = 0usize;
     let mut remarks_filled_count = 0usize;
+    let mut created_allotments_count = 0usize;
     let mut errors = Vec::new();
 
     for link in links {
@@ -815,11 +1017,76 @@ pub fn commit_auto_attach_allotment_pdfs(
         }
     }
 
+    for item in new_allotments {
+        let lookup = item
+            .filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&item.filename)
+            .to_ascii_lowercase();
+        let Some(bytes) = by_name.get(&lookup) else {
+            errors.push(format!("PDF '{}' not found in uploaded batch.", item.filename));
+            continue;
+        };
+        let allot_id = item.wbifms_allotment_id.trim();
+        if allot_id.is_empty() {
+            errors.push(format!("'{}': Allotment ID is required to create new allotment.", item.filename));
+            continue;
+        }
+        if item.hoa_accounting.trim().is_empty() || item.allotted_amount <= 0.0 {
+            errors.push(format!(
+                "'{}': HOA and positive Allotted Amount are required.",
+                item.filename
+            ));
+            continue;
+        }
+        let manual = crate::models::ManualAllotmentInput {
+            wbifms_allotment_id: allot_id.to_string(),
+            hoa_raw_or_accounting: item.hoa_accounting.trim().to_string(),
+            hoa_description: None,
+            financial_year: item.financial_year.trim().to_string(),
+            allotment_date: item.allotment_date.trim().to_string(),
+            memo_no: item.memo_no.trim().to_string(),
+            agency_name: item.agency_name.trim().to_string(),
+            remarks: item.remarks.trim().to_string(),
+            allotment_type: if item.allotment_type.trim().is_empty() {
+                "E-BILLING".to_string()
+            } else {
+                item.allotment_type.trim().to_string()
+            },
+            allotted_amount: item.allotted_amount,
+            withdrawal: 0.0,
+        };
+        match crate::db::add_manual_allotment(conn, &manual) {
+            Ok(created) => {
+                created_allotments_count += 1;
+                match crate::db::save_allotment_pdf(
+                    conn,
+                    db_path,
+                    &created.allotment_key,
+                    &item.filename,
+                    bytes,
+                ) {
+                    Ok(_) => attached_count += 1,
+                    Err(e) => errors.push(format!(
+                        "Created allotment '{}' but failed attaching PDF '{}': {}",
+                        created.wbifms_allotment_id, item.filename, e
+                    )),
+                }
+            }
+            Err(e) => errors.push(format!(
+                "Failed creating allotment '{}' from '{}': {}",
+                allot_id, item.filename, e
+            )),
+        }
+    }
+
     Ok(AllotmentPdfAutoAttachSummary {
         attached_count,
         skipped_existing_count,
         memo_filled_count,
         remarks_filled_count,
+        created_allotments_count,
         errors,
     })
 }

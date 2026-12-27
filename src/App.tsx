@@ -32,6 +32,9 @@ const HoaMasterView = lazy(() =>
 const Eb02ScannerView = lazy(() =>
   import("./components/Eb02ScannerView").then((m) => ({ default: m.Eb02ScannerView }))
 );
+const VendorsView = lazy(() =>
+  import("./components/VendorsView").then((m) => ({ default: m.VendorsView }))
+);
 const SettingsView = lazy(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
@@ -51,6 +54,7 @@ const VALID_TABS: NavTab[] = [
   "reports",
   "hoa-master",
   "eb02-scanner",
+  "vendors",
   "settings",
 ];
 
@@ -168,6 +172,7 @@ export default function App() {
       F7: "hoa-master",
       F8: "eb02-scanner",
       F9: "settings",
+      F10: "vendors",
     };
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -456,6 +461,8 @@ export default function App() {
               onDataChanged={handleDataChanged}
             />
           )}
+
+          {activeTab === "vendors" && <VendorsView financialYear={financialYear} onNotify={notify} />}
 
           {activeTab === "settings" && (
             <SettingsView
