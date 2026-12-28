@@ -1,13 +1,24 @@
-# WBIFMS Bill & Allotment Manager (`wbifms-desktop`) — v1.4.7
+# WBIFMS Bill & Allotment Manager (`wbifms-desktop`) — v1.4.13
 
-Cross-platform (**Windows & Linux**), offline-first desktop application for West Bengal IFMS (`ddoWiseAllotment.pdf` / WBJIT Excel) allotment tracking, Head of Account (HOA) closing balances, Standard / Beneficiary (PBA) / EMD Refund / WBJIT / VB-G RAM-G / custom bill entry, Treasury EB-02 reconciliation, Rejected Bills database, Security Deposit (SD) surrender tracking, Vendor Payment Ledgers with TDS/GST threshold alerts, A4 Sanction Order PDF generation, and PDF-grade, 1-page-wide printable Excel & PDF reporting.
+Cross-platform (**Windows & Linux**), offline-first desktop application for West Bengal IFMS (`ddoWiseAllotment.pdf` / WBJIT Excel) allotment tracking, Head of Account (HOA) closing balances, Standard / Beneficiary (PBA) / EMD Refund / WBJIT / VB-G RAM-G / custom bill entry, Treasury EB-02 reconciliation, Rejected Bills database, Security Deposit (SD) surrender tracking, Vendor Payment Ledgers with TDS/GST threshold alerts, Head-Wise HOA Ledger Reports, A4 Sanction Order PDF generation, and PDF-grade, 1-page-wide printable Excel & PDF reporting.
 
 > Built with **Rust (`axum` + `tokio` + `rusqlite` + `rust_xlsxwriter`)** and **React + TypeScript + Tailwind CSS**, compiled into a single standalone executable (`wbifms-desktop.exe` on Windows, `wbifms-desktop` on Linux) with the entire web UI, custom app icon, Typst templates, and built-in Govt. of India emblem embedded directly inside the binary.
 
 ---
 
+## Direct Download — Latest Release (`v1.4.13`)
+
+| Package | Best For | Size | Download |
+| :--- | :--- | ---: | :--- |
+| **`WBIFMS_Desktop_Setup_v1.4.13.exe`** | **Fresh Windows Installation** (includes `wbifms-desktop.exe` + `typst.exe`, Start Menu, Windows Search, optional Desktop icon & Startup) | ~19.9 MB | [Download Setup `.exe`](https://github.com/madgod87/WBIFMS_DESKTOP_APP/raw/main/releases/WBIFMS_Desktop_Setup_v1.4.13.exe) |
+| **`WBIFMS_Desktop_Update_v1.4.13.exe`** | **Updating Existing Installation** (auto-backs up `wbifms.db` before updating, keeps all data & PDFs untouched) | ~5.1 MB | [Download Update `.exe`](https://github.com/madgod87/WBIFMS_DESKTOP_APP/raw/main/releases/WBIFMS_Desktop_Update_v1.4.13.exe) |
+
+> On Windows Defender SmartScreen (for unsigned local binaries), click **More info → Run anyway**. Both files are also committed directly inside [`releases/`](releases/).
+
+---
+
 ## Table of Contents
-1. [Complete Changelog (v1.1.0 – v1.4.7)](#complete-changelog-v110--v147)
+1. [Complete Changelog (v1.1.0 – v1.4.13)](#complete-changelog-v110--v1413)
 2. [Key Features](#key-features)
    - [Executive Dashboard & Needs Attention Queue (`F1`)](#executive-dashboard--needs-attention-queue-f1)
    - [Closing Balance & HOA Drilldown (`F2`)](#closing-balance--hoa-drilldown-f2)
@@ -33,7 +44,36 @@ Cross-platform (**Windows & Linux**), offline-first desktop application for West
 
 ---
 
-## Complete Changelog (v1.1.0 – v1.4.7)
+## Complete Changelog (v1.1.0 – v1.4.13)
+
+### v1.4.13 — Head-Wise HOA Report (Allotments & Bills) & Multi-Section Exports
+- **New Report: Head-Wise HOA Report (`HeadWiseHoaReport.tsx`, Reports Center `F6`)**:
+  - Searchable HOA selector covering every Head of Account from HOA Master, Allotments, and Bills for the selected Financial Year (showing live allotment count, bill count, and closing balance preview).
+  - Opens a full Head-Wise Ledger with **5 KPI cards** (Net Allotted, Gross Expenditure, Closing/Unspent Balance with overdraft warning, Utilization %, Deductions & Net Paid), `Both Tables` / `Allotments Only` / `Bills Only` toggle, inline **Switch HOA** selector, column filters, multi-layer sorting, pagination, and totals rows.
+  - Conditional **GP Name & FTO No(s)** columns appear on the Bills table only when VB-G RAM-G bills exist under the selected HOA.
+- **Reusable Multi-Section Excel & PDF Exports**:
+  - Added `POST /api/export/multi-sheet-excel` (exports **3 formatted A4 sheets**: `Summary`, `Allotments`, `Bills`) and `POST /api/export/multi-section-pdf` (1 combined A4 PDF with KPI strip + Allotments + Bills tables, supporting **`Modern PDF`** & **`B&W Low-Ink`** toggle).
+
+### v1.4.12 — Multi-Allotment PDF Fix, ID-as-Amount Guard, Memo & Remarks Cleanup
+- **Never mistakes an Allotment ID for an Amount**: Pre-collects every 5–8 digit ID adjacent to any HOA (including glued `<ID><Demand>-<Major>` and `<HOA><ID>`) into `all_seen_id_paise` / `id_numbers_to_skip`, and prevents row spans from crossing into neighboring HOAs.
+- **Multiple Allotments per PDF for Same DDO**: Added `suggested_new_allotments: Vec<AllotmentPdfNewAllotmentDraft>` and updated `AllotmentPdfAutoAttachModal.tsx` to display every unmatched DDO row (including mixed orders where some rows already exist in the DB and others are new) as individually checkable/editable cards with per-PDF **Select all X in PDF**.
+- **Memo No & Remarks Fixes**: Preserves parenthesized suffixes like `70 (9)` and filters boilerplate remarks such as `Date :Memo No :`.
+
+### v1.4.11 — Project-Based Annexures, Multi-Row `A_`/`S_`/`G_`/`P_` Parser & ±5-Day Window
+- Added Strategy 0 (`Annexure To Project Based Sanction Cum Allotment of Funds` scoped strictly to `SAO/DDO CODE <target_ddo>`), Strategy 1b (`<HOA><ID> <Amount>` column order for `A_`/`S_`/`G_` orders), Strategy 1c (HOA-anchored row slicer), and `normalize_hoa_match_key` unifying 8-part, 9-part (`-00-` at pos 4/5), and demand-less HOAs.
+- Widened date-shift matching tolerance from `±2` to **`±5` calendar days** (ranking ID-exact & exact-date matches first).
+- Verified 100% parsing accuracy against 16 real WBIFMS allotment PDFs (`A_` and `P_` formats, including 4-row `732/ICD(N)` and multi-DDO `281(21)/Dev`).
+
+### v1.4.10 — Auto-Attach Remarks Fix
+- Defaulted **Fill blank Remarks** to `true` in `AllotmentPdfAutoAttachModal.tsx` and prioritized explicit `Purpose / Remarks` labels over incidental sub-allotment box text.
+
+### v1.4.9 — Designer Multi-Color Modern PDF Template & Bulk Select All
+- Upgraded `REPORT_TYPST_MODERN_TEMPLATE` to a pure-vector multi-color designer layout (gradient hero banner, geometric vector rings/dots, rainbow accent bar, semantic KPI cards, jewel-tone headers, dark-gradient `Page X of Y` pill).
+- Added **Select All New / Deselect All New / Select all shown / Select All Matched** buttons in `AllotmentPdfAutoAttachModal.tsx`.
+
+### v1.4.8 — Deduction Point-View Default, Readable Headers & Modern / B&W PDF Toggle
+- Restored **Bills with Deductions** as the default view in `ChallanTrackerReport.tsx` (with `Quarterly Summary & Challans` as secondary tab).
+- Added **`PdfStyleToggle.tsx`** (`Modern PDF` | `B&W Low-Ink`) persisted in `localStorage` and replaced cramped shorthand headers with clear 2-tier grouped headers across the 3 VB-G RAM-G reports.
 
 ### v1.4.7 — VB-G RAM-G Pending Aging Report & Multi-Select Bill Types
 - **New Report: VB-G RAM-G Submitted & File Prep Pending Aging** (`VbgramgPendingAgingReport.tsx`, **Reports Center `F6`**):
@@ -225,8 +265,8 @@ Every single full, filtered, and Audit Pack Excel workbook generated by the app 
 ## How to Install, Update, or Run (End Users)
 
 ### Option A: Windows Installer & Update Package (Recommended)
-1. **Fresh PC Installation**: Run **`WBIFMS_Desktop_Setup_v1.4.7.exe`** (~19.8 MB — bundles `wbifms-desktop.exe` + `typst.exe`, Start Menu & Windows Search entry, optional Desktop shortcut, optional **Start at Windows Startup**, and Taskbar pinning steps).
-2. **Updating an Existing Installation**: Run **`WBIFMS_Desktop_Update_v1.4.7.exe`** (~5.0 MB). It automatically:
+1. **Fresh PC Installation**: Download and run **[`WBIFMS_Desktop_Setup_v1.4.13.exe`](https://github.com/madgod87/WBIFMS_DESKTOP_APP/raw/main/releases/WBIFMS_Desktop_Setup_v1.4.13.exe)** (~19.9 MB — bundles `wbifms-desktop.exe` + `typst.exe`, Start Menu & Windows Search entry, optional Desktop shortcut, optional **Start at Windows Startup**, and Taskbar pinning steps).
+2. **Updating an Existing Installation**: Download and run **[`WBIFMS_Desktop_Update_v1.4.13.exe`](https://github.com/madgod87/WBIFMS_DESKTOP_APP/raw/main/releases/WBIFMS_Desktop_Update_v1.4.13.exe)** (~5.1 MB). It automatically:
    - Closes the running app,
    - Creates a timestamped safety copy of `wbifms.db` inside `pre_update_backups\`,
    - Replaces only `wbifms-desktop.exe` and refreshes shortcuts/icons,

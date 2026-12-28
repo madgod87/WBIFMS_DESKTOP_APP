@@ -8,7 +8,8 @@ use crate::db;
 use crate::excel_export::{
     export_bill_deductions_bytes, export_bill_register_bytes, export_closing_balance_bytes,
     export_dynamic_report_excel_bytes, export_emd_beneficiaries_bytes,
-    export_pba_beneficiaries_bytes, export_vbgramg_bills_excel_bytes, export_wbjit_mgnrega_bytes,
+    export_multi_sheet_excel_bytes, export_pba_beneficiaries_bytes,
+    export_vbgramg_bills_excel_bytes, export_wbjit_mgnrega_bytes,
 };
 use crate::models::{
     AccessImportSummary, AllotmentImportSummary, AllotmentRecord, AppSettings,
@@ -18,13 +19,14 @@ use crate::models::{
     DeactivateBillTypeRequest, DeleteAllDataResult, Eb02CommitRequest, Eb02CommitSummary,
     Eb02PreviewResponse, Eb02ReconcileRequest, Eb02ReconcileSummary,
     EmdBeneficiaryReportRow, ExcelRowsParseResult, GlobalSearchResult, HoaClosingBalance,
-    HoaMaster, ManualAllotmentInput, ParsedAllotmentRow, PbaBeneficiaryReportRow,
-    PdfParsePreview, ReportExcelRequest, ReportPdfRequest, SanctionPdfResult, TypstStatus,
+    HoaMaster, ManualAllotmentInput, MultiSectionReportRequest, ParsedAllotmentRow,
+    PbaBeneficiaryReportRow, PdfParsePreview, ReportExcelRequest, ReportPdfRequest,
+    SanctionPdfResult, TypstStatus,
     UpdateAllotmentRequest, UpdateBillRequest, VbgramgFtoSyncSummary,
     VbgramgGpAllotmentExpReport, VbgramgGpStatusReport, WbjitMgnregaReport,
 };
 use crate::pdf_parser::{parse_allotment_csv, parse_wbifms_pdf, sanitize_hoa};
-use crate::report_pdf::generate_report_pdf_bytes;
+use crate::report_pdf::{generate_multi_section_pdf_bytes, generate_report_pdf_bytes};
 use crate::rupees_to_words::rupees_to_words;
 use crate::sanction_pdf::{
     detect_typst_status, generate_batch_sanction_pdf_bytes_with_templates,
@@ -326,6 +328,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/export/report-pdf", post(export_dynamic_report_pdf))
         .route("/api/export/report-excel", post(export_dynamic_report_excel))
+        .route("/api/export/multi-section-pdf", post(export_multi_section_pdf_handler))
+        .route("/api/export/multi-sheet-excel", post(export_multi_sheet_excel_handler))
         .route(
             "/api/export/emd-beneficiaries",
             get(export_emd_beneficiaries_excel),
@@ -2307,6 +2311,40 @@ async fn export_dynamic_report_excel(
     let stamp = chrono::Local::now().format("%Y-%m-%d");
     let bytes = run_blocking(move || {
         export_dynamic_report_excel_bytes(&office_name, &req).map_err(internal_err)
+    })
+    .await?;
+    attachment_response(
+        bytes,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        &format!("{}_{}.xlsx", safe_prefix, stamp),
+    )
+}
+
+async fn export_multi_section_pdf_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<MultiSectionReportRequest>,
+) -> Result<Response, (StatusCode, String)> {
+    let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
+    let safe_prefix = sanitize_windows_name(&req.filename_prefix);
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
+    let bytes = run_blocking(move || generate_multi_section_pdf_bytes(&req, &settings).map_err(db_err))
+        .await?;
+    attachment_response(
+        bytes,
+        "application/pdf",
+        &format!("{}_{}.pdf", safe_prefix, stamp),
+    )
+}
+
+async fn export_multi_sheet_excel_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<MultiSectionReportRequest>,
+) -> Result<Response, (StatusCode, String)> {
+    let office_name = get_office_name(state).await?;
+    let safe_prefix = sanitize_windows_name(&req.filename_prefix);
+    let stamp = chrono::Local::now().format("%Y-%m-%d");
+    let bytes = run_blocking(move || {
+        export_multi_sheet_excel_bytes(&office_name, &req).map_err(internal_err)
     })
     .await?;
     attachment_response(

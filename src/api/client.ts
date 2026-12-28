@@ -31,6 +31,7 @@ import type {
   HoaClosingBalance,
   HoaMaster,
   ManualAllotmentInput,
+  MultiSectionReportRequest,
   ParsedAllotmentRow,
   PbaBeneficiaryReportRow,
   PdfParsePreview,
@@ -533,6 +534,26 @@ export const api = {
     const prefix = req.filename_prefix.replace(/[^0-9A-Za-z_-]/g, "_");
     return downloadPostedExcel(
       "/api/export/report-excel",
+      `${prefix}_${stamp}.xlsx`,
+      req
+    );
+  },
+
+  downloadMultiSectionPdf: (req: MultiSectionReportRequest) => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const prefix = req.filename_prefix.replace(/[^0-9A-Za-z_-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/multi-section-pdf",
+      `${prefix}_${stamp}.pdf`,
+      req
+    );
+  },
+
+  downloadMultiSheetExcel: (req: MultiSectionReportRequest) => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const prefix = req.filename_prefix.replace(/[^0-9A-Za-z_-]/g, "_");
+    return downloadPostedExcel(
+      "/api/export/multi-sheet-excel",
       `${prefix}_${stamp}.xlsx`,
       req
     );

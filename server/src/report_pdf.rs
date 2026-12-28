@@ -625,6 +625,370 @@ fn compile_report_pdf_in_dir(
     }
 }
 
+const MULTI_SECTION_CLASSIC_TEMPLATE: &str = r#"#let data = json("report_data.json")
+
+#set page(
+  paper: "a4",
+  flipped: data.landscape,
+  margin: (top: 11mm, bottom: 14mm, left: 9mm, right: 9mm),
+  footer: context [
+    #set text(size: 8pt, fill: black)
+    #line(length: 100%, stroke: 0.45pt + black)
+    #v(2pt)
+    #grid(
+      columns: (1fr, 1fr),
+      align: (left + horizon, right + horizon),
+      [#image("madgod_logo.png", height: 11pt)],
+      [Page #counter(page).display() of #counter(page).final().first()],
+    )
+  ],
+)
+
+#set text(
+  font: ("Georgia", "Times New Roman", "Liberation Serif"),
+  size: 7.4pt,
+  fill: black,
+  hyphenate: false,
+)
+#show table: set par(justify: false, leading: 0.45em)
+
+#align(center)[
+  #if data.office_name != "" [
+    *#data.office_name* \
+  ]
+  #text(size: 11pt, weight: "bold")[#data.title] \
+  #if data.subtitle != "" [
+    #text(size: 8pt)[#data.subtitle]
+  ]
+]
+
+#v(5pt)
+
+#if data.kpis.len() > 0 [
+  #table(
+    columns: data.kpis.map(_ => 1fr),
+    stroke: 0.6pt + black,
+    fill: none,
+    inset: (x: 4pt, y: 4pt),
+    align: center,
+    ..data.kpis.map(k => [
+      #text(size: 6.5pt, weight: "bold")[#upper(k.label)] \
+      #v(1pt)
+      #text(size: 9.2pt, weight: "bold")[#k.value]
+      #if k.sub != "" [ \ #text(size: 6pt)[#k.sub] ]
+    ]),
+  )
+  #v(6pt)
+]
+
+#let render_cell(val, bold: false) = {
+  block(width: 100%, clip: true, inset: (x: 0.5pt, y: 1.5pt))[
+    #if bold [*#val*] else [#val]
+  ]
+}
+
+#for (s_idx, sec) in data.sections.enumerate() [
+  #if s_idx > 0 [ #v(10pt) ]
+  #text(size: 9pt, weight: "bold")[#sec.title]
+  #if sec.subtitle != "" [
+    #h(6pt) #text(size: 7pt, style: "italic")[#sec.subtitle]
+  ]
+  #v(3pt)
+  #if sec.rows.len() == 0 [
+    #block(width: 100%, stroke: 0.5pt + black, inset: 6pt)[
+      #text(size: 7.5pt, style: "italic")[No records in this section.]
+    ]
+  ] else [
+    #let col_widths = sec.columns.map(c => c.width * 1fr)
+    #let col_aligns = sec.columns.map(c => {
+      if c.align == "right" { right }
+      else if c.align == "center" { center }
+      else { left }
+    })
+    #table(
+      columns: col_widths,
+      align: col_aligns,
+      stroke: 0.55pt + black,
+      fill: none,
+      inset: (x: 2.5pt, y: 2.8pt),
+      table.header(
+        repeat: true,
+        ..sec.columns.map(c => render_cell(c.label, bold: true)),
+      ),
+      ..sec.rows.flatten().map(cell => render_cell(cell)),
+      ..if sec.has_totals {
+        sec.totals.map(cell => render_cell(cell, bold: true))
+      } else { () },
+    )
+  ]
+]
+"#;
+
+const MULTI_SECTION_MODERN_TEMPLATE: &str = r##"#let data = json("report_data.json")
+
+#let ink_dark     = rgb("#0F172A")
+#let royal_navy   = rgb("#1E3A8A")
+#let indigo       = rgb("#4338CA")
+#let violet       = rgb("#7C3AED")
+#let cyan_bright  = rgb("#06B6D4")
+#let emerald_deep = rgb("#047857")
+#let amber_deep   = rgb("#B45309")
+#let rose_deep    = rgb("#BE123C")
+#let slate_muted  = rgb("#475569")
+#let border_soft  = rgb("#CBD5E1")
+#let zebra_tint   = rgb("#F8FAFC")
+
+#let hero_grad = gradient.linear(royal_navy, indigo, violet, angle: 12deg)
+#let kpi_colors = (indigo, emerald_deep, cyan_bright, amber_deep, violet, rose_deep)
+
+#set page(
+  paper: "a4",
+  flipped: data.landscape,
+  margin: (top: 10mm, bottom: 13mm, left: 9mm, right: 9mm),
+  footer: context [
+    #line(length: 100%, stroke: 0.8pt + indigo)
+    #v(2.5pt)
+    #grid(
+      columns: (1fr, auto),
+      align: (left + horizon, right + horizon),
+      [#image("madgod_logo.png", height: 11pt) #h(6pt) #text(size: 7pt, fill: slate_muted)[Generated #data.generated_at]],
+      [#box(fill: hero_grad, radius: 99pt, inset: (x: 8pt, y: 2.5pt))[
+        #text(size: 7pt, weight: "bold", fill: white)[Page #counter(page).display() of #counter(page).final().first()]
+      ]],
+    )
+  ],
+)
+
+#set text(font: ("Segoe UI", "Calibri", "Liberation Sans"), size: 7.2pt, fill: ink_dark, hyphenate: false)
+#show table: set par(justify: false, leading: 0.42em)
+
+// Hero Banner
+#block(
+  width: 100%,
+  fill: hero_grad,
+  radius: 8pt,
+  inset: (x: 13pt, y: 10pt),
+  [
+    #if data.office_name != "" [
+      #text(size: 7.2pt, fill: rgb("#E0E7FF"), weight: "bold", tracking: 0.08em)[#upper(data.office_name)]
+      #v(2pt)
+    ]
+    #text(size: 13pt, weight: "bold", fill: white)[#data.title]
+    #if data.subtitle != "" [
+      #v(2pt)
+      #text(size: 7.8pt, fill: rgb("#DBEAFE"))[#data.subtitle]
+    ]
+  ]
+)
+
+#v(5pt)
+
+// KPI Strip
+#if data.kpis.len() > 0 [
+  #grid(
+    columns: data.kpis.map(_ => 1fr),
+    gutter: 5pt,
+    ..data.kpis.enumerate().map(((i, k)) => {
+      let accent = kpi_colors.at(calc.rem(i, kpi_colors.len()))
+      box(
+        width: 100%,
+        fill: white,
+        radius: 6pt,
+        stroke: (left: 3pt + accent, top: 0.6pt + border_soft, right: 0.6pt + border_soft, bottom: 0.6pt + border_soft),
+        inset: (x: 6pt, y: 5pt),
+        [
+          #text(size: 6pt, weight: "bold", fill: slate_muted)[#upper(k.label)] \
+          #v(1.5pt)
+          #text(size: 9.2pt, weight: "bold", fill: accent)[#k.value]
+          #if k.sub != "" [ \ #text(size: 5.8pt, fill: slate_muted)[#k.sub] ]
+        ],
+      )
+    }),
+  )
+  #v(7pt)
+]
+
+#let sec_accents = (royal_navy, emerald_deep, violet, amber_deep)
+
+#for (s_idx, sec) in data.sections.enumerate() [
+  #let sacc = sec_accents.at(calc.rem(s_idx, sec_accents.len()))
+  #if s_idx > 0 [ #v(9pt) ]
+  #box(
+    width: 100%,
+    fill: sacc.lighten(92%),
+    radius: 4pt,
+    stroke: (left: 3.5pt + sacc),
+    inset: (x: 8pt, y: 4pt),
+    [
+      #text(size: 8.8pt, weight: "bold", fill: sacc)[#sec.title]
+      #if sec.subtitle != "" [
+        #h(8pt) #text(size: 7pt, fill: slate_muted)[#sec.subtitle]
+      ]
+    ]
+  )
+  #v(3pt)
+  #if sec.rows.len() == 0 [
+    #box(width: 100%, stroke: 0.5pt + border_soft, radius: 4pt, inset: 7pt, fill: zebra_tint)[
+      #text(size: 7.4pt, style: "italic", fill: slate_muted)[No records found in this section for the selected Financial Year.]
+    ]
+  ] else [
+    #let col_widths = sec.columns.map(c => c.width * 1fr)
+    #let col_aligns = sec.columns.map(c => {
+      if c.align == "right" { right }
+      else if c.align == "center" { center }
+      else { left }
+    })
+    #table(
+      columns: col_widths,
+      align: col_aligns,
+      stroke: 0.45pt + border_soft,
+      fill: (_, y) => if y == 0 { sacc } else if sec.has_totals and y == sec.rows.len() + 1 { sacc.lighten(88%) } else if calc.even(y) { zebra_tint } else { white },
+      inset: (x: 2.8pt, y: 2.8pt),
+      table.header(
+        repeat: true,
+        ..sec.columns.map(c => text(fill: white, weight: "bold", size: 6.8pt)[#c.label]),
+      ),
+      ..sec.rows.flatten().map(cell => text(size: 6.8pt, fill: ink_dark)[#cell]),
+      ..if sec.has_totals {
+        sec.totals.map(cell => text(size: 7pt, weight: "bold", fill: sacc)[#cell])
+      } else { () },
+    )
+  ]
+]
+"##;
+
+#[derive(Serialize)]
+struct TypstSectionPayload {
+    title: String,
+    subtitle: String,
+    columns: Vec<TypstReportColumn>,
+    rows: Vec<Vec<String>>,
+    has_totals: bool,
+    totals: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct TypstMultiSectionPayload<'a> {
+    office_name: &'a str,
+    title: &'a str,
+    subtitle: &'a str,
+    generated_at: String,
+    landscape: bool,
+    kpis: &'a [crate::models::ReportKpiItem],
+    sections: Vec<TypstSectionPayload>,
+}
+
+pub fn generate_multi_section_pdf_bytes(
+    req: &crate::models::MultiSectionReportRequest,
+    settings: &AppSettings,
+) -> Result<Vec<u8>, String> {
+    if req.sections.is_empty() {
+        return Err("Provide at least one section before exporting PDF.".into());
+    }
+    let typst_bin = resolve_typst_binary(&settings.typst_binary_path).ok_or_else(|| {
+        "Typst compiler was not found. Keep typst.exe beside wbifms-desktop.exe or set its path in Settings."
+            .to_string()
+    })?;
+
+    let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+    let staging_dir = std::env::temp_dir().join(format!("wbifms_multi_pdf_{}", stamp));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Failed creating temp report PDF folder: {}", e))?;
+
+    let result = (|| {
+        let sections: Vec<TypstSectionPayload> = req
+            .sections
+            .iter()
+            .filter(|s| !s.columns.is_empty())
+            .map(|sec| {
+                let totals_vec: Vec<String> = sec
+                    .totals
+                    .as_ref()
+                    .map(|v| v.iter().map(|c| wrap_cell_for_pdf(c, 12)).collect())
+                    .unwrap_or_default();
+                let has_totals = sec.totals.is_some() && !totals_vec.is_empty();
+                TypstSectionPayload {
+                    title: sec.title.clone(),
+                    subtitle: sec.subtitle.clone(),
+                    columns: sec
+                        .columns
+                        .iter()
+                        .map(|c| TypstReportColumn {
+                            label: wrap_cell_for_pdf(&c.label, 14),
+                            align: match c.align.as_str() {
+                                "right" | "center" => c.align.clone(),
+                                _ => "left".to_string(),
+                            },
+                            width: if c.width > 0.1 { c.width } else { 1.0 },
+                        })
+                        .collect(),
+                    rows: sec
+                        .rows
+                        .iter()
+                        .map(|row| row.iter().map(|cell| wrap_cell_for_pdf(cell, 12)).collect())
+                        .collect(),
+                    has_totals,
+                    totals: totals_vec,
+                }
+            })
+            .collect();
+
+        let payload = TypstMultiSectionPayload {
+            office_name: &settings.office_name,
+            title: &req.title,
+            subtitle: &req.subtitle,
+            generated_at: chrono::Local::now().format("%d/%m/%Y %I:%M %p").to_string(),
+            landscape: req.landscape
+                || sections.iter().any(|s| s.columns.len() >= 7),
+            kpis: &req.kpis,
+            sections,
+        };
+
+        let is_modern = req.style.trim().eq_ignore_ascii_case("modern");
+        let template_src = if is_modern {
+            MULTI_SECTION_MODERN_TEMPLATE
+        } else {
+            MULTI_SECTION_CLASSIC_TEMPLATE
+        };
+
+        let json_path = staging_dir.join("report_data.json");
+        let logo_path = staging_dir.join("madgod_logo.png");
+        let typ_path = staging_dir.join("report.typ");
+        let pdf_path = staging_dir.join("report.pdf");
+
+        std::fs::write(&logo_path, FOOTER_LOGO_BYTES)
+            .map_err(|e| format!("Failed writing report footer logo: {}", e))?;
+        std::fs::write(
+            &json_path,
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("Failed writing report JSON: {}", e))?;
+        std::fs::write(&typ_path, template_src)
+            .map_err(|e| format!("Failed writing report template: {}", e))?;
+
+        let output = silent_command(&typst_bin)
+            .arg("compile")
+            .arg(&typ_path)
+            .arg(&pdf_path)
+            .current_dir(&staging_dir)
+            .output()
+            .map_err(|e| format!("Failed executing Typst: {}", e))?;
+
+        if output.status.success() {
+            std::fs::read(&pdf_path)
+                .map_err(|e| format!("Failed reading compiled report PDF: {}", e))
+        } else {
+            Err(format!(
+                "Multi-section PDF compilation failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    })();
+
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

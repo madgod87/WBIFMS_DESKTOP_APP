@@ -1914,6 +1914,214 @@ pub fn export_dynamic_report_excel_bytes(
         .map_err(|e| format!("Failed generating Excel report: {}", e))
 }
 
+/// Exports a multi-section report (e.g., Head-Wise HOA Ledger: Allotments + Bills)
+/// into one print-ready `.xlsx` workbook with a separate formatted sheet per section
+/// (plus an optional Overview KPI sheet when `kpis` are provided).
+pub fn export_multi_sheet_excel_bytes(
+    office_name: &str,
+    req: &crate::models::MultiSectionReportRequest,
+) -> Result<Vec<u8>, String> {
+    if req.sections.is_empty() {
+        return Err("Provide at least one section before exporting Excel.".into());
+    }
+    let mut workbook = Workbook::new();
+    let styles = ExcelReportStyles::new();
+
+    // Optional Summary KPI sheet first
+    if !req.kpis.is_empty() {
+        let sheet = workbook.add_worksheet();
+        sheet.set_name("Summary").map_err(|e| e.to_string())?;
+        let col_widths = vec![34.0, 26.0, 44.0];
+        let headers = ["Metric", "Value", "Details"];
+        let hr = write_banner_and_headers(
+            sheet,
+            &format_heading(office_name, &req.title),
+            &req.subtitle,
+            &headers,
+            &col_widths,
+            &styles,
+        )?;
+        let mut r = hr + 1;
+        for (idx, k) in req.kpis.iter().enumerate() {
+            let odd = idx % 2 == 1;
+            sheet
+                .write_string_with_format(r, 0, &k.label, styles.text_left(odd))
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 1, &k.value, styles.text_right(odd))
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(r, 2, &k.sub, styles.text_left(odd))
+                .map_err(|e| e.to_string())?;
+            let max_lines = estimate_wrapped_lines(&k.sub, col_widths[2])
+                .max(estimate_wrapped_lines(&k.label, col_widths[0]));
+            sheet
+                .set_row_height(r, (max_lines as f64 * 13.0 + 8.0).clamp(20.0, 120.0))
+                .map_err(|e| e.to_string())?;
+            r += 1;
+        }
+        finalize_report_sheet(
+            sheet,
+            office_name,
+            hr,
+            req.kpis.len() as u32,
+            3,
+            col_widths.iter().sum(),
+            false,
+        )?;
+    }
+
+    let try_parse_num = |s: &str| -> Option<f64> {
+        let t = s.trim().replace(['₹', ','], "");
+        if t.is_empty() {
+            return None;
+        }
+        if t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+            t.parse::<f64>().ok().filter(|v| v.is_finite())
+        } else {
+            None
+        }
+    };
+
+    let mut used_names = std::collections::HashSet::<String>::new();
+    for (s_idx, sec) in req.sections.iter().enumerate() {
+        if sec.columns.is_empty() {
+            continue;
+        }
+        let mut safe_sheet: String = sec
+            .sheet_name
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':'))
+            .take(28)
+            .collect();
+        if safe_sheet.trim().is_empty() {
+            safe_sheet = format!("Section {}", s_idx + 1);
+        }
+        let mut unique_name = safe_sheet.clone();
+        let mut n = 2usize;
+        while used_names.contains(&unique_name.to_ascii_lowercase()) {
+            unique_name = format!("{} {}", safe_sheet, n);
+            n += 1;
+        }
+        used_names.insert(unique_name.to_ascii_lowercase());
+
+        let sheet = workbook.add_worksheet();
+        sheet.set_name(&unique_name).map_err(|e| e.to_string())?;
+
+        let single_req = ReportExcelRequest {
+            filename_prefix: req.filename_prefix.clone(),
+            sheet_name: unique_name.clone(),
+            title: sec.title.clone(),
+            subtitle: if sec.subtitle.is_empty() {
+                req.subtitle.clone()
+            } else {
+                sec.subtitle.clone()
+            },
+            landscape: req.landscape || sec.columns.len() >= 7,
+            columns: sec.columns.clone(),
+            rows: sec.rows.clone(),
+            totals: sec.totals.clone(),
+        };
+        let col_widths = compute_dynamic_column_widths(&single_req);
+        let headers: Vec<&str> = sec.columns.iter().map(|c| c.label.as_str()).collect();
+        let hr = write_banner_and_headers(
+            sheet,
+            &format_heading(office_name, &single_req.title),
+            &single_req.subtitle,
+            &headers,
+            &col_widths,
+            &styles,
+        )?;
+
+        let mut r = hr + 1;
+        for (row_idx, row) in sec.rows.iter().enumerate() {
+            let odd = row_idx % 2 == 1;
+            let mut max_lines = 1usize;
+            for (col_idx, col) in sec.columns.iter().enumerate() {
+                let val = row.get(col_idx).map(String::as_str).unwrap_or("");
+                if col.align == "right" {
+                    if let Some(num) = try_parse_num(val) {
+                        let fmt = if val.trim().contains('.') {
+                            styles.num_plain(odd)
+                        } else {
+                            styles.num_int(odd)
+                        };
+                        sheet
+                            .write_number_with_format(r, col_idx as u16, num, fmt)
+                            .map_err(|e| e.to_string())?;
+                        continue;
+                    }
+                }
+                let fmt = match col.align.as_str() {
+                    "center" => styles.text_center(odd),
+                    "right" => styles.text_right(odd),
+                    _ => styles.text_left(odd),
+                };
+                sheet
+                    .write_string_with_format(r, col_idx as u16, val, fmt)
+                    .map_err(|e| e.to_string())?;
+                let lines = estimate_wrapped_lines(val, col_widths[col_idx]);
+                if lines > max_lines {
+                    max_lines = lines;
+                }
+            }
+            let row_h = (max_lines as f64 * 13.0 + 7.0).clamp(19.0, 409.0);
+            sheet.set_row_height(r, row_h).map_err(|e| e.to_string())?;
+            r += 1;
+        }
+
+        if let Some(totals) = &sec.totals {
+            if !totals.is_empty() {
+                let mut max_lines = 1usize;
+                for (col_idx, col) in sec.columns.iter().enumerate() {
+                    let val = totals.get(col_idx).map(String::as_str).unwrap_or("");
+                    if col.align == "right" {
+                        if let Some(num) = try_parse_num(val) {
+                            let fmt = if val.trim().contains('.') {
+                                &styles.total_plain
+                            } else {
+                                &styles.total_int
+                            };
+                            sheet
+                                .write_number_with_format(r, col_idx as u16, num, fmt)
+                                .map_err(|e| e.to_string())?;
+                            continue;
+                        }
+                    }
+                    let fmt = match col.align.as_str() {
+                        "center" => &styles.total_center,
+                        "right" => &styles.total_right,
+                        _ => &styles.total_left,
+                    };
+                    sheet
+                        .write_string_with_format(r, col_idx as u16, val, fmt)
+                        .map_err(|e| e.to_string())?;
+                    let lines = estimate_wrapped_lines(val, col_widths[col_idx]);
+                    if lines > max_lines {
+                        max_lines = lines;
+                    }
+                }
+                let total_h = (max_lines as f64 * 13.5 + 10.0).clamp(24.0, 80.0);
+                sheet.set_row_height(r, total_h).map_err(|e| e.to_string())?;
+            }
+        }
+
+        finalize_report_sheet(
+            sheet,
+            office_name,
+            hr,
+            sec.rows.len() as u32,
+            sec.columns.len(),
+            col_widths.iter().sum(),
+            single_req.landscape,
+        )?;
+    }
+
+    workbook
+        .save_to_buffer()
+        .map_err(|e| format!("Failed generating multi-sheet Excel report: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

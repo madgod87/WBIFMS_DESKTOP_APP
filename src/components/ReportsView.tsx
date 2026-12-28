@@ -43,6 +43,7 @@ import { HoaNoExpenditureReportView } from "./HoaNoExpenditureReport";
 import { ChallanTrackerReport } from "./ChallanTrackerReport";
 import { SurrenderPlanningReport } from "./SurrenderPlanningReport";
 import { SdLedgerReport } from "./SdLedgerReport";
+import { HeadWiseHoaReportView } from "./HeadWiseHoaReport";
 import { buildAppTabUrl } from "../App";
 
 interface ReportsViewProps {
@@ -63,7 +64,8 @@ type ReportTab =
   | "hoa-no-exp"
   | "challan-quarterly"
   | "surrender-planning"
-  | "sd-ledger";
+  | "sd-ledger"
+  | "hoa-head-ledger";
 
 const VALID_REPORT_TABS: ReportTab[] = [
   "emd",
@@ -77,6 +79,7 @@ const VALID_REPORT_TABS: ReportTab[] = [
   "challan-quarterly",
   "surrender-planning",
   "sd-ledger",
+  "hoa-head-ledger",
 ];
 
 function fmtNum(v: number): string {
@@ -195,7 +198,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       tab === "hoa-no-exp" ||
       tab === "challan-quarterly" ||
       tab === "surrender-planning" ||
-      tab === "sd-ledger"
+      tab === "sd-ledger" ||
+      tab === "hoa-head-ledger"
     ) {
       return;
     }
@@ -855,6 +859,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     accent: string;
   }[] = [
     {
+      id: "hoa-head-ledger",
+      title: "Head-Wise HOA Report (Allotments & Bills)",
+      subtitle:
+        "Select any Head of Account to view all allotments and all bills drawn in that FY with KPIs, multi-sort, Excel (3 sheets) & A4 PDF export.",
+      badge: "NEW · HOA Ledger",
+      icon: <Landmark className="w-5 h-5 text-indigo-700" />,
+      accent: "border-indigo-200 hover:border-indigo-400 bg-indigo-50/40",
+    },
+    {
       id: "vbgramg-gp-allotment",
       title: "VB-G RAM-G GP Allotment & Expenditure",
       subtitle:
@@ -1046,7 +1059,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             tab !== "hoa-no-exp" &&
             tab !== "challan-quarterly" &&
             tab !== "surrender-planning" &&
-            tab !== "sd-ledger" && (
+            tab !== "sd-ledger" &&
+            tab !== "hoa-head-ledger" && (
             <>
               <button
                 onClick={handleExport}
@@ -1087,6 +1101,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* Report Switcher Tabs */}
       <div className="inline-flex flex-wrap rounded-xl border border-slate-300 bg-white p-1 gap-1 shadow-sm">
+        <button
+          type="button"
+          onClick={() => selectTab("hoa-head-ledger")}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+            tab === "hoa-head-ledger"
+              ? "bg-indigo-700 text-white"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Landmark className="w-3.5 h-3.5" />
+          Head-Wise HOA Report
+        </button>
         <button
           type="button"
           onClick={() => selectTab("vbgramg-gp-allotment")}
@@ -1232,6 +1258,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <SurrenderPlanningReport financialYear={financialYear} onNotify={onNotify} />
       ) : tab === "sd-ledger" ? (
         <SdLedgerReport financialYear={financialYear} onNotify={onNotify} />
+      ) : tab === "hoa-head-ledger" ? (
+        <HeadWiseHoaReportView financialYear={financialYear} onNotify={onNotify} />
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">

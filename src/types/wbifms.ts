@@ -543,6 +543,31 @@ export interface ReportExcelRequest {
   totals?: string[] | null;
 }
 
+export interface ReportKpiItem {
+  label: string;
+  value: string;
+  sub?: string;
+}
+
+export interface ReportSectionData {
+  sheet_name: string;
+  title: string;
+  subtitle?: string;
+  columns: ReportPdfColumn[];
+  rows: string[][];
+  totals?: string[] | null;
+}
+
+export interface MultiSectionReportRequest {
+  filename_prefix: string;
+  title: string;
+  subtitle: string;
+  landscape?: boolean;
+  style?: ReportPdfStyle;
+  kpis?: ReportKpiItem[];
+  sections: ReportSectionData[];
+}
+
 export interface VbgramgGpAllotmentExpRow {
   gp_name: string;
   others_allotted: number;
@@ -811,6 +836,7 @@ export interface AllotmentPdfAutoMatchFileResult {
   message: string;
   matches: AllotmentPdfMatchCandidate[];
   suggested_new_allotment?: AllotmentPdfNewAllotmentDraft | null;
+  suggested_new_allotments?: AllotmentPdfNewAllotmentDraft[];
 }
 
 export interface AllotmentPdfAutoMatchPreviewResponse {

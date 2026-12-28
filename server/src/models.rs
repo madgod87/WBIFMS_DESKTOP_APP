@@ -701,6 +701,40 @@ pub struct ReportExcelRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportKpiItem {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub sub: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportSectionData {
+    pub sheet_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    pub columns: Vec<ReportPdfColumn>,
+    pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub totals: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiSectionReportRequest {
+    pub filename_prefix: String,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(default)]
+    pub landscape: bool,
+    #[serde(default)]
+    pub style: String,
+    #[serde(default)]
+    pub kpis: Vec<ReportKpiItem>,
+    pub sections: Vec<ReportSectionData>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VbgramgGpAllotmentExpRow {
     pub gp_name: String,
     pub others_allotted: f64,

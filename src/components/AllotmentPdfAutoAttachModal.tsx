@@ -28,6 +28,7 @@ interface AllotmentPdfAutoAttachModalProps {
 }
 
 interface EditableNewAllotment {
+  filename: string;
   enabled: boolean;
   wbifms_allotment_id: string;
   hoa_accounting: string;
@@ -60,11 +61,12 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
   const [newDrafts, setNewDrafts] = useState<Record<string, EditableNewAllotment>>({});
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [fillBlankMemo, setFillBlankMemo] = useState(true);
-  const [fillBlankRemarks, setFillBlankRemarks] = useState(false);
+  const [fillBlankRemarks, setFillBlankRemarks] = useState(true);
   const [summary, setSummary] = useState<AllotmentPdfAutoAttachSummary | null>(null);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "MATCHED" | "NEW" | "ISSUES">("ALL");
 
   const linkKey = (filename: string, allotmentKey: string) => `${filename}::${allotmentKey}`;
+  const draftKey = (filename: string, idx: number) => `${filename}::new::${idx}`;
 
   const runPreview = async (incoming: File[]) => {
     const valid = incoming.filter((f) => {
@@ -89,21 +91,29 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
         for (const m of f.matches) {
           sel[linkKey(f.filename, m.allotment_key)] = !m.already_has_pdf;
         }
-        if (f.status === "UNMATCHED" && f.ddo_matched && f.suggested_new_allotment) {
-          const d = f.suggested_new_allotment;
-          drafts[f.filename] = {
-            enabled: false, // require user review before creating new allotment
-            wbifms_allotment_id: d.wbifms_allotment_id || "",
-            hoa_accounting: d.hoa_accounting || "",
-            financial_year: d.financial_year || "",
-            allotment_date: d.allotment_date || "",
-            memo_no: d.memo_no || "",
-            agency_name: d.agency_name || "",
-            remarks: d.remarks || "",
-            allotment_type: d.allotment_type === "WBJIT" ? "WBJIT" : "E-BILLING",
-            allotted_amount: Number(d.allotted_amount) || 0,
-            extracted_amounts: d.extracted_amounts || [],
-          };
+        const rawDrafts =
+          f.suggested_new_allotments && f.suggested_new_allotments.length > 0
+            ? f.suggested_new_allotments
+            : f.status === "UNMATCHED" && f.ddo_matched && f.suggested_new_allotment
+            ? [f.suggested_new_allotment]
+            : [];
+        if (f.ddo_matched && rawDrafts.length > 0) {
+          rawDrafts.forEach((d, idx) => {
+            drafts[draftKey(f.filename, idx)] = {
+              filename: f.filename,
+              enabled: false, // require user review before creating new allotment
+              wbifms_allotment_id: d.wbifms_allotment_id || "",
+              hoa_accounting: d.hoa_accounting || "",
+              financial_year: d.financial_year || "",
+              allotment_date: d.allotment_date || "",
+              memo_no: d.memo_no || "",
+              agency_name: d.agency_name || "",
+              remarks: d.remarks || "",
+              allotment_type: d.allotment_type === "WBJIT" ? "WBJIT" : "E-BILLING",
+              allotted_amount: Number(d.allotted_amount) || 0,
+              extracted_amounts: d.extracted_amounts || [],
+            };
+          });
         }
       }
       setSelectedLinks(sel);
@@ -111,7 +121,7 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
       const newCount = Object.keys(drafts).length;
       onNotify(
         `Scanned ${res.total_files_scanned} PDF(s): ${res.matched_files} matched (${res.total_row_links} link(s))${
-          newCount > 0 ? `, ${newCount} ready for review as new allotment(s)` : ""
+          newCount > 0 ? `, ${newCount} new allotment row(s) ready for review` : ""
         }.`,
         res.matched_files > 0 || newCount > 0 ? "success" : "info"
       );
@@ -141,10 +151,10 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
 
   const newAllotmentsToCommit: AllotmentPdfNewAllotmentCommit[] = useMemo(() => {
     const out: AllotmentPdfNewAllotmentCommit[] = [];
-    for (const [filename, d] of Object.entries(newDrafts)) {
+    for (const d of Object.values(newDrafts)) {
       if (!d.enabled) continue;
       out.push({
-        filename,
+        filename: d.filename,
         wbifms_allotment_id: d.wbifms_allotment_id.trim(),
         hoa_accounting: d.hoa_accounting.trim(),
         financial_year: d.financial_year.trim(),
@@ -212,24 +222,35 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
     }
   };
 
+  const draftKeysByFile = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const [dk, d] of Object.entries(newDrafts)) {
+      if (!map[d.filename]) map[d.filename] = [];
+      map[d.filename].push(dk);
+    }
+    return map;
+  }, [newDrafts]);
+
   const visibleFiles = useMemo(() => {
     if (!preview) return [];
     if (statusFilter === "MATCHED") return preview.files.filter((f) => f.status === "MATCHED");
     if (statusFilter === "NEW")
-      return preview.files.filter((f) => f.status === "UNMATCHED" && f.ddo_matched);
+      return preview.files.filter((f) => (draftKeysByFile[f.filename]?.length || 0) > 0);
     if (statusFilter === "ISSUES")
-      return preview.files.filter((f) => f.status !== "MATCHED" && !(f.status === "UNMATCHED" && f.ddo_matched));
+      return preview.files.filter(
+        (f) => f.status !== "MATCHED" && (draftKeysByFile[f.filename]?.length || 0) === 0
+      );
     return preview.files;
-  }, [preview, statusFilter]);
+  }, [preview, statusFilter, draftKeysByFile]);
 
   const updateDraft = <K extends keyof EditableNewAllotment>(
-    filename: string,
+    dKey: string,
     key: K,
     value: EditableNewAllotment[K]
   ) => {
     setNewDrafts((prev) => ({
       ...prev,
-      [filename]: { ...prev[filename], [key]: value },
+      [dKey]: { ...prev[dKey], [key]: value },
     }));
   };
 
@@ -263,9 +284,7 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
     });
   };
 
-  const visibleNewKeys = visibleFiles
-    .filter((f) => newDrafts[f.filename])
-    .map((f) => f.filename);
+  const visibleNewKeys = visibleFiles.flatMap((f) => draftKeysByFile[f.filename] || []);
   const allVisibleNewSelected =
     visibleNewKeys.length > 0 && visibleNewKeys.every((k) => newDrafts[k]?.enabled);
 
@@ -282,7 +301,7 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
             <p className="text-xs text-slate-300 mt-0.5 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
               Rule: <strong>DDO Code (mandatory)</strong> + <strong>HOA</strong> +{" "}
-              <strong>Exact Amount</strong> + <strong>Date (±2 days max)</strong>. Unmatched same-DDO PDFs can create new allotments after review.
+              <strong>Exact Amount</strong> + <strong>Date (±5 days max)</strong>. Unmatched same-DDO PDFs can create new allotments after review.
             </p>
           </div>
           <button
@@ -601,7 +620,9 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {visibleFiles.map((f) => {
-                      const draft = newDrafts[f.filename];
+                      const fileDraftKeys = draftKeysByFile[f.filename] || [];
+                      const allFileDraftsSelected =
+                        fileDraftKeys.length > 0 && fileDraftKeys.every((k) => newDrafts[k]?.enabled);
                       return (
                         <tr key={f.filename} className="align-top hover:bg-slate-50/70">
                           <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 max-w-[230px] break-all">
@@ -619,9 +640,19 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
                                 {f.extracted_dates.slice(0, 3).join(", ")}
                               </div>
                             )}
+                            {fileDraftKeys.length > 1 && (
+                              <div className="mt-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold font-sans">
+                                {fileDraftKeys.length} allotments in PDF
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
-                            {f.status === "MATCHED" ? (
+                            {f.status === "MATCHED" && fileDraftKeys.length > 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-100 text-teal-900 text-[10px] font-semibold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                {f.matches.length} Matched + {fileDraftKeys.length} New
+                              </span>
+                            ) : f.status === "MATCHED" ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
                                 <CheckCircle2 className="w-3 h-3" />
                                 Matched ({f.matches.length})
@@ -629,7 +660,9 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
                             ) : f.status === "UNMATCHED" && f.ddo_matched ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-semibold">
                                 <FilePlus2 className="w-3 h-3" />
-                                No Match — Review New
+                                {fileDraftKeys.length > 1
+                                  ? `${fileDraftKeys.length} New — Review`
+                                  : "No Match — Review New"}
                               </span>
                             ) : f.status === "DDO_MISMATCH" ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-semibold">
@@ -644,7 +677,7 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
                             )}
                           </td>
                           <td className="py-2.5 px-3 space-y-2">
-                            {f.matches.length > 0 ? (
+                            {f.matches.length > 0 &&
                               f.matches.map((m) => {
                                 const k = linkKey(f.filename, m.allotment_key);
                                 const checked = !!selectedLinks[k];
@@ -703,171 +736,215 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
                                     </div>
                                   </label>
                                 );
-                              })
-                            ) : draft ? (
-                              <div
-                                className={`rounded-lg border p-3 space-y-2 ${
-                                  draft.enabled
-                                    ? "bg-indigo-50/60 border-indigo-300"
-                                    : "bg-slate-50/80 border-slate-200"
-                                }`}
-                              >
-                                <label className="flex items-center gap-2 text-[11px] font-semibold text-indigo-950 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={draft.enabled}
-                                    onChange={(e) =>
-                                      updateDraft(f.filename, "enabled", e.target.checked)
-                                    }
-                                  />
-                                  <span>
-                                    Create this NEW allotment &amp; attach PDF (please verify details below)
-                                  </span>
-                                </label>
+                              })}
+
+                            {fileDraftKeys.length > 0 && (
+                              <div className="space-y-2">
                                 <datalist id={`hoas-${f.filename}`}>
                                   {f.extracted_hoas.map((h) => (
                                     <option key={h} value={h} />
                                   ))}
                                 </datalist>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                                  <label className="text-slate-600">
-                                    Allotment ID *
-                                    <input
-                                      type="text"
-                                      value={draft.wbifms_allotment_id}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "wbifms_allotment_id", e.target.value)
-                                      }
-                                      placeholder="e.g. 2294"
-                                      className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600">
-                                    Type
-                                    <select
-                                      value={draft.allotment_type}
-                                      onChange={(e) =>
-                                        updateDraft(
-                                          f.filename,
-                                          "allotment_type",
-                                          e.target.value === "WBJIT" ? "WBJIT" : "E-BILLING"
-                                        )
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 bg-white border border-slate-300 rounded"
+                                {fileDraftKeys.length > 1 && (
+                                  <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-[11px]">
+                                    <span className="font-semibold text-indigo-900">
+                                      Found {fileDraftKeys.length} new allotment rows for this DDO in this PDF
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextVal = !allFileDraftsSelected;
+                                        setNewDrafts((prev) => {
+                                          const next = { ...prev };
+                                          for (const dk of fileDraftKeys) {
+                                            if (next[dk]) next[dk] = { ...next[dk], enabled: nextVal };
+                                          }
+                                          return next;
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-white border border-indigo-300 text-indigo-800 font-semibold hover:bg-indigo-100"
                                     >
-                                      <option value="E-BILLING">E-BILLING</option>
-                                      <option value="WBJIT">WBJIT</option>
-                                    </select>
-                                  </label>
-                                  <label className="text-slate-600">
-                                    Date (DD/MM/YYYY) *
-                                    <input
-                                      type="text"
-                                      value={draft.allotment_date}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "allotment_date", e.target.value)
-                                      }
-                                      placeholder="DD/MM/YYYY"
-                                      className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600">
-                                    Financial Year *
-                                    <input
-                                      type="text"
-                                      value={draft.financial_year}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "financial_year", e.target.value)
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600 sm:col-span-2">
-                                    Head of Account *
-                                    <input
-                                      type="text"
-                                      list={`hoas-${f.filename}`}
-                                      value={draft.hoa_accounting}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "hoa_accounting", e.target.value)
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600">
-                                    Amount (₹) *
-                                    <input
-                                      type="number"
-                                      step="0.01"
-                                      min="0"
-                                      value={draft.allotted_amount || ""}
-                                      onChange={(e) =>
-                                        updateDraft(
-                                          f.filename,
-                                          "allotted_amount",
-                                          Number.parseFloat(e.target.value) || 0
-                                        )
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 font-mono text-right bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600">
-                                    Memo No
-                                    <input
-                                      type="text"
-                                      value={draft.memo_no}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "memo_no", e.target.value)
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600 sm:col-span-2">
-                                    Agency / Dept
-                                    <input
-                                      type="text"
-                                      value={draft.agency_name}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "agency_name", e.target.value)
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                  <label className="text-slate-600 sm:col-span-2">
-                                    Remarks / Purpose
-                                    <input
-                                      type="text"
-                                      value={draft.remarks}
-                                      onChange={(e) =>
-                                        updateDraft(f.filename, "remarks", e.target.value)
-                                      }
-                                      className="mt-0.5 w-full px-2 py-1 bg-white border border-slate-300 rounded"
-                                    />
-                                  </label>
-                                </div>
-                                {draft.extracted_amounts.length > 1 && (
-                                  <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
-                                    <span>Amounts found in PDF:</span>
-                                    {draft.extracted_amounts.slice(0, 6).map((amt) => (
-                                      <button
-                                        key={amt}
-                                        type="button"
-                                        onClick={() =>
-                                          updateDraft(f.filename, "allotted_amount", amt)
-                                        }
-                                        className={`px-1.5 py-0.5 rounded border font-mono ${
-                                          Math.abs(draft.allotted_amount - amt) < 0.01
-                                            ? "bg-indigo-600 text-white border-indigo-600"
-                                            : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"
-                                        }`}
-                                      >
-                                        {formatINR(amt)}
-                                      </button>
-                                    ))}
+                                      {allFileDraftsSelected
+                                        ? "Deselect all in PDF"
+                                        : `Select all ${fileDraftKeys.length} in PDF`}
+                                    </button>
                                   </div>
                                 )}
+                                {fileDraftKeys.map((dk, rowIdx) => {
+                                  const draft = newDrafts[dk];
+                                  if (!draft) return null;
+                                  return (
+                                    <div
+                                      key={dk}
+                                      className={`rounded-lg border p-3 space-y-2 ${
+                                        draft.enabled
+                                          ? "bg-indigo-50/60 border-indigo-300"
+                                          : "bg-slate-50/80 border-slate-200"
+                                      }`}
+                                    >
+                                      <label className="flex items-center justify-between gap-2 text-[11px] font-semibold text-indigo-950 cursor-pointer">
+                                        <span className="inline-flex items-center gap-2">
+                                          <input
+                                            type="checkbox"
+                                            checked={draft.enabled}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "enabled", e.target.checked)
+                                            }
+                                          />
+                                          <span>
+                                            {fileDraftKeys.length > 1
+                                              ? `Row ${rowIdx + 1}/${fileDraftKeys.length}: Create NEW allotment & attach PDF`
+                                              : "Create this NEW allotment & attach PDF (please verify details below)"}
+                                          </span>
+                                        </span>
+                                        {draft.allotted_amount > 0 && (
+                                          <span className="font-mono font-bold text-emerald-700">
+                                            {formatINR(draft.allotted_amount)}
+                                          </span>
+                                        )}
+                                      </label>
+                                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                                        <label className="text-slate-600">
+                                          Allotment ID *
+                                          <input
+                                            type="text"
+                                            value={draft.wbifms_allotment_id}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "wbifms_allotment_id", e.target.value)
+                                            }
+                                            placeholder="e.g. 2294"
+                                            className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600">
+                                          Type
+                                          <select
+                                            value={draft.allotment_type}
+                                            onChange={(e) =>
+                                              updateDraft(
+                                                dk,
+                                                "allotment_type",
+                                                e.target.value === "WBJIT" ? "WBJIT" : "E-BILLING"
+                                              )
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 bg-white border border-slate-300 rounded"
+                                          >
+                                            <option value="E-BILLING">E-BILLING</option>
+                                            <option value="WBJIT">WBJIT</option>
+                                          </select>
+                                        </label>
+                                        <label className="text-slate-600">
+                                          Date (DD/MM/YYYY) *
+                                          <input
+                                            type="text"
+                                            value={draft.allotment_date}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "allotment_date", e.target.value)
+                                            }
+                                            placeholder="DD/MM/YYYY"
+                                            className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600">
+                                          Financial Year *
+                                          <input
+                                            type="text"
+                                            value={draft.financial_year}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "financial_year", e.target.value)
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600 sm:col-span-2">
+                                          Head of Account *
+                                          <input
+                                            type="text"
+                                            list={`hoas-${f.filename}`}
+                                            value={draft.hoa_accounting}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "hoa_accounting", e.target.value)
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600">
+                                          Amount (₹) *
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            value={draft.allotted_amount || ""}
+                                            onChange={(e) =>
+                                              updateDraft(
+                                                dk,
+                                                "allotted_amount",
+                                                Number.parseFloat(e.target.value) || 0
+                                              )
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 font-mono text-right bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600">
+                                          Memo No
+                                          <input
+                                            type="text"
+                                            value={draft.memo_no}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "memo_no", e.target.value)
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600 sm:col-span-2">
+                                          Agency / Dept
+                                          <input
+                                            type="text"
+                                            value={draft.agency_name}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "agency_name", e.target.value)
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                        <label className="text-slate-600 sm:col-span-2">
+                                          Remarks / Purpose
+                                          <input
+                                            type="text"
+                                            value={draft.remarks}
+                                            onChange={(e) =>
+                                              updateDraft(dk, "remarks", e.target.value)
+                                            }
+                                            className="mt-0.5 w-full px-2 py-1 bg-white border border-slate-300 rounded"
+                                          />
+                                        </label>
+                                      </div>
+                                      {draft.extracted_amounts.length > 1 && (
+                                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+                                          <span>Amounts found in PDF:</span>
+                                          {draft.extracted_amounts.slice(0, 6).map((amt) => (
+                                            <button
+                                              key={amt}
+                                              type="button"
+                                              onClick={() => updateDraft(dk, "allotted_amount", amt)}
+                                              className={`px-1.5 py-0.5 rounded border font-mono ${
+                                                Math.abs(draft.allotted_amount - amt) < 0.01
+                                                  ? "bg-indigo-600 text-white border-indigo-600"
+                                                  : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"
+                                              }`}
+                                            >
+                                              {formatINR(amt)}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
-                            ) : (
+                            )}
+
+                            {f.matches.length === 0 && fileDraftKeys.length === 0 && (
                               <span className="text-[11px] text-slate-500">{f.message}</span>
                             )}
                           </td>
