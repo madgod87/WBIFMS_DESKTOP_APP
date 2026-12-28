@@ -141,6 +141,8 @@ pub struct ExtractedAllotmentPdfInfo {
     pub date_strings: Vec<String>,
     pub hoas: BTreeSet<String>,
     pub amount_paise_set: BTreeSet<i64>,
+    pub ddo_allotment_id: String,
+    pub ddo_exact_amount_paise: Vec<i64>,
     pub is_multi_ddo: bool,
     pub scoped_text_used: bool,
 }
@@ -179,8 +181,10 @@ fn re_memo_date() -> &'static Regex {
 fn re_memo_no() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)Memo\s*No\.?\s*[:\-]\s*(?:Date\s*[:\-]\s*)?([A-Za-z0-9][A-Za-z0-9/.\-_()]{1,40})")
-            .unwrap()
+        Regex::new(
+            r"(?i)Memo\s*No\.?\s*[:\-]\s*(?:Date\s*[:\-]\s*)?([A-Za-z0-9][A-Za-z0-9/.\-_()&+]{1,48})",
+        )
+        .unwrap()
     })
 }
 
@@ -192,9 +196,148 @@ fn re_amount_any() -> &'static Regex {
 fn re_purpose() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)(?:Purpose\s+of\s+(?:Sanction|Grant)|Remarks|Sub)\s*[:\-]\s*([^\r\n]{4,180})")
+        Regex::new(r"(?i)(?:Purpose\s+of\s+(?:Sanction|Grant)|Remarks|\bSub\s*:)\s*[:\-]?\s*([^\r\n]{4,180})")
             .unwrap()
     })
+}
+
+fn re_sub_allotment_box() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)\b((?:Sub[\s\-]*allotment|Re[\s\-]*allotment)\s+of\s+[^\r\n]{8,180})")
+            .unwrap()
+    })
+}
+
+fn re_annexure_ddo_row() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    // Matches WBIFMS annexure row: `<ID> <HOA> <scheme / object text> <amount>`
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?is)\b(\d{4,10})\s+((?:\d{2}-)?\d{4}-\d{2}-\d{3}-\d{2,3}(?:-\d{2,3})?-\d{2}-\d{2}-[VCN0])\b.{0,220}?\s(\d{1,3}(?:,\d{2,3})+|\d{3,11})(?:\.(\d{1,2}))?\b",
+        )
+        .unwrap()
+    })
+}
+
+fn re_ddo_summary_line() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    // Matches summary row like `11. NAAPRA002-BDO, KRISHNAGAR-I 99,000.00`
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b([A-Z]{6}\d{3})\b[^\r\n]{0,120}?(\d{1,3}(?:,\d{2,3})+|\d{3,11})\.(\d{2})\b",
+        )
+        .unwrap()
+    })
+}
+
+fn parse_amount_str_paise(int_raw: &str, frac_opt: Option<&str>) -> Option<i64> {
+    let int_s = int_raw.replace(',', "");
+    if int_s.is_empty() || (int_s.starts_with('0') && int_s.len() > 1) {
+        return None;
+    }
+    let whole = int_s.parse::<i64>().ok()?;
+    if whole <= 0 || whole > 99_999_999_999 {
+        return None;
+    }
+    let frac = frac_opt
+        .map(|fs| {
+            if fs.len() == 1 {
+                fs.parse::<i64>().unwrap_or(0) * 10
+            } else {
+                fs.parse::<i64>().unwrap_or(0)
+            }
+        })
+        .unwrap_or(0);
+    whole.checked_mul(100).and_then(|v| v.checked_add(frac))
+}
+
+/// Extracts exact `(allotment_id, hoas, exact_amounts_paise)` strictly scoped to our DDO code.
+/// Handles both:
+/// 1) WBIFMS per-DDO annexure page: `Allotment From DO - ... to - NAAPRA002-...`
+/// 2) DDO summary table row: `11. NAAPRA002-BDO, KRISHNAGAR-I 99,000.00`
+fn extract_ddo_exact_annexure(
+    full_text: &str,
+    ddo_upper: &str,
+) -> (String, BTreeSet<String>, Vec<i64>) {
+    let mut found_id = String::new();
+    let mut found_hoas = BTreeSet::new();
+    let mut found_amounts: Vec<i64> = Vec::new();
+    let mut id_numbers_to_skip: HashSet<i64> = HashSet::new();
+
+    // Strategy 1: Per-DDO annexure block ("Allotment From ... to ... <DDO_CODE>")
+    let upper = full_text.to_ascii_uppercase();
+    let mut search_from = 0usize;
+    while let Some(rel) = upper[search_from..].find("ALLOTMENT FROM") {
+        let block_start = search_from + rel;
+        let after = block_start + "ALLOTMENT FROM".len();
+        let next_allot = upper[after..]
+            .find("ALLOTMENT FROM")
+            .map(|i| after + i)
+            .unwrap_or(full_text.len());
+        let next_annex = upper[after..]
+            .find("ANNEXURE OF MEMO")
+            .map(|i| after + i)
+            .unwrap_or(full_text.len());
+        let mut block_end = next_allot.min(next_annex).min(block_start + 3500);
+        while block_end < full_text.len() && !full_text.is_char_boundary(block_end) {
+            block_end += 1;
+        }
+        let header_end = (block_start + 260).min(block_end);
+        let mut he = header_end;
+        while he < full_text.len() && !full_text.is_char_boundary(he) {
+            he += 1;
+        }
+        // Only accept this annexure block if our DDO appears as the recipient ("to - <DDO>")
+        if contains_ddo_code(&full_text[block_start..he], ddo_upper) {
+            let block = &full_text[block_start..block_end];
+            for caps in re_annexure_ddo_row().captures_iter(block) {
+                let row_id = caps[1].trim().to_string();
+                let row_hoa = sanitize_hoa(&caps[2]);
+                if let Ok(id_num) = row_id.parse::<i64>() {
+                    id_numbers_to_skip.insert(id_num * 100);
+                }
+                if found_id.is_empty() {
+                    found_id = row_id;
+                }
+                found_hoas.insert(row_hoa);
+                if let Some(p) = parse_amount_str_paise(&caps[3], caps.get(4).map(|m| m.as_str())) {
+                    if !id_numbers_to_skip.contains(&p) && !found_amounts.contains(&p) {
+                        found_amounts.push(p);
+                    }
+                }
+            }
+            // Fallback inside our exact annexure block if OCR reordered header/columns
+            if found_hoas.is_empty() {
+                for m in re_hoa_any().find_iter(block) {
+                    found_hoas.insert(sanitize_hoa(m.as_str()));
+                }
+            }
+            if found_amounts.is_empty() {
+                for p in extract_amounts_paise(block) {
+                    if !id_numbers_to_skip.contains(&p) && !found_amounts.contains(&p) {
+                        found_amounts.push(p);
+                    }
+                }
+            }
+        }
+        search_from = block_end.max(after);
+    }
+
+    // Strategy 2: Summary line fallback ("11. NAAPRA002-BDO, KRISHNAGAR-I 99,000.00")
+    if found_amounts.is_empty() {
+        for caps in re_ddo_summary_line().captures_iter(full_text) {
+            if caps[1].eq_ignore_ascii_case(ddo_upper) {
+                if let Some(p) = parse_amount_str_paise(&caps[2], caps.get(3).map(|m| m.as_str())) {
+                    if !id_numbers_to_skip.contains(&p) && !found_amounts.contains(&p) {
+                        found_amounts.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    (found_id, found_hoas, found_amounts)
 }
 
 fn re_allotment_id() -> &'static Regex {
@@ -249,7 +392,7 @@ fn extract_suggested_new_allotment(
     info: &ExtractedAllotmentPdfInfo,
     fy_filter: Option<&str>,
 ) -> AllotmentPdfNewAllotmentDraft {
-    // 1. Allotment ID: prefer explicit PDF label, else filename pattern (e.g. `_2294.pdf` or `D-1234.pdf`)
+    // 1. Allotment ID: prefer DDO-scoped annexure row ID (e.g. `151471`), then explicit PDF label, else filename
     let id_from_text = re_allotment_id()
         .captures_iter(full_text)
         .map(|c| c[1].trim().trim_end_matches(['.', ',', ';']).to_string())
@@ -263,7 +406,11 @@ fn extract_suggested_new_allotment(
         .captures(filename)
         .map(|c| c[1].trim().to_string())
         .filter(|s| parse_ddmmyyyy_naive(s).is_none() && s.len() <= 24);
-    let wbifms_allotment_id = id_from_text.or(id_from_file).unwrap_or_default();
+    let wbifms_allotment_id = if !info.ddo_allotment_id.is_empty() {
+        info.ddo_allotment_id.clone()
+    } else {
+        id_from_text.or(id_from_file).unwrap_or_default()
+    };
 
     // 2. HOA
     let hoa_accounting = info.hoas.iter().next().cloned().unwrap_or_default();
@@ -297,41 +444,45 @@ fn extract_suggested_new_allotment(
         })
         .unwrap_or_default();
 
-    // 5. Amounts (prefer labeled amounts, fallback to extracted set)
-    let mut labeled: BTreeSet<i64> = BTreeSet::new();
-    for caps in re_labeled_amount().captures_iter(full_text) {
-        let int_s = caps[1].replace(',', "");
-        if let Ok(whole) = int_s.parse::<i64>() {
-            if whole > 0 && whole <= 99_999_999_999 {
-                let frac = caps
-                    .get(2)
-                    .map(|fm| {
-                        let fs = fm.as_str();
-                        if fs.len() == 1 {
-                            fs.parse::<i64>().unwrap_or(0) * 10
-                        } else {
-                            fs.parse::<i64>().unwrap_or(0)
-                        }
-                    })
-                    .unwrap_or(0);
-                if let Some(p) = whole.checked_mul(100).and_then(|v| v.checked_add(frac)) {
+    // 5. Amounts: ALWAYS prefer exact DDO-scoped annexure/summary amount(s)!
+    // Never pull grand total or another DDO's share or Allotment IDs when DDO amount is found.
+    let allot_id_paise = wbifms_allotment_id
+        .parse::<i64>()
+        .ok()
+        .and_then(|v| v.checked_mul(100));
+
+    let candidate_paise: Vec<i64> = if !info.ddo_exact_amount_paise.is_empty() {
+        info.ddo_exact_amount_paise
+            .iter()
+            .copied()
+            .filter(|p| Some(*p) != allot_id_paise)
+            .collect()
+    } else {
+        let mut labeled: BTreeSet<i64> = BTreeSet::new();
+        for caps in re_labeled_amount().captures_iter(full_text) {
+            if let Some(p) = parse_amount_str_paise(&caps[1], caps.get(2).map(|m| m.as_str())) {
+                if Some(p) != allot_id_paise {
                     labeled.insert(p);
                 }
             }
         }
-    }
-    let mut candidate_paise: Vec<i64> = if !labeled.is_empty() {
-        labeled.into_iter().collect()
-    } else {
-        info.amount_paise_set.iter().copied().collect()
-    };
-    candidate_paise.sort_by(|a, b| b.cmp(a));
-    // Also merge top general amounts so user has a handy dropdown if needed
-    for p in info.amount_paise_set.iter().rev() {
-        if !candidate_paise.contains(p) && candidate_paise.len() < 12 {
-            candidate_paise.push(*p);
+        let mut list: Vec<i64> = if !labeled.is_empty() {
+            labeled.into_iter().collect()
+        } else {
+            info.amount_paise_set
+                .iter()
+                .copied()
+                .filter(|p| Some(*p) != allot_id_paise)
+                .collect()
+        };
+        list.sort_by(|a, b| b.cmp(a));
+        for p in info.amount_paise_set.iter().rev() {
+            if Some(*p) != allot_id_paise && !list.contains(p) && list.len() < 12 {
+                list.push(*p);
+            }
         }
-    }
+        list
+    };
     let extracted_amounts: Vec<f64> = candidate_paise
         .into_iter()
         .take(12)
@@ -515,6 +666,8 @@ pub fn analyze_allotment_pdf_text(text: &str, ddo_code: &str) -> ExtractedAllotm
             date_strings: Vec::new(),
             hoas: BTreeSet::new(),
             amount_paise_set: BTreeSet::new(),
+            ddo_allotment_id: String::new(),
+            ddo_exact_amount_paise: Vec::new(),
             is_multi_ddo: false,
             scoped_text_used: false,
         };
@@ -525,6 +678,11 @@ pub fn analyze_allotment_pdf_text(text: &str, ddo_code: &str) -> ExtractedAllotm
         extract_ddo_scoped_sections(trimmed, &ddo_upper)
     } else {
         (String::new(), false)
+    };
+    let (ddo_allotment_id, annex_hoas, ddo_exact_amount_paise) = if ddo_matched {
+        extract_ddo_exact_annexure(trimmed, &ddo_upper)
+    } else {
+        (String::new(), BTreeSet::new(), Vec::new())
     };
 
     // Extract Memo No from full document header/annexure (require at least one digit so prose words like "The" are skipped)
@@ -542,13 +700,23 @@ pub fn analyze_allotment_pdf_text(text: &str, ddo_code: &str) -> ExtractedAllotm
         })
         .unwrap_or_default();
 
-    // Extract Remarks / Purpose
-    let remarks = re_purpose()
+    // Extract Remarks / Purpose: prefer explicit sub-allotment box text, then Purpose/Remarks/Sub:
+    let remarks_from_box = re_sub_allotment_box()
         .captures_iter(trimmed)
         .map(|c| c[1].trim().replace(['\n', '\r'], " "))
         .find(|s| {
             let up = s.to_ascii_uppercase();
-            !up.is_empty() && !up.starts_with("AS PER ANNEXURE") && s.len() >= 4
+            !up.contains("AS PER ANNEXURE") && s.len() >= 10
+        });
+    let remarks = remarks_from_box
+        .or_else(|| {
+            re_purpose()
+                .captures_iter(trimmed)
+                .map(|c| c[1].trim().replace(['\n', '\r'], " "))
+                .find(|s| {
+                    let up = s.to_ascii_uppercase();
+                    !up.is_empty() && !up.starts_with("AS PER ANNEXURE") && s.len() >= 4
+                })
         })
         .map(|s| s.chars().take(180).collect::<String>())
         .unwrap_or_default();
@@ -575,25 +743,39 @@ pub fn analyze_allotment_pdf_text(text: &str, ddo_code: &str) -> ExtractedAllotm
         .map(|d| d.format("%d/%m/%Y").to_string())
         .collect();
 
-    // Extract HOAs & Amounts from scoped DDO text (falls back to full text only for single-DDO PDFs)
+    // Extract HOAs & Amounts: prefer exact DDO annexure extraction when present!
     let search_target = if is_multi_ddo {
         scoped_text.as_str()
     } else {
         trimmed
     };
-    let mut hoas: BTreeSet<String> = BTreeSet::new();
-    for m in re_hoa_any().find_iter(search_target) {
-        hoas.insert(sanitize_hoa(m.as_str()));
-    }
-    // If multi-DDO slicing missed an HOA header slightly above the annexure table, also include full-text HOAs
-    // only when single HOA appears globally.
+    let mut hoas: BTreeSet<String> = if !annex_hoas.is_empty() {
+        annex_hoas
+    } else {
+        let mut hset = BTreeSet::new();
+        for m in re_hoa_any().find_iter(search_target) {
+            hset.insert(sanitize_hoa(m.as_str()));
+        }
+        hset
+    };
+    // If multi-DDO slicing missed an HOA header slightly above the annexure table, also include full-text HOAs.
     if hoas.is_empty() && is_multi_ddo {
         for m in re_hoa_any().find_iter(trimmed) {
             hoas.insert(sanitize_hoa(m.as_str()));
         }
     }
-    let amount_paise_set = extract_amounts_paise(search_target);
 
+    let amount_paise_set: BTreeSet<i64> = if !ddo_exact_amount_paise.is_empty() {
+        ddo_exact_amount_paise.iter().copied().collect()
+    } else {
+        let mut raw_set = extract_amounts_paise(search_target);
+        if let Ok(id_num) = ddo_allotment_id.parse::<i64>() {
+            raw_set.remove(&(id_num * 100));
+        }
+        raw_set
+    };
+
+    let scoped_text_used = is_multi_ddo || !ddo_allotment_id.is_empty();
     ExtractedAllotmentPdfInfo {
         ddo_matched,
         has_text: true,
@@ -603,8 +785,10 @@ pub fn analyze_allotment_pdf_text(text: &str, ddo_code: &str) -> ExtractedAllotm
         date_strings,
         hoas,
         amount_paise_set,
+        ddo_allotment_id,
+        ddo_exact_amount_paise,
         is_multi_ddo,
-        scoped_text_used: is_multi_ddo,
+        scoped_text_used,
     }
 }
 
@@ -1156,6 +1340,59 @@ Purpose of Sanction: For Infrastructure Development Work at Krishnagar High Scho
         let matched = match_extracted_pdf_to_rows(&info, "NAAPRA002", &[row]);
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].date_diff_days, -1);
+    }
+
+    #[test]
+    fn extracts_exact_ddo_share_and_id_from_multi_ddo_sub_allotment_pdf() {
+        let text = r#"
+Memo No : 100/SHG&SE/25 Date : 22/05/2025
+SUB- ALLOTMENT ORDER
+Sub: Allotment of fund under Major Head- 2204 - Self-Help Group & Self-Employment for the financial Year 2025 - 2026
+Sanction is hereby accorded to the re-allotment of fund of Rs. 1611000 (in words Rs. Sixteen Lakh Eleven Thousand Only. ) under various Heads of accounts in favour of to the Sub-Allotting Officers/DDOs as per annexure enclosed to meet the expenditure related to their own establishment and/or establishment, within their financial powers.
+Sub-allotment of remuneration of SHGSE Supervisors for the period April 2025 to June 2025
+Sub-Alloting Officer / DDO wise Alloted Amount Summary
+4. NAAHMA001-D.M. & COLLECTOR, NADIA 149,400.00
+11. NAAPRA002-BDO, KRISHNAGAR-I 99,000.00
+12. NAAPRA005-B.D.O, NABADWIP 102,000.00
+1,611,000.00
+Annexure of Memo No- 100/SHG&SE/25 Date- 22/05/2025
+Allotment From DO - LD04013-DM, NADIA to - NAAHMA001-D.M. & COLLECTOR, NADIA
+Treasury Name : KrishnaNagar-I Treasury
+ID Head of Account Scheme Description Object of Expenditure Alloted Amount
+151469 59-2204-00-001-003-02-00-V Directorate of Self-Help Group and Self Employment (SHG& SE) Wages 149400
+149,400.00
+Annexure of Memo No- 100/SHG&SE/25 Date- 22/05/2025
+Allotment From DO - LD04013-DM, NADIA to - NAAPRA002-BDO, KRISHNAGAR-I
+Treasury Name : KrishnaNagar-I Treasury
+ID Head of Account Scheme Description Object of Expenditure Alloted Amount
+151471 59-2204-00-001-003-02-00-V Directorate of Self-Help Group and Self Employment (SHG& SE) Wages 99000
+99,000.00
+Annexure of Memo No- 100/SHG&SE/25 Date- 22/05/2025
+Allotment From DO - LD04013-DM, NADIA to - NAAPRA003-BDO, KRISHNAGAR-II DEVELOPMENT BLOCK, NADIA
+Treasury Name : KrishnaNagar-I Treasury
+ID Head of Account Scheme Description Object of Expenditure Alloted Amount
+151472 59-2204-00-001-003-02-00-V Directorate of Self-Help Group and Self Employment (SHG& SE) Wages 83400
+83,400.00
+"#;
+        let info = analyze_allotment_pdf_text(text, "NAAPRA002");
+        assert!(info.ddo_matched);
+        assert_eq!(info.memo_no, "100/SHG&SE/25");
+        assert_eq!(info.ddo_allotment_id, "151471");
+        assert_eq!(info.ddo_exact_amount_paise, vec![9_900_000]);
+        assert!(info.remarks.starts_with("Sub-allotment of remuneration of SHGSE Supervisors"));
+
+        let draft = extract_suggested_new_allotment(
+            "A_100-SHG&SE-25_22-05-2025.pdf",
+            text,
+            &info,
+            Some("2025-2026"),
+        );
+        assert_eq!(draft.wbifms_allotment_id, "151471");
+        assert_eq!(draft.hoa_accounting, "59-2204-00-001-003-00-02-00-V");
+        assert_eq!(draft.memo_no, "100/SHG&SE/25");
+        assert_eq!(draft.allotted_amount, 99000.0);
+        assert_eq!(draft.extracted_amounts, vec![99000.0]);
+        assert_eq!(draft.financial_year, "2025-2026");
     }
 
     #[test]

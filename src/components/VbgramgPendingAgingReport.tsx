@@ -12,11 +12,13 @@ import {
 import { api } from "../api/client";
 import type {
   ReportPdfColumn,
+  ReportPdfStyle,
   VbgramgGpBillItem,
   VbgramgGpStatusReport,
 } from "../types/wbifms";
 import { formatDateDDMMYYYY, formatINR } from "../utils/format";
 import { VBGRAMG_BILL_TYPES } from "../utils/vbgramg";
+import { PdfStyleToggle, usePdfStyle } from "./PdfStyleToggle";
 import {
   ColumnFilterInput,
   matchesColumnFilter,
@@ -119,7 +121,8 @@ async function exportPendingBills(
   financialYear: string,
   label: string,
   subtitleDetail: string,
-  bills: PendingBillItem[]
+  bills: PendingBillItem[],
+  pdfStyle: ReportPdfStyle = "modern"
 ): Promise<string> {
   const safeLabel = label.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 32);
   const columns = buildBillExportCols();
@@ -159,6 +162,7 @@ async function exportPendingBills(
     title: `VB-G RAM-G Submitted & File Prep Pending Bills — ${label}`,
     subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear} | ${subtitleDetail} | Bills: ${bills.length}`,
     landscape: true,
+    style: pdfStyle,
     columns,
     rows,
     totals,
@@ -185,6 +189,7 @@ const PendingBillsModal: React.FC<PendingBillsModalProps> = ({
   onClose,
   onNotify,
 }) => {
+  const [pdfStyle, setPdfStyle] = usePdfStyle();
   const [search, setSearch] = useState("");
   const [sortRules, setSortRules] = useState<SortRule[]>([
     { key: "age_days", dir: "desc" },
@@ -240,7 +245,8 @@ const PendingBillsModal: React.FC<PendingBillsModalProps> = ({
         financialYear,
         title,
         subtitleDetail,
-        filtered
+        filtered,
+        pdfStyle
       );
       onNotify(`Downloaded ${format.toUpperCase()}: ${saved}`, "success");
     } catch (err) {
@@ -264,6 +270,7 @@ const PendingBillsModal: React.FC<PendingBillsModalProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <PdfStyleToggle value={pdfStyle} onChange={setPdfStyle} />
             <button
               type="button"
               onClick={() => void handleExport("excel")}
@@ -278,7 +285,7 @@ const PendingBillsModal: React.FC<PendingBillsModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 hover:bg-rose-800 text-white rounded-lg"
             >
               <FileText className="w-3.5 h-3.5" />
-              PDF (A4)
+              PDF
             </button>
             <button
               type="button"
@@ -401,6 +408,7 @@ export const VbgramgPendingAgingReportView: React.FC<{
   financialYear: string;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }> = ({ financialYear, onNotify }) => {
+  const [pdfStyle, setPdfStyle] = usePdfStyle();
   const [report, setReport] = useState<VbgramgGpStatusReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [minDays, setMinDays] = useState<number>(3);
@@ -601,6 +609,7 @@ export const VbgramgPendingAgingReportView: React.FC<{
         title: "VB-G RAM-G Submitted & File Prep Pending (GP-Wise Aging)",
         subtitle: `Financial Year: ${financialYear === "ALL" ? "All FYs" : financialYear} | ${subtitleDetail}`,
         landscape: true,
+        style: pdfStyle,
         columns,
         rows,
         totals: totalRow,
@@ -626,7 +635,8 @@ export const VbgramgPendingAgingReportView: React.FC<{
         financialYear,
         label,
         subtitleDetail,
-        bills
+        bills,
+        pdfStyle
       );
       onNotify(`Downloaded ${format.toUpperCase()}: ${saved}`, "success");
     } catch (err) {
@@ -636,19 +646,22 @@ export const VbgramgPendingAgingReportView: React.FC<{
 
   return (
     <div className="space-y-4">
-      {/* Header & Exports */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Modern Hero Banner */}
+      <div className="rounded-2xl bg-gradient-to-r from-navy-900 via-slate-800 to-rose-900 text-white p-5 shadow-md space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h3 className="text-base font-bold text-navy-900 flex items-center gap-2">
-              <Clock className="w-4 h-4 text-rose-600" />
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-rose-200 mb-2">
+              <Clock className="w-3 h-3" />
+              VB-G RAM-G · Pending Aging Alert
+            </div>
+            <h3 className="text-xl font-bold tracking-tight">
               VB-G RAM-G Submitted Bills — File Prep Pending Aging
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tracks active VB-G RAM-G bills in{" "}
-              <span className="font-semibold text-amber-700">Submitted</span> state with{" "}
-              <span className="font-semibold text-rose-700">File Preparation Pending</span>{" "}
-              for more than <span className="font-semibold">{includeRecent ? "0 (all)" : minDays}</span>{" "}
+            <p className="text-xs text-slate-200/90 mt-1">
+              Active VB-G RAM-G bills in{" "}
+              <span className="font-semibold text-amber-200">Submitted</span> state with{" "}
+              <span className="font-semibold text-rose-200">File Preparation Pending</span>{" "}
+              for more than <span className="font-semibold text-white">{includeRecent ? "0 (all)" : minDays}</span>{" "}
               day(s) from Bill Date.
             </p>
           </div>
@@ -656,16 +669,17 @@ export const VbgramgPendingAgingReportView: React.FC<{
             <button
               type="button"
               onClick={() => void loadData()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/25 rounded-lg"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               Refresh
             </button>
+            <PdfStyleToggle value={pdfStyle} onChange={setPdfStyle} darkBg />
             <button
               type="button"
               disabled={filteredGps.length === 0}
               onClick={() => void handleExportGpSummary("excel")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-lg shadow-sm"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               GP Summary Excel
@@ -674,7 +688,7 @@ export const VbgramgPendingAgingReportView: React.FC<{
               type="button"
               disabled={filteredGps.length === 0}
               onClick={() => void handleExportGpSummary("pdf")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white rounded-lg"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white rounded-lg shadow-sm"
             >
               <FileText className="w-3.5 h-3.5" />
               GP Summary PDF
@@ -685,7 +699,7 @@ export const VbgramgPendingAgingReportView: React.FC<{
               onClick={() =>
                 void handleExportBills("excel", "All_GPs", visibleBills)
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-emerald-700 text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 rounded-lg"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-white text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 rounded-lg"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               All Bills Excel ({visibleBills.length})
@@ -696,13 +710,47 @@ export const VbgramgPendingAgingReportView: React.FC<{
               onClick={() =>
                 void handleExportBills("pdf", "All_GPs", visibleBills)
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-rose-700 text-rose-800 hover:bg-rose-50 disabled:opacity-50 rounded-lg"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-white text-rose-800 hover:bg-rose-50 disabled:opacity-50 rounded-lg"
             >
               <FileText className="w-3.5 h-3.5" />
               All Bills PDF ({visibleBills.length})
             </button>
           </div>
         </div>
+
+        {/* Summary KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300">Affected GPs</div>
+            <div className="text-xl font-bold text-white mt-0.5">{filteredGps.length}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-200">Pending Bills</div>
+            <div className="text-xl font-bold text-amber-300 mt-0.5">
+              {totals.billCount}{" "}
+              <span className="text-xs font-normal text-amber-100">({totals.ftoCount} FTOs)</span>
+            </div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-rose-200">Pending Amount</div>
+            <div className="text-xl font-bold font-mono text-white mt-0.5">{formatINR(totals.amount)}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-200">Oldest Pending</div>
+            <div className="text-xl font-bold text-indigo-200 mt-0.5">
+              {totals.billCount > 0 ? `${totals.oldest} days` : "—"}
+              {totals.oldestDate && (
+                <span className="text-xs font-normal text-slate-300 ml-1.5">
+                  ({formatDateDDMMYYYY(totals.oldestDate)})
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Controls Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
 
         {/* Dynamic Age Threshold Controls (3, 4, 5, 6 ... maxAgeDays) */}
         <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center gap-3">
@@ -788,46 +836,6 @@ export const VbgramgPendingAgingReportView: React.FC<{
             >
               Show All (0+ d)
             </button>
-          </div>
-        </div>
-
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="text-[11px] font-semibold text-slate-500 uppercase">Affected GPs</div>
-            <div className="text-xl font-bold text-navy-900 mt-0.5">{filteredGps.length}</div>
-          </div>
-          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
-            <div className="text-[11px] font-semibold text-amber-800 uppercase">
-              Pending Bills
-            </div>
-            <div className="text-xl font-bold text-amber-900 mt-0.5">
-              {totals.billCount}{" "}
-              <span className="text-xs font-normal text-amber-700">
-                ({totals.ftoCount} FTOs)
-              </span>
-            </div>
-          </div>
-          <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3">
-            <div className="text-[11px] font-semibold text-rose-800 uppercase">
-              Pending Amount
-            </div>
-            <div className="text-xl font-bold font-mono text-rose-900 mt-0.5">
-              {formatINR(totals.amount)}
-            </div>
-          </div>
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3">
-            <div className="text-[11px] font-semibold text-indigo-800 uppercase">
-              Oldest Pending
-            </div>
-            <div className="text-xl font-bold text-indigo-900 mt-0.5">
-              {totals.billCount > 0 ? `${totals.oldest} days` : "—"}
-              {totals.oldestDate && (
-                <span className="text-xs font-normal text-indigo-700 ml-1.5">
-                  ({formatDateDDMMYYYY(totals.oldestDate)})
-                </span>
-              )}
-            </div>
           </div>
         </div>
 

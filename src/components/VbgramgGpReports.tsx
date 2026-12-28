@@ -3,17 +3,20 @@ import {
   CheckSquare,
   Download,
   Eye,
+  FileCheck2,
   FileSpreadsheet,
   FileText,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Square,
+  TableProperties,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
 import type {
   ReportPdfColumn,
+  ReportPdfStyle,
   VbgramgGpAllotmentExpReport,
   VbgramgGpAllotmentExpRow,
   VbgramgGpAllotmentItem,
@@ -23,6 +26,7 @@ import type {
   VbgramgGpStatusRow,
 } from "../types/wbifms";
 import { formatDateDDMMYYYY, formatINR } from "../utils/format";
+import { PdfStyleToggle, usePdfStyle } from "./PdfStyleToggle";
 import {
   ColumnFilterInput,
   matchesColumnFilter,
@@ -153,6 +157,7 @@ async function exportDynamicTable<R>(
     rows: R[];
     totalsRow?: R | null;
     landscape?: boolean;
+    pdfStyle?: ReportPdfStyle;
   }
 ): Promise<string> {
   const activeCols = opts.allColumns.filter((c) => opts.selectedKeys.includes(c.key));
@@ -173,6 +178,7 @@ async function exportDynamicTable<R>(
       title: opts.title,
       subtitle: opts.subtitle,
       landscape: opts.landscape ?? activeCols.length >= 6,
+      style: opts.pdfStyle ?? "classic",
       columns: pdfCols,
       rows: bodyRows,
       totals,
@@ -183,6 +189,7 @@ async function exportDynamicTable<R>(
     sheet_name: opts.sheetName,
     title: opts.title,
     subtitle: opts.subtitle,
+    landscape: opts.landscape ?? activeCols.length >= 6,
     columns: pdfCols,
     rows: bodyRows,
     totals,
@@ -210,6 +217,7 @@ const DrilldownModal: React.FC<DrilldownModalProps> = ({
   onClose,
   onNotify,
 }) => {
+  const [pdfStyle, setPdfStyle] = usePdfStyle();
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<string>("ALL");
   const [sortRules, setSortRules] = useState<SortRule[]>([]);
@@ -356,6 +364,7 @@ const DrilldownModal: React.FC<DrilldownModalProps> = ({
           selectedKeys: cols.map((c) => c.key),
           rows: filteredBills,
           landscape: true,
+          pdfStyle,
         });
       } else if (state.kind === "ftos") {
         const cols: ExportColumnDef<VbgramgGpFtoItem>[] = [
@@ -384,6 +393,7 @@ const DrilldownModal: React.FC<DrilldownModalProps> = ({
           selectedKeys: cols.map((c) => c.key),
           rows: filteredFtos,
           landscape: true,
+          pdfStyle,
         });
       } else {
         const cols: ExportColumnDef<VbgramgGpAllotmentItem>[] = [
@@ -411,6 +421,7 @@ const DrilldownModal: React.FC<DrilldownModalProps> = ({
           selectedKeys: cols.map((c) => c.key),
           rows: filteredAllots,
           landscape: true,
+          pdfStyle,
         });
       }
       onNotify(`Exported drilldown ${format.toUpperCase()}: ${saved}`, "success");
@@ -441,6 +452,7 @@ const DrilldownModal: React.FC<DrilldownModalProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <PdfStyleToggle value={pdfStyle} onChange={setPdfStyle} />
             <button
               type="button"
               onClick={() => void exportDrilldown("excel")}
@@ -455,7 +467,7 @@ const DrilldownModal: React.FC<DrilldownModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800"
             >
               <FileText className="w-3.5 h-3.5" />
-              Export PDF (A4)
+              Export PDF
             </button>
             <button
               type="button"
@@ -685,6 +697,7 @@ export const VbgramgGpAllotmentReportView: React.FC<{
   financialYear: string;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }> = ({ financialYear, onNotify }) => {
+  const [pdfStyle, setPdfStyle] = usePdfStyle();
   const [report, setReport] = useState<VbgramgGpAllotmentExpReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -695,20 +708,20 @@ export const VbgramgGpAllotmentReportView: React.FC<{
   const exportCols: ExportColumnDef<VbgramgGpAllotmentExpRow>[] = useMemo(
     () => [
       { key: "gp", label: "GP Name", align: "left", width: 1.5, getCell: (r) => r.gp_name, getTotal: () => "TOTAL" },
-      { key: "o_allot", label: "OTHERS Allotment", pdfLabel: "OTH Allot", align: "right", width: 1.0, getCell: (r) => fmtNum(r.others_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.others_allotted, 0)) },
-      { key: "o_exp", label: "OTHERS Exp.", pdfLabel: "OTH Exp", align: "right", width: 1.0, getCell: (r) => fmtNum(r.others_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.others_expenditure, 0)) },
-      { key: "o_bal", label: "OTHERS Unspent", pdfLabel: "OTH Bal", align: "right", width: 1.0, getCell: (r) => fmtNum(r.others_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.others_unspent, 0)) },
-      { key: "sc_allot", label: "SC Allotment", pdfLabel: "SC Allot", align: "right", width: 0.95, getCell: (r) => fmtNum(r.sc_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.sc_allotted, 0)) },
-      { key: "sc_exp", label: "SC Exp.", pdfLabel: "SC Exp", align: "right", width: 0.95, getCell: (r) => fmtNum(r.sc_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.sc_expenditure, 0)) },
-      { key: "sc_bal", label: "SC Unspent", pdfLabel: "SC Bal", align: "right", width: 0.95, getCell: (r) => fmtNum(r.sc_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.sc_unspent, 0)) },
-      { key: "st_allot", label: "ST Allotment", pdfLabel: "ST Allot", align: "right", width: 0.95, getCell: (r) => fmtNum(r.st_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.st_allotted, 0)) },
-      { key: "st_exp", label: "ST Exp.", pdfLabel: "ST Exp", align: "right", width: 0.95, getCell: (r) => fmtNum(r.st_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.st_expenditure, 0)) },
-      { key: "st_bal", label: "ST Unspent", pdfLabel: "ST Bal", align: "right", width: 0.95, getCell: (r) => fmtNum(r.st_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.st_unspent, 0)) },
-      { key: "t_allot", label: "Total Allotment", pdfLabel: "Tot Allot", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_allotted, 0)) },
-      { key: "t_exp", label: "Total Exp.", pdfLabel: "Tot Exp", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_expenditure, 0)) },
-      { key: "t_bal", label: "Total Unspent", pdfLabel: "Tot Bal", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_unspent, 0)) },
-      { key: "allots", label: "Allots", align: "right", width: 0.55, getCell: (r) => String(r.allotment_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.allotment_count, 0)) },
-      { key: "bills", label: "Bills", align: "right", width: 0.55, getCell: (r) => String(r.bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_count, 0)) },
+      { key: "o_allot", label: "OTHERS (101) Allotment", align: "right", width: 1.0, getCell: (r) => fmtNum(r.others_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.others_allotted, 0)) },
+      { key: "o_exp", label: "OTHERS (101) Expenditure", align: "right", width: 1.0, getCell: (r) => fmtNum(r.others_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.others_expenditure, 0)) },
+      { key: "o_bal", label: "OTHERS (101) Unspent", align: "right", width: 1.0, getCell: (r) => fmtNum(r.others_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.others_unspent, 0)) },
+      { key: "sc_allot", label: "SC (789) Allotment", align: "right", width: 0.95, getCell: (r) => fmtNum(r.sc_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.sc_allotted, 0)) },
+      { key: "sc_exp", label: "SC (789) Expenditure", align: "right", width: 0.95, getCell: (r) => fmtNum(r.sc_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.sc_expenditure, 0)) },
+      { key: "sc_bal", label: "SC (789) Unspent", align: "right", width: 0.95, getCell: (r) => fmtNum(r.sc_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.sc_unspent, 0)) },
+      { key: "st_allot", label: "ST (796) Allotment", align: "right", width: 0.95, getCell: (r) => fmtNum(r.st_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.st_allotted, 0)) },
+      { key: "st_exp", label: "ST (796) Expenditure", align: "right", width: 0.95, getCell: (r) => fmtNum(r.st_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.st_expenditure, 0)) },
+      { key: "st_bal", label: "ST (796) Unspent", align: "right", width: 0.95, getCell: (r) => fmtNum(r.st_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.st_unspent, 0)) },
+      { key: "t_allot", label: "Total Allotment", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_allotted), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_allotted, 0)) },
+      { key: "t_exp", label: "Total Expenditure", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_expenditure), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_expenditure, 0)) },
+      { key: "t_bal", label: "Total Unspent", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_unspent), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_unspent, 0)) },
+      { key: "allots", label: "Allotment Count", align: "right", width: 0.6, getCell: (r) => String(r.allotment_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.allotment_count, 0)) },
+      { key: "bills", label: "Bill Count", align: "right", width: 0.6, getCell: (r) => String(r.bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_count, 0)) },
     ],
     []
   );
@@ -808,6 +821,7 @@ export const VbgramgGpAllotmentReportView: React.FC<{
         selectedKeys: selectedCols,
         rows: rowsToUse,
         landscape: true,
+        pdfStyle,
       });
       onNotify(`Downloaded ${saved}`, "success");
     } catch (err) {
@@ -815,96 +829,128 @@ export const VbgramgGpAllotmentReportView: React.FC<{
     }
   };
 
+  const utilPct =
+    totals.total_allotted > 0
+      ? Math.min(100, Math.max(0, (totals.total_expenditure / totals.total_allotted) * 100))
+      : 0;
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-bold text-navy-900">
-            VB-G RAM-G GP-Wise Allotment, Expenditure &amp; Unspent Balance
-          </h3>
-          <p className="text-xs text-slate-500">
-            Category split: <span className="font-mono">OTHERS</span> (101) · <span className="font-mono">SC</span> (789) · <span className="font-mono">ST</span> (796) · Click any GP&apos;s Allots or Bills count to drill down.
-          </p>
+      {/* Modern Hero Header */}
+      <div className="rounded-2xl bg-gradient-to-r from-navy-900 via-slate-800 to-emerald-900 text-white p-5 shadow-md space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-emerald-200 mb-2">
+              <TableProperties className="w-3 h-3" />
+              VB-G RAM-G · Category Breakdown
+            </div>
+            <h3 className="text-xl font-bold tracking-tight">
+              VB-G RAM-G GP-Wise Allotment, Expenditure &amp; Unspent Balance
+            </h3>
+            <p className="text-xs text-slate-200/90 mt-1">
+              Split by <span className="font-semibold text-sky-200">OTHERS (101)</span> ·{" "}
+              <span className="font-semibold text-indigo-200">SC (789)</span> ·{" "}
+              <span className="font-semibold text-violet-200">ST (796)</span> · FY{" "}
+              <span className="font-mono font-semibold text-white">{financialYear}</span>. Click any GP&apos;s Allotments or Bills count to drill down.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/25 rounded-lg"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            <PdfStyleToggle value={pdfStyle} onChange={setPdfStyle} darkBg />
+            <button
+              type="button"
+              disabled={!report}
+              onClick={() => void handleExport("excel", false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg shadow-sm disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              disabled={!report}
+              onClick={() => void handleExport("pdf", false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white rounded-lg shadow-sm disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Export PDF
+            </button>
+            {isFiltered && report && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleExport("excel", true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white text-emerald-800 rounded-lg hover:bg-emerald-50"
+                >
+                  <Download className="w-3 h-3" />
+                  Filtered Excel ({filtered.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExport("pdf", true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white text-rose-800 rounded-lg hover:bg-rose-50"
+                >
+                  <Download className="w-3 h-3" />
+                  Filtered PDF ({filtered.length})
+                </button>
+              </>
+            )}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-          {report && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  setDrilldown({
-                    kind: "bills",
-                    gp: "ALL",
-                    rows: report.drilldown_bills,
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-lg hover:bg-indigo-100"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                All Bills ({report.drilldown_bills.length})
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setDrilldown({
-                    kind: "allotments",
-                    gp: "ALL",
-                    rows: report.drilldown_allotments,
-                  })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-teal-50 border border-teal-200 text-teal-800 rounded-lg hover:bg-teal-100"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                All Allotments ({report.drilldown_allotments.length})
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            disabled={!report}
-            onClick={() => void handleExport("excel", false)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Export Excel
-          </button>
-          <button
-            type="button"
-            disabled={!report}
-            onClick={() => void handleExport("pdf", false)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Export PDF (A4)
-          </button>
-          {isFiltered && report && (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleExport("excel", true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50"
-              >
-                <Download className="w-3 h-3" />
-                Filtered Excel ({filtered.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExport("pdf", true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50"
-              >
-                <Download className="w-3 h-3" />
-                Filtered PDF ({filtered.length})
-              </button>
-            </>
-          )}
+
+        {/* Executive KPI Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-sky-200">Total Allotment</div>
+            <div className="text-lg font-bold font-mono text-white mt-0.5">{formatINR(totals.total_allotted)}</div>
+            <div className="text-[11px] text-slate-300 mt-0.5">{totals.allotment_count} allotment(s) · {filtered.length} GPs</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-200">Total Expenditure</div>
+            <div className="text-lg font-bold font-mono text-white mt-0.5">{formatINR(totals.total_expenditure)}</div>
+            <div className="text-[11px] text-slate-300 mt-0.5">{totals.bill_count} active bill(s)</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-200">Total Unspent Balance</div>
+            <div className={`text-lg font-bold font-mono mt-0.5 ${totals.total_unspent < 0 ? "text-rose-300" : "text-emerald-300"}`}>
+              {formatINR(totals.total_unspent)}
+            </div>
+            <div className="text-[11px] text-slate-300 mt-0.5">Available across all categories</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-teal-200">
+              <span>Utilization</span>
+              <span className="font-mono text-white">{utilPct.toFixed(1)}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-white/20 overflow-hidden mt-2.5">
+              <div className="h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${utilPct}%` }} />
+            </div>
+            {report && (
+              <div className="flex items-center gap-2 mt-2">
+                <button
+                  type="button"
+                  onClick={() => setDrilldown({ kind: "bills", gp: "ALL", rows: report.drilldown_bills })}
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white"
+                >
+                  All Bills ({report.drilldown_bills.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrilldown({ kind: "allotments", gp: "ALL", rows: report.drilldown_allotments })}
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white"
+                >
+                  All Allotments ({report.drilldown_allotments.length})
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -914,8 +960,8 @@ export const VbgramgGpAllotmentReportView: React.FC<{
         onChange={setSelectedCols}
       />
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-3.5 border-b border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-3">
           <div className="relative w-72">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
@@ -923,7 +969,7 @@ export const VbgramgGpAllotmentReportView: React.FC<{
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search GP name..."
-              className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+              className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
             />
           </div>
           <MultiSortBar columns={sortColumns} rules={sortRules} onChange={setSortRules} />
@@ -931,39 +977,43 @@ export const VbgramgGpAllotmentReportView: React.FC<{
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
-            <thead className="bg-slate-50 text-slate-700 uppercase border-b border-slate-200">
-              <tr>
-                <th rowSpan={2} className="py-2 px-3 text-left border-r border-slate-200">GP Name</th>
-                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-200 bg-sky-50/70">
+            <thead className="text-white">
+              <tr className="bg-navy-900 uppercase text-[10.5px] tracking-wide">
+                <th rowSpan={2} className="sticky left-0 z-10 bg-navy-900 py-2.5 px-3 text-left border-r border-slate-700 min-w-[160px]">
+                  GP Name
+                </th>
+                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-700 bg-sky-800">
                   OTHERS (101)
                 </th>
-                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-200 bg-indigo-50/70">
+                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-700 bg-indigo-800">
                   SC (789)
                 </th>
-                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-200 bg-violet-50/70">
+                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-700 bg-violet-800">
                   ST (796)
                 </th>
-                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-200 bg-emerald-50/70">
-                  TOTAL
+                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-700 bg-emerald-800">
+                  TOTAL (ALL CATEGORIES)
                 </th>
-                <th rowSpan={2} className="py-2 px-2 text-center">Drilldown</th>
+                <th rowSpan={2} className="py-2.5 px-2.5 text-center bg-navy-900">
+                  View Details
+                </th>
               </tr>
-              <tr className="border-t border-slate-200 text-[11px]">
-                <th className="py-1.5 px-2 text-right">Allot</th>
-                <th className="py-1.5 px-2 text-right">Exp</th>
-                <th className="py-1.5 px-2 text-right border-r border-slate-200">Unspent</th>
-                <th className="py-1.5 px-2 text-right">Allot</th>
-                <th className="py-1.5 px-2 text-right">Exp</th>
-                <th className="py-1.5 px-2 text-right border-r border-slate-200">Unspent</th>
-                <th className="py-1.5 px-2 text-right">Allot</th>
-                <th className="py-1.5 px-2 text-right">Exp</th>
-                <th className="py-1.5 px-2 text-right border-r border-slate-200">Unspent</th>
-                <th className="py-1.5 px-2 text-right">Allot</th>
-                <th className="py-1.5 px-2 text-right">Exp</th>
-                <th className="py-1.5 px-2 text-right border-r border-slate-200">Unspent</th>
+              <tr className="bg-slate-800 border-t border-slate-700 text-[10.5px]">
+                <th className="py-1.5 px-2 text-right">Allotment</th>
+                <th className="py-1.5 px-2 text-right">Expenditure</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700">Unspent</th>
+                <th className="py-1.5 px-2 text-right">Allotment</th>
+                <th className="py-1.5 px-2 text-right">Expenditure</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700">Unspent</th>
+                <th className="py-1.5 px-2 text-right">Allotment</th>
+                <th className="py-1.5 px-2 text-right">Expenditure</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700">Unspent</th>
+                <th className="py-1.5 px-2 text-right">Allotment</th>
+                <th className="py-1.5 px-2 text-right">Expenditure</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700">Unspent</th>
               </tr>
-              <tr className="bg-slate-100/80 border-t border-slate-200">
-                <th className="py-1 px-2">
+              <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                <th className="sticky left-0 z-10 bg-slate-100 py-1 px-2 border-r border-slate-200">
                   <ColumnFilterInput value={gpFilter} onChange={setGpFilter} placeholder="Filter GP..." />
                 </th>
                 <th colSpan={13}></th>
@@ -973,7 +1023,7 @@ export const VbgramgGpAllotmentReportView: React.FC<{
               {loading ? (
                 <tr>
                   <td colSpan={14} className="py-10 text-center text-slate-400 font-sans">
-                    Loading GP-wise allotment & expenditure report...
+                    Loading GP-wise allotment &amp; expenditure report...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
@@ -984,9 +1034,9 @@ export const VbgramgGpAllotmentReportView: React.FC<{
                 </tr>
               ) : (
                 <>
-                  {filtered.map((r) => (
-                    <tr key={r.gp_name} className="hover:bg-slate-50">
-                      <td className="py-2 px-3 font-sans font-semibold text-navy-900 border-r border-slate-100">
+                  {filtered.map((r, i) => (
+                    <tr key={r.gp_name} className={`hover:bg-emerald-50/40 transition-colors ${i % 2 === 1 ? "bg-slate-50/70" : "bg-white"}`}>
+                      <td className={`sticky left-0 z-10 py-2 px-3 font-sans font-semibold text-navy-900 border-r border-slate-200 ${i % 2 === 1 ? "bg-slate-50" : "bg-white"}`}>
                         {r.gp_name}
                       </td>
                       <td className="py-2 px-2 text-right">{fmtNum(r.others_allotted)}</td>
@@ -1089,6 +1139,7 @@ export const VbgramgGpStatusReportView: React.FC<{
   financialYear: string;
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
 }> = ({ financialYear, onNotify }) => {
+  const [pdfStyle, setPdfStyle] = usePdfStyle();
   const [report, setReport] = useState<VbgramgGpStatusReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -1100,21 +1151,21 @@ export const VbgramgGpStatusReportView: React.FC<{
   const exportCols: ExportColumnDef<VbgramgGpStatusRow>[] = useMemo(
     () => [
       { key: "gp", label: "GP Name", align: "left", width: 1.5, getCell: (r) => r.gp_name, getTotal: () => "TOTAL" },
-      { key: "ftos", label: "No. of FTOs", pdfLabel: "FTOs", align: "right", width: 0.65, getCell: (r) => String(r.fto_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.fto_count, 0)) },
-      { key: "bills", label: "No. of Bills", pdfLabel: "Bills", align: "right", width: 0.65, getCell: (r) => String(r.bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_count, 0)) },
-      { key: "bill_amt", label: "Total Bill Amt", pdfLabel: "Bill Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.total_bill_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_bill_amount, 0)) },
-      { key: "sub_cnt", label: "Bills Submitted (No.)", pdfLabel: "Sub #", align: "right", width: 0.65, getCell: (r) => String(r.submitted_bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.submitted_bill_count, 0)) },
-      { key: "sub_amt", label: "Bills Submitted Amt", pdfLabel: "Sub Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.submitted_bill_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.submitted_bill_amount, 0)) },
-      { key: "pass_cnt", label: "Bills Passed (No.)", pdfLabel: "Pass #", align: "right", width: 0.65, getCell: (r) => String(r.passed_bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.passed_bill_count, 0)) },
-      { key: "pass_amt", label: "Bills Passed Amt", pdfLabel: "Pass Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.passed_bill_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.passed_bill_amount, 0)) },
-      { key: "fto_pend_cnt", label: "FTO Hard Copy Pending (No.)", pdfLabel: "FTO Pend #", align: "right", width: 0.7, getCell: (r) => String(r.fto_hard_copy_pending_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.fto_hard_copy_pending_count, 0)) },
-      { key: "fto_pend_amt", label: "FTO Hard Copy Pending Amt", pdfLabel: "FTO Pend Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.fto_hard_copy_pending_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.fto_hard_copy_pending_amount, 0)) },
-      { key: "bill_pend_cnt", label: "Bill Hard Copy Pending (No.)", pdfLabel: "Bill Pend #", align: "right", width: 0.7, getCell: (r) => String(r.bill_hard_copy_pending_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_hard_copy_pending_count, 0)) },
-      { key: "bill_pend_amt", label: "Bill Hard Copy Pending Amt", pdfLabel: "Bill Pend Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.bill_hard_copy_pending_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.bill_hard_copy_pending_amount, 0)) },
-      { key: "bill_rdy_cnt", label: "Bill Ready (Submitted + Done) (No.)", pdfLabel: "Ready #", align: "right", width: 0.7, getCell: (r) => String(r.bill_hard_copy_ready_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_hard_copy_ready_count, 0)) },
-      { key: "bill_rdy_amt", label: "Bill Ready (Submitted + Done) Amt", pdfLabel: "Ready Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.bill_hard_copy_ready_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.bill_hard_copy_ready_amount, 0)) },
-      { key: "send_cnt", label: "Bill Send Today (No.)", pdfLabel: "SendToday #", align: "right", width: 0.7, getCell: (r) => String(r.bill_send_today_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_send_today_count, 0)) },
-      { key: "send_amt", label: "Bill Send Today Amt", pdfLabel: "SendToday Amt", align: "right", width: 1.0, getCell: (r) => fmtNum(r.bill_send_today_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.bill_send_today_amount, 0)) },
+      { key: "ftos", label: "Total FTO Count", align: "right", width: 0.7, getCell: (r) => String(r.fto_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.fto_count, 0)) },
+      { key: "bills", label: "Total Bill Count", align: "right", width: 0.7, getCell: (r) => String(r.bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_count, 0)) },
+      { key: "bill_amt", label: "Total Bill Amount (Rs.)", align: "right", width: 1.05, getCell: (r) => fmtNum(r.total_bill_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.total_bill_amount, 0)) },
+      { key: "sub_cnt", label: "Submitted Bills (Count)", align: "right", width: 0.72, getCell: (r) => String(r.submitted_bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.submitted_bill_count, 0)) },
+      { key: "sub_amt", label: "Submitted Bills Amount (Rs.)", align: "right", width: 1.05, getCell: (r) => fmtNum(r.submitted_bill_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.submitted_bill_amount, 0)) },
+      { key: "pass_cnt", label: "Passed Bills (Count)", align: "right", width: 0.72, getCell: (r) => String(r.passed_bill_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.passed_bill_count, 0)) },
+      { key: "pass_amt", label: "Passed Bills Amount (Rs.)", align: "right", width: 1.05, getCell: (r) => fmtNum(r.passed_bill_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.passed_bill_amount, 0)) },
+      { key: "fto_pend_cnt", label: "FTO Hard Copy Pending (Count)", align: "right", width: 0.78, getCell: (r) => String(r.fto_hard_copy_pending_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.fto_hard_copy_pending_count, 0)) },
+      { key: "fto_pend_amt", label: "FTO Hard Copy Pending Amount (Rs.)", align: "right", width: 1.08, getCell: (r) => fmtNum(r.fto_hard_copy_pending_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.fto_hard_copy_pending_amount, 0)) },
+      { key: "bill_pend_cnt", label: "Bill Hard Copy Pending (Count)", align: "right", width: 0.78, getCell: (r) => String(r.bill_hard_copy_pending_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_hard_copy_pending_count, 0)) },
+      { key: "bill_pend_amt", label: "Bill Hard Copy Pending Amount (Rs.)", align: "right", width: 1.08, getCell: (r) => fmtNum(r.bill_hard_copy_pending_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.bill_hard_copy_pending_amount, 0)) },
+      { key: "bill_rdy_cnt", label: "Bill Hard Copy Ready — Submitted & Done (Count)", align: "right", width: 0.82, getCell: (r) => String(r.bill_hard_copy_ready_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_hard_copy_ready_count, 0)) },
+      { key: "bill_rdy_amt", label: "Bill Hard Copy Ready — Submitted & Done (Rs.)", align: "right", width: 1.1, getCell: (r) => fmtNum(r.bill_hard_copy_ready_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.bill_hard_copy_ready_amount, 0)) },
+      { key: "send_cnt", label: "Send Today Bills (Count)", align: "right", width: 0.75, getCell: (r) => String(r.bill_send_today_count), getTotal: (rows) => String(rows.reduce((s, r) => s + r.bill_send_today_count, 0)) },
+      { key: "send_amt", label: "Send Today Bills Amount (Rs.)", align: "right", width: 1.05, getCell: (r) => fmtNum(r.bill_send_today_amount), getTotal: (rows) => fmtNum(rows.reduce((s, r) => s + r.bill_send_today_amount, 0)) },
     ],
     []
   );
@@ -1220,6 +1271,7 @@ export const VbgramgGpStatusReportView: React.FC<{
         selectedKeys: selectedCols,
         rows: rowsToUse,
         landscape: true,
+        pdfStyle,
       });
       onNotify(`Downloaded ${saved}`, "success");
     } catch (err) {
@@ -1229,86 +1281,122 @@ export const VbgramgGpStatusReportView: React.FC<{
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-bold text-navy-900">
-            VB-G RAM-G GP-Wise FTO &amp; Bill Status / Hard Copy Report
-          </h3>
-          <p className="text-xs text-slate-500">
-            Customize columns before exporting to Excel or A4 PDF. Click any GP&apos;s Bills or FTOs button to inspect &amp; export lists.
-          </p>
+      {/* Modern Hero Banner */}
+      <div className="rounded-2xl bg-gradient-to-r from-navy-900 via-slate-800 to-indigo-900 text-white p-5 shadow-md space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-indigo-200 mb-2">
+              <FileCheck2 className="w-3 h-3" />
+              VB-G RAM-G · Workflow &amp; Hard Copy Status
+            </div>
+            <h3 className="text-xl font-bold tracking-tight">
+              VB-G RAM-G GP-Wise FTO &amp; Bill Status / Hard Copy Report
+            </h3>
+            <p className="text-xs text-slate-200/90 mt-1">
+              Clear grouped counts &amp; amounts across Submitted, Passed, Hard Copy Pending, Ready &amp; Send Today · FY{" "}
+              <span className="font-mono font-semibold text-white">{financialYear}</span> (excludes rejected bills).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/25 rounded-lg"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+            <PdfStyleToggle value={pdfStyle} onChange={setPdfStyle} darkBg />
+            <button
+              type="button"
+              disabled={!report}
+              onClick={() => void handleExport("excel", false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg shadow-sm disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              disabled={!report}
+              onClick={() => void handleExport("pdf", false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white rounded-lg shadow-sm disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Export PDF
+            </button>
+            {isFiltered && report && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleExport("excel", true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white text-emerald-800 rounded-lg hover:bg-emerald-50"
+                >
+                  <Download className="w-3 h-3" />
+                  Filtered Excel ({filtered.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExport("pdf", true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white text-rose-800 rounded-lg hover:bg-rose-50"
+                >
+                  <Download className="w-3 h-3" />
+                  Filtered PDF ({filtered.length})
+                </button>
+              </>
+            )}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-          {report && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  setDrilldown({ kind: "bills", gp: "ALL", rows: report.drilldown_bills })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-lg hover:bg-indigo-100"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                View All Bills ({report.drilldown_bills.length})
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setDrilldown({ kind: "ftos", gp: "ALL", rows: report.drilldown_ftos })
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-teal-50 border border-teal-200 text-teal-800 rounded-lg hover:bg-teal-100"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                View All FTOs ({report.drilldown_ftos.length})
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            disabled={!report}
-            onClick={() => void handleExport("excel", false)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Export Excel
-          </button>
-          <button
-            type="button"
-            disabled={!report}
-            onClick={() => void handleExport("pdf", false)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-lg hover:bg-rose-800"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Export PDF (A4)
-          </button>
-          {isFiltered && report && (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleExport("excel", true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-emerald-700 text-emerald-800 rounded-lg hover:bg-emerald-50"
-              >
-                <Download className="w-3 h-3" />
-                Filtered Excel ({filtered.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExport("pdf", true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-rose-700 text-rose-800 rounded-lg hover:bg-rose-50"
-              >
-                <Download className="w-3 h-3" />
-                Filtered PDF ({filtered.length})
-              </button>
-            </>
-          )}
+
+        {/* Executive KPI Cards */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-1">
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase text-slate-300">Total FTOs / Bills</div>
+            <div className="text-lg font-bold font-mono text-white mt-0.5">{totals.fto_count} / {totals.bill_count}</div>
+            <div className="text-[10.5px] font-mono text-slate-300 truncate">{formatINR(totals.total_bill_amount)}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase text-indigo-200">Submitted Bills</div>
+            <div className="text-lg font-bold font-mono text-white mt-0.5">{totals.submitted_bill_count}</div>
+            <div className="text-[10.5px] font-mono text-indigo-200 truncate">{formatINR(totals.submitted_bill_amount)}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase text-emerald-200">Passed Bills</div>
+            <div className="text-lg font-bold font-mono text-emerald-300 mt-0.5">{totals.passed_bill_count}</div>
+            <div className="text-[10.5px] font-mono text-emerald-200 truncate">{formatINR(totals.passed_bill_amount)}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase text-amber-200">FTO HC Pending</div>
+            <div className="text-lg font-bold font-mono text-amber-300 mt-0.5">{totals.fto_hard_copy_pending_count}</div>
+            <div className="text-[10.5px] font-mono text-amber-200 truncate">{formatINR(totals.fto_hard_copy_pending_amount)}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase text-rose-200">Bill HC Pending</div>
+            <div className="text-lg font-bold font-mono text-rose-300 mt-0.5">{totals.bill_hard_copy_pending_count}</div>
+            <div className="text-[10.5px] font-mono text-rose-200 truncate">{formatINR(totals.bill_hard_copy_pending_amount)}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
+            <div className="text-[10px] font-bold uppercase text-teal-200">Ready / Send Today</div>
+            <div className="text-lg font-bold font-mono text-teal-200 mt-0.5">{totals.bill_hard_copy_ready_count} / {totals.bill_send_today_count}</div>
+            {report && (
+              <div className="flex items-center gap-1.5 mt-1">
+                <button
+                  type="button"
+                  onClick={() => setDrilldown({ kind: "bills", gp: "ALL", rows: report.drilldown_bills })}
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white"
+                >
+                  All Bills
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrilldown({ kind: "ftos", gp: "ALL", rows: report.drilldown_ftos })}
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white"
+                >
+                  All FTOs
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1318,8 +1406,8 @@ export const VbgramgGpStatusReportView: React.FC<{
         onChange={setSelectedCols}
       />
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-3 border-b border-slate-200 space-y-2">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-3.5 border-b border-slate-200 bg-slate-50/60 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {[
@@ -1332,10 +1420,10 @@ export const VbgramgGpStatusReportView: React.FC<{
                   key={val}
                   type="button"
                   onClick={() => setQuickFilter(val as typeof quickFilter)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium border ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
                     quickFilter === val
-                      ? "bg-indigo-600 text-white border-indigo-600"
-                      : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                      ? "bg-indigo-700 text-white border-indigo-700"
+                      : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
                   }`}
                 >
                   {lbl}
@@ -1349,7 +1437,7 @@ export const VbgramgGpStatusReportView: React.FC<{
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search GP name..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
               />
             </div>
           </div>
@@ -1358,28 +1446,55 @@ export const VbgramgGpStatusReportView: React.FC<{
 
         <div className="overflow-x-auto">
           <table className="w-full text-[11px]">
-            <thead className="bg-slate-50 text-slate-700 uppercase border-b border-slate-200">
-              <tr>
-                <th className="py-2 px-2.5 text-left">GP Name</th>
-                <th className="py-2 px-1.5 text-right">FTOs</th>
-                <th className="py-2 px-1.5 text-right">Bills</th>
-                <th className="py-2 px-1.5 text-right">Total Amt</th>
-                <th className="py-2 px-1.5 text-right">Sub #</th>
-                <th className="py-2 px-1.5 text-right">Sub Amt</th>
-                <th className="py-2 px-1.5 text-right">Pass #</th>
-                <th className="py-2 px-1.5 text-right">Pass Amt</th>
-                <th className="py-2 px-1.5 text-right">FTO Pend #</th>
-                <th className="py-2 px-1.5 text-right">FTO Pend Amt</th>
-                <th className="py-2 px-1.5 text-right">Bill Pend #</th>
-                <th className="py-2 px-1.5 text-right">Bill Pend Amt</th>
-                <th className="py-2 px-1.5 text-right">Ready #</th>
-                <th className="py-2 px-1.5 text-right">Ready Amt</th>
-                <th className="py-2 px-1.5 text-right">SendToday #</th>
-                <th className="py-2 px-1.5 text-right">SendToday Amt</th>
-                <th className="py-2 px-2 text-center">View Lists</th>
+            <thead className="text-white">
+              <tr className="bg-navy-900 uppercase text-[10px] tracking-wide">
+                <th rowSpan={2} className="sticky left-0 z-10 bg-navy-900 py-2.5 px-3 text-left border-r border-slate-700 min-w-[155px]">
+                  GP Name
+                </th>
+                <th colSpan={3} className="py-1.5 px-2 text-center border-r border-slate-700 bg-slate-700">
+                  Overall Volume
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center border-r border-slate-700 bg-indigo-800">
+                  Submitted Bills
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center border-r border-slate-700 bg-emerald-800">
+                  Passed Bills
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center border-r border-slate-700 bg-amber-700">
+                  FTO Hard Copy Pending
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center border-r border-slate-700 bg-rose-800">
+                  Bill Hard Copy Pending
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center border-r border-slate-700 bg-teal-800">
+                  Hard Copy Ready (Sub + Done)
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center border-r border-slate-700 bg-sky-800">
+                  Send Today
+                </th>
+                <th rowSpan={2} className="py-2.5 px-2.5 text-center bg-navy-900 whitespace-nowrap">
+                  View Lists
+                </th>
               </tr>
-              <tr className="bg-slate-100/80 border-t border-slate-200">
-                <th className="py-1 px-2">
+              <tr className="bg-slate-800 border-t border-slate-700 text-[10.5px]">
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">FTO Count</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Bill Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Total Amount (₹)</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Amount (₹)</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Amount (₹)</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Amount (₹)</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Amount (₹)</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Amount (₹)</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Count</th>
+                <th className="py-1.5 px-2 text-right border-r border-slate-700 whitespace-nowrap">Amount (₹)</th>
+              </tr>
+              <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                <th className="sticky left-0 z-10 bg-slate-100 py-1 px-2 border-r border-slate-200">
                   <ColumnFilterInput value={gpFilter} onChange={setGpFilter} placeholder="Filter GP..." />
                 </th>
                 <th colSpan={16}></th>
@@ -1400,9 +1515,11 @@ export const VbgramgGpStatusReportView: React.FC<{
                 </tr>
               ) : (
                 <>
-                  {filtered.map((r) => (
-                    <tr key={r.gp_name} className="hover:bg-slate-50">
-                      <td className="py-2 px-2.5 font-sans font-semibold text-navy-900">{r.gp_name}</td>
+                  {filtered.map((r, i) => (
+                    <tr key={r.gp_name} className={`hover:bg-indigo-50/40 transition-colors ${i % 2 === 1 ? "bg-slate-50/70" : "bg-white"}`}>
+                      <td className={`sticky left-0 z-10 py-2 px-3 font-sans font-semibold text-navy-900 border-r border-slate-200 ${i % 2 === 1 ? "bg-slate-50" : "bg-white"}`}>
+                        {r.gp_name}
+                      </td>
                       <td className="py-2 px-1.5 text-right">{r.fto_count}</td>
                       <td className="py-2 px-1.5 text-right">{r.bill_count}</td>
                       <td className="py-2 px-1.5 text-right font-semibold">{fmtNum(r.total_bill_amount)}</td>

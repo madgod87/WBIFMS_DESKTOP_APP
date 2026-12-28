@@ -678,6 +678,8 @@ pub struct ReportPdfRequest {
     pub subtitle: String,
     #[serde(default)]
     pub landscape: bool,
+    #[serde(default)]
+    pub style: String,
     pub columns: Vec<ReportPdfColumn>,
     pub rows: Vec<Vec<String>>,
     #[serde(default)]

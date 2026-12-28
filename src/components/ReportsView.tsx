@@ -928,10 +928,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     },
     {
       id: "challan-quarterly",
-      title: "6. Quarterly TDS / GST Challans",
+      title: "6. Bills with Deductions & TDS / GST Challans",
       subtitle:
-        "Track quarterly IT, Labour CESS, CGST, SGST, SD, and By Transfer deductions vs. deposited Treasury GRN / challans (24Q / 26Q / GSTR-7).",
-      badge: "TDS / GST",
+        "Point-of-view list of every bill with IT, Labour CESS, CGST, SGST, SD, or By-Transfer deductions, plus optional quarterly GRN / challan tracking.",
+      badge: "Deductions & Challans",
       icon: <FileText className="w-5 h-5 text-indigo-700" />,
       accent: "border-indigo-200 hover:border-indigo-400 bg-indigo-50/35",
     },
@@ -1191,7 +1191,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               : "text-slate-600 hover:bg-slate-100"
           }`}
         >
-          TDS / GST Challans
+          <FileText className="w-3.5 h-3.5" />
+          Bills with Deductions &amp; Challans
         </button>
         <button
           type="button"

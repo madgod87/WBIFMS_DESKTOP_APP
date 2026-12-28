@@ -233,7 +233,41 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
     }));
   };
 
-  const newCandidateCount = Object.keys(newDrafts).length;
+  const newCandidateKeys = Object.keys(newDrafts);
+  const newCandidateCount = newCandidateKeys.length;
+  const allNewSelected =
+    newCandidateCount > 0 && newCandidateKeys.every((k) => newDrafts[k]?.enabled);
+  const selectedNewCount = newCandidateKeys.filter((k) => newDrafts[k]?.enabled).length;
+
+  const toggleAllNew = (enabled: boolean) => {
+    setNewDrafts((prev) => {
+      const next: Record<string, EditableNewAllotment> = {};
+      for (const [k, d] of Object.entries(prev)) {
+        next[k] = { ...d, enabled };
+      }
+      return next;
+    });
+  };
+
+  const toggleAllMatched = (enabled: boolean) => {
+    if (!preview) return;
+    setSelectedLinks((prev) => {
+      const next = { ...prev };
+      for (const f of preview.files) {
+        for (const m of f.matches) {
+          if (enabled && m.already_has_pdf && !overwriteExisting) continue;
+          next[linkKey(f.filename, m.allotment_key)] = enabled;
+        }
+      }
+      return next;
+    });
+  };
+
+  const visibleNewKeys = visibleFiles
+    .filter((f) => newDrafts[f.filename])
+    .map((f) => f.filename);
+  const allVisibleNewSelected =
+    visibleNewKeys.length > 0 && visibleNewKeys.every((k) => newDrafts[k]?.enabled);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
@@ -484,13 +518,85 @@ export const AllotmentPdfAutoAttachModal: React.FC<AllotmentPdfAutoAttachModalPr
               </div>
 
               {/* Preview Table */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  {newCandidateCount > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => toggleAllNew(!allNewSelected)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold border transition-colors ${
+                          allNewSelected
+                            ? "bg-indigo-700 text-white border-indigo-700 hover:bg-indigo-800"
+                            : "bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          readOnly
+                          checked={allNewSelected}
+                          className="pointer-events-none"
+                        />
+                        {allNewSelected
+                          ? `Deselect All New (${newCandidateCount})`
+                          : `Select All New (${newCandidateCount})`}
+                      </button>
+                      <span className="text-[11px] text-slate-500">
+                        {selectedNewCount} of {newCandidateCount} new allotment(s) selected
+                      </span>
+                    </>
+                  )}
+                  {preview.matched_files > 0 && (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleAllMatched(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 font-semibold text-[11px]"
+                      >
+                        Select All Matched
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleAllMatched(false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white text-slate-600 border border-slate-300 hover:bg-slate-100 font-medium text-[11px]"
+                      >
+                        Clear Matched
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 border-b text-slate-600 uppercase">
                     <tr>
                       <th className="py-2 px-3 text-left">PDF File</th>
                       <th className="py-2 px-3 text-left">Status</th>
-                      <th className="py-2 px-3 text-left">Matched Row(s) / New Allotment Review</th>
+                      <th className="py-2 px-3 text-left">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Matched Row(s) / New Allotment Review</span>
+                          {visibleNewKeys.length > 0 && (
+                            <label className="inline-flex items-center gap-1.5 text-[10px] font-bold normal-case text-indigo-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={allVisibleNewSelected}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setNewDrafts((prev) => {
+                                    const next = { ...prev };
+                                    for (const k of visibleNewKeys) {
+                                      if (next[k]) next[k] = { ...next[k], enabled: checked };
+                                    }
+                                    return next;
+                                  });
+                                }}
+                              />
+                              Select all shown ({visibleNewKeys.length})
+                            </label>
+                          )}
+                        </div>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

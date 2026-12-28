@@ -519,11 +519,14 @@ export interface ReportPdfColumn {
   width?: number;
 }
 
+export type ReportPdfStyle = "modern" | "classic";
+
 export interface ReportPdfRequest {
   filename_prefix: string;
   title: string;
   subtitle: string;
   landscape?: boolean;
+  style?: ReportPdfStyle;
   columns: ReportPdfColumn[];
   rows: string[][];
   totals?: string[] | null;
@@ -534,6 +537,7 @@ export interface ReportExcelRequest {
   sheet_name: string;
   title: string;
   subtitle: string;
+  landscape?: boolean;
   columns: ReportPdfColumn[];
   rows: string[][];
   totals?: string[] | null;

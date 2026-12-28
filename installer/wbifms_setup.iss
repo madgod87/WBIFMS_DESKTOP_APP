@@ -4,7 +4,7 @@
 ; and are automatically backed up before upgrading and NEVER overwritten!
 
 #define MyAppName "WBIFMS Bill & Allotment Manager"
-#define MyAppVersion "1.4.7"
+#define MyAppVersion "1.4.9"
 #define MyAppPublisher "madgod87"
 #define MyAppExeName "wbifms-desktop.exe"
 #define MyAppUserModelId "gov.wb.wbifms.desktop"
