@@ -127,6 +127,18 @@ export function matchesColumnFilter(
   return str.includes(query.toLowerCase());
 }
 
+/**
+ * Matches if any of the provided cell values match the column filter query.
+ */
+export function matchesAnyColumnFilter(
+  values: readonly (string | number | null | undefined)[],
+  rawQuery: string | undefined
+): boolean {
+  const query = (rawQuery ?? "").trim();
+  if (!query) return true;
+  return values.some((value) => matchesColumnFilter(value, query));
+}
+
 export function paginateRows<T>(
   rows: T[],
   page: number,

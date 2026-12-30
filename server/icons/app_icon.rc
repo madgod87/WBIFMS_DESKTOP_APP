@@ -1,8 +1,8 @@
 1 ICON "app_icon.ico"
 
 1 VERSIONINFO
-FILEVERSION     1,4,13,0
-PRODUCTVERSION  1,4,13,0
+FILEVERSION     1,4,14,0
+PRODUCTVERSION  1,4,14,0
 FILEOS          0x00040004
 FILETYPE        0x00000001
 BEGIN
@@ -12,12 +12,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "madgod87\0"
             VALUE "FileDescription",  "WBIFMS Bill & Allotment Manager\0"
-            VALUE "FileVersion",      "1.4.13.0\0"
+            VALUE "FileVersion",      "1.4.14.0\0"
             VALUE "InternalName",     "wbifms-desktop\0"
             VALUE "LegalCopyright",   "WBIFMS Office Automation\0"
             VALUE "OriginalFilename", "wbifms-desktop.exe\0"
             VALUE "ProductName",      "WBIFMS Bill & Allotment Manager\0"
-            VALUE "ProductVersion",   "1.4.13.0\0"
+            VALUE "ProductVersion",   "1.4.14.0\0"
         END
     END
     BLOCK "VarFileInfo"

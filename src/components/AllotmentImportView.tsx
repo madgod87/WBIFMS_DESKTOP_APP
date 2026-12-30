@@ -33,6 +33,7 @@ import {
 } from "../utils/format";
 import {
   ColumnFilterInput,
+  matchesAnyColumnFilter,
   matchesColumnFilter,
   MultiSortBar,
   PageSizeOption,
@@ -97,7 +98,6 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     agency: "",
     hoa: "",
     date: "",
-    memo: "",
     net: "",
     billed: "",
     remaining: "",
@@ -150,7 +150,7 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
       (a.allotment_type || "").toLowerCase().includes(q) ||
       a.agency_name.toLowerCase().includes(q) ||
       a.hoa_accounting.toLowerCase().includes(q) ||
-      a.memo_no.toLowerCase().includes(q) ||
+      (a.memo_no || "").toLowerCase().includes(q) ||
       (a.remarks || "").toLowerCase().includes(q);
     const typeNorm = (a.allotment_type || "").trim().toUpperCase();
     const typeFilterMatch =
@@ -161,11 +161,10 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
     return (
       globalMatch &&
       typeFilterMatch &&
-      matchesColumnFilter(a.wbifms_allotment_id, colFilters.id) &&
+      matchesAnyColumnFilter([a.wbifms_allotment_id, a.memo_no], colFilters.id) &&
       matchesColumnFilter(a.agency_name, colFilters.agency) &&
       matchesColumnFilter(a.hoa_accounting, colFilters.hoa) &&
       matchesColumnFilter(a.allotment_date, colFilters.date) &&
-      matchesColumnFilter(a.memo_no, colFilters.memo) &&
       matchesColumnFilter(a.net_allotted, colFilters.net) &&
       matchesColumnFilter(a.total_billed, colFilters.billed) &&
       matchesColumnFilter(a.remaining_balance, colFilters.remaining) &&
@@ -1209,7 +1208,6 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
               agency: "",
               hoa: "",
               date: "",
-              memo: "",
               net: "",
               billed: "",
               remaining: "",

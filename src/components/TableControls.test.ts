@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  matchesAnyColumnFilter,
   matchesColumnFilter,
   paginateRows,
   sortRowsMultiLayer,
@@ -23,6 +24,17 @@ describe("matchesColumnFilter", () => {
     expect(matchesColumnFilter(1500, "<=1500")).toBe(true);
     expect(matchesColumnFilter(2500.001, "=2500")).toBe(true);
     expect(matchesColumnFilter(1234.5, "1234.50")).toBe(true);
+  });
+});
+
+describe("matchesAnyColumnFilter", () => {
+  it("matches across allotment ID and memo number", () => {
+    expect(matchesAnyColumnFilter(["202600123", "732/ICD(N)"], "")).toBe(true);
+    expect(matchesAnyColumnFilter(["202600123", "732/ICD(N)"], "00123")).toBe(true);
+    expect(matchesAnyColumnFilter(["202600123", "732/ICD(N)"], "732/icd")).toBe(true);
+    expect(matchesAnyColumnFilter(["202600123", "70 (9)"], "(9)")).toBe(true);
+    expect(matchesAnyColumnFilter(["202600123", ""], "732")).toBe(false);
+    expect(matchesAnyColumnFilter(["202600123", null], "memo")).toBe(false);
   });
 });
 
