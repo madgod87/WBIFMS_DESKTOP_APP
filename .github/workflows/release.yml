@@ -253,7 +253,7 @@ jobs:
           MAIN_ACT=$(find src-tauri/gen/android/app/src/main -name "MainActivity.kt" | head -n 1)
           if [ -n "$MAIN_ACT" ]; then
             PKG_LINE=$(grep -m1 '^package ' "$MAIN_ACT")
-            PKG_NAME=$(echo "$PKG_LINE" | awk '{print $2}')
+            PKG_NAME=$(echo "$PKG_LINE" | awk '{print $2}' | tr -d '`')
             printf '%s\n\n' "$PKG_LINE" > "$MAIN_ACT"
             cat >> "$MAIN_ACT" <<'KT'
           import android.app.Activity
