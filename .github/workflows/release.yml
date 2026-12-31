@@ -535,6 +535,7 @@ jobs:
             echo "Patched $MAIN_ACT with safe insets and WbifmsAndroidBridge."
 
             PROGUARD="src-tauri/gen/android/app/proguard-rules.pro"
+            printf '\n\n' >> "$PROGUARD"
             cat >> "$PROGUARD" <<PRO
           -keepclassmembers class * {
               @android.webkit.JavascriptInterface <methods>;
