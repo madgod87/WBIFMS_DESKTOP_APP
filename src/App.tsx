@@ -353,9 +353,12 @@ export default function App() {
   const handleCompileTypstFromModal = async (billId: number) => {
     try {
       const res = await api.generateSanctionPdf(billId);
-      notify(res.message, res.typst_used ? "success" : "info");
       if (res.typst_used) {
+        notify(res.message, "success");
         await api.downloadSanctionPdf(billId);
+      } else {
+        await api.downloadSanctionPdf(billId);
+        notify("Offline A4 PDF generated and ready.", "success");
       }
     } catch (err) {
       notify(String(err), "error");

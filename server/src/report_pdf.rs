@@ -526,10 +526,9 @@ pub fn generate_report_pdf_bytes(
     if req.columns.is_empty() {
         return Err("Select at least one column before exporting PDF.".into());
     }
-    let typst_bin = resolve_typst_binary(&settings.typst_binary_path).ok_or_else(|| {
-        "Typst compiler was not found. Keep typst.exe beside wbifms-desktop.exe or set its path in Settings."
-            .to_string()
-    })?;
+    let Some(typst_bin) = resolve_typst_binary(&settings.typst_binary_path) else {
+        return Ok(crate::pure_pdf::render_report_pdf(req, settings));
+    };
 
     let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
     let staging_dir = std::env::temp_dir().join(format!("wbifms_report_pdf_{}", stamp));
@@ -885,10 +884,9 @@ pub fn generate_multi_section_pdf_bytes(
     if req.sections.is_empty() {
         return Err("Provide at least one section before exporting PDF.".into());
     }
-    let typst_bin = resolve_typst_binary(&settings.typst_binary_path).ok_or_else(|| {
-        "Typst compiler was not found. Keep typst.exe beside wbifms-desktop.exe or set its path in Settings."
-            .to_string()
-    })?;
+    let Some(typst_bin) = resolve_typst_binary(&settings.typst_binary_path) else {
+        return Ok(crate::pure_pdf::render_multi_section_pdf(req, settings));
+    };
 
     let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
     let staging_dir = std::env::temp_dir().join(format!("wbifms_multi_pdf_{}", stamp));

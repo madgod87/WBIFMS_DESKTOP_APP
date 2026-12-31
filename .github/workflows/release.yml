@@ -249,54 +249,302 @@ jobs:
             sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
           fi
 
-          # Fix Android 15/16 edge-to-edge overlap with status bar, nav bar, display cutouts, and IME keyboard
+          # Fix Android 15/16/17 edge-to-edge overlap safely (no crash) + add native PDF/Download/Print JS bridge
           MAIN_ACT=$(find src-tauri/gen/android/app/src/main -name "MainActivity.kt" | head -n 1)
           if [ -n "$MAIN_ACT" ]; then
             PKG_LINE=$(grep -m1 '^package ' "$MAIN_ACT")
-            cat > "$MAIN_ACT" <<EOF
-          ${PKG_LINE}
-
+            PKG_NAME=$(echo "$PKG_LINE" | awk '{print $2}')
+            printf '%s\n\n' "$PKG_LINE" > "$MAIN_ACT"
+            cat >> "$MAIN_ACT" <<'KT'
+          import android.app.Activity
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
           import android.graphics.Color
+          import android.net.Uri
+          import android.os.Build
           import android.os.Bundle
+          import android.os.Environment
+          import android.print.PrintAttributes
+          import android.print.PrintManager
+          import android.provider.MediaStore
+          import android.util.Base64
           import android.view.View
+          import android.webkit.DownloadListener
+          import android.webkit.JavascriptInterface
+          import android.webkit.URLUtil
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.Toast
           import androidx.core.view.ViewCompat
           import androidx.core.view.WindowCompat
           import androidx.core.view.WindowInsetsCompat
           import androidx.core.view.WindowInsetsControllerCompat
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.io.PrintWriter
+          import java.io.StringWriter
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          private fun sanitizeFilename(raw: String): String {
+            val cleaned = raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('_', ' ')
+            return if (cleaned.isEmpty()) "wbifms_download.pdf" else cleaned.take(120)
+          }
+
+          private fun saveBytesToDownloads(
+            context: Context,
+            bytes: ByteArray,
+            rawFilename: String,
+            mimeType: String
+          ): Pair<String, Uri?> {
+            val filename = sanitizeFilename(rawFilename)
+            val safeMime = if (mimeType.isBlank()) "application/octet-stream" else mimeType
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              val resolver = context.contentResolver
+              val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/WBIFMS")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+              }
+              val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore returned null URI")
+              resolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+              } ?: throw IllegalStateException("Could not open download output stream")
+              values.clear()
+              values.put(MediaStore.Downloads.IS_PENDING, 0)
+              resolver.update(uri, values, null, null)
+              return Pair("Downloads/WBIFMS/$filename", uri)
+            } else {
+              val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+              val dir = File(baseDir, "WBIFMS")
+              if (!dir.exists()) dir.mkdirs()
+              val outFile = File(dir, filename)
+              FileOutputStream(outFile).use { it.write(bytes) }
+              return Pair(outFile.absolutePath, null)
+            }
+          }
+
+          class WbifmsAndroidBridge(
+            private val activity: Activity,
+            private val hostWebView: WebView
+          ) {
+            private var printWebView: WebView? = null
+
+            private fun saveImpl(base64Data: String, filename: String, mimeType: String, openAfter: Boolean): String {
+              return try {
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                val (displayPath, uri) = saveBytesToDownloads(activity, bytes, filename, mimeType)
+                activity.runOnUiThread {
+                  try {
+                    Toast.makeText(activity, "Saved: $displayPath", Toast.LENGTH_LONG).show()
+                    if (openAfter && uri != null) {
+                      val safeMime = if (mimeType.isBlank()) "application/pdf" else mimeType
+                      val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, safeMime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                      }
+                      activity.startActivity(Intent.createChooser(intent, "Open $filename"))
+                    }
+                  } catch (_: Throwable) {
+                    // File is already saved; silently skip if no viewer app is installed.
+                  }
+                }
+                JSONObject().put("ok", true).put("saved", displayPath).toString()
+              } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("error", e.message ?: "Failed saving file").toString()
+              }
+            }
+
+            @JavascriptInterface
+            fun saveBase64File(base64Data: String, filename: String, mimeType: String): String {
+              return saveImpl(base64Data, filename, mimeType, false)
+            }
+
+            @JavascriptInterface
+            fun saveAndOpenBase64File(base64Data: String, filename: String, mimeType: String): String {
+              return saveImpl(base64Data, filename, mimeType, true)
+            }
+
+            @JavascriptInterface
+            fun printCurrentPage(jobName: String): String {
+              return try {
+                val cleanJob = sanitizeFilename(jobName.ifBlank { "WBIFMS_Document" })
+                activity.runOnUiThread {
+                  try {
+                    val pm = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return@runOnUiThread
+                    val adapter = hostWebView.createPrintDocumentAdapter(cleanJob)
+                    val attrs = PrintAttributes.Builder()
+                      .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                      .build()
+                    pm.print(cleanJob, adapter, attrs)
+                  } catch (t: Throwable) {
+                    Toast.makeText(activity, "Print error: ${t.message}", Toast.LENGTH_LONG).show()
+                  }
+                }
+                JSONObject().put("ok", true).toString()
+              } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("error", e.message ?: "Print failed").toString()
+              }
+            }
+
+            @JavascriptInterface
+            fun printHtml(html: String, jobName: String): String {
+              return try {
+                val cleanJob = sanitizeFilename(jobName.ifBlank { "WBIFMS_Document" })
+                activity.runOnUiThread {
+                  try {
+                    val wv = WebView(activity)
+                    wv.settings.javaScriptEnabled = false
+                    wv.settings.allowFileAccess = false
+                    wv.webViewClient = object : WebViewClient() {
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                        try {
+                          val pm = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+                          val adapter = wv.createPrintDocumentAdapter(cleanJob)
+                          val attrs = PrintAttributes.Builder()
+                            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                            .build()
+                          pm.print(cleanJob, adapter, attrs)
+                        } catch (t: Throwable) {
+                          Toast.makeText(activity, "Print error: ${t.message}", Toast.LENGTH_LONG).show()
+                        }
+                      }
+                    }
+                    printWebView = wv
+                    wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                  } catch (t: Throwable) {
+                    Toast.makeText(activity, "Print error: ${t.message}", Toast.LENGTH_LONG).show()
+                  }
+                }
+                JSONObject().put("ok", true).toString()
+              } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("error", e.message ?: "Print failed").toString()
+              }
+            }
+          }
 
           class MainActivity : TauriActivity() {
             override fun onCreate(savedInstanceState: Bundle?) {
+              // Persist any unexpected crash trace locally for diagnosis without altering normal handling.
+              try {
+                val prev = Thread.getDefaultUncaughtExceptionHandler()
+                Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                  try {
+                    val sw = StringWriter()
+                    throwable.printStackTrace(PrintWriter(sw))
+                    File(filesDir, "last_crash.txt").writeText(sw.toString())
+                  } catch (_: Throwable) {
+                  }
+                  prev?.uncaughtException(thread, throwable)
+                }
+              } catch (_: Throwable) {
+              }
+
               super.onCreate(savedInstanceState)
 
-              WindowCompat.setDecorFitsSystemWindows(window, false)
-              val barColor = Color.parseColor("#06131A")
-              @Suppress("DEPRECATION")
-              window.statusBarColor = barColor
-              @Suppress("DEPRECATION")
-              window.navigationBarColor = barColor
+              try {
+                val barColor = Color.parseColor("#06131A")
+                if (Build.VERSION.SDK_INT < 35) {
+                  @Suppress("DEPRECATION")
+                  window.statusBarColor = barColor
+                  @Suppress("DEPRECATION")
+                  window.navigationBarColor = barColor
+                } else {
+                  WindowCompat.setDecorFitsSystemWindows(window, false)
+                }
 
-              val controller = WindowInsetsControllerCompat(window, window.decorView)
-              controller.isAppearanceLightStatusBars = false
-              controller.isAppearanceLightNavigationBars = false
+                window.decorView.let { decor ->
+                  val controller = WindowInsetsControllerCompat(window, decor)
+                  controller.isAppearanceLightStatusBars = false
+                  controller.isAppearanceLightNavigationBars = false
+                }
 
-              val contentView = findViewById<View>(android.R.id.content)
-              contentView.setBackgroundColor(barColor)
-              ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, insets ->
-                val bars = insets.getInsets(
-                  WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-                )
-                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-                val bottomInset = maxOf(bars.bottom, ime.bottom)
-                view.setPadding(bars.left, bars.top, bars.right, bottomInset)
-                WindowInsetsCompat.CONSUMED
+                val contentView = findViewById<View?>(android.R.id.content)
+                if (contentView != null) {
+                  contentView.setBackgroundColor(barColor)
+                  ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, insets ->
+                    try {
+                      val bars = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                      )
+                      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                      val bottomInset = maxOf(bars.bottom, ime.bottom)
+                      view.setPadding(bars.left, bars.top, bars.right, bottomInset)
+                    } catch (_: Throwable) {
+                    }
+                    insets
+                  }
+                  ViewCompat.requestApplyInsets(contentView)
+                }
+              } catch (_: Throwable) {
+                // Never crash on OEM-specific window inset quirks.
               }
-              ViewCompat.requestApplyInsets(contentView)
+            }
+
+            override fun onWebViewCreate(webView: WebView) {
+              super.onWebViewCreate(webView)
+              try {
+                webView.addJavascriptInterface(WbifmsAndroidBridge(this, webView), "WbifmsAndroid")
+                webView.setDownloadListener(DownloadListener { url, _, contentDisposition, mimeType, _ ->
+                  if (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:")) {
+                    Thread {
+                      try {
+                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 15000
+                          readTimeout = 60000
+                        }
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        val guessName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                        val (displayPath, uri) = saveBytesToDownloads(
+                          this,
+                          bytes,
+                          guessName,
+                          mimeType ?: "application/octet-stream"
+                        )
+                        runOnUiThread {
+                          try {
+                            Toast.makeText(this, "Saved: $displayPath", Toast.LENGTH_LONG).show()
+                            if (uri != null && (mimeType?.contains("pdf") == true || guessName.endsWith(".pdf", true))) {
+                              val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/pdf")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              startActivity(Intent.createChooser(intent, "Open $guessName"))
+                            }
+                          } catch (_: Throwable) {
+                          }
+                        }
+                      } catch (t: Throwable) {
+                        runOnUiThread {
+                          Toast.makeText(this, "Download failed: ${t.message}", Toast.LENGTH_LONG).show()
+                        }
+                      }
+                    }.start()
+                  }
+                })
+              } catch (_: Throwable) {
+              }
             }
           }
-          EOF
-            echo "Patched $MAIN_ACT for system-bar & cutout safe-area insets."
+          KT
+            echo "Patched $MAIN_ACT with safe insets and WbifmsAndroidBridge."
+
+            PROGUARD="src-tauri/gen/android/app/proguard-rules.pro"
+            cat >> "$PROGUARD" <<PRO
+          -keepclassmembers class * {
+              @android.webkit.JavascriptInterface <methods>;
+          }
+          -keep class ${PKG_NAME}.MainActivity { *; }
+          -keep class ${PKG_NAME}.WbifmsAndroidBridge { *; }
+          PRO
+            echo "Updated $PROGUARD with JavascriptInterface keep rules."
           else
-            echo "::warning::MainActivity.kt not found; safe-area patch skipped."
+            echo "::warning::MainActivity.kt not found; Android patches skipped."
           fi
 
           # Set deterministic monotonically increasing versionCode & versionName for in-place updates

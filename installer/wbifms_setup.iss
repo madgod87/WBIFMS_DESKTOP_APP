@@ -4,7 +4,7 @@
 ; and are automatically backed up before upgrading and NEVER overwritten!
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.5.2"
+  #define MyAppVersion "1.5.3"
 #endif
 #define MyAppName "WBIFMS Bill & Allotment Manager"
 #define MyAppPublisher "madgod87"

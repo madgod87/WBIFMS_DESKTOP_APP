@@ -16,6 +16,7 @@ pub mod migrations;
 pub mod models;
 pub mod pdf_parser;
 pub mod profiles;
+pub mod pure_pdf;
 pub mod report_pdf;
 pub mod rupees_to_words;
 pub mod sanction_pdf;

@@ -553,15 +553,15 @@ pub fn generate_batch_sanction_pdf_bytes_with_templates(
     }
 
     let Some(typst_bin) = resolve_typst_binary(&settings.typst_binary_path) else {
+        let bytes = crate::pure_pdf::render_sanction_orders_pdf(bills, settings);
         return Ok((
-            None,
+            Some(bytes),
             SanctionPdfResult {
                 bill_folder: String::new(),
                 pdf_path: None,
                 json_path: String::new(),
                 typst_used: false,
-                message: "Typst is not installed or configured. The print preview is opening; choose Print / Save PDF to create the PDF. For direct downloads, install Typst or set its executable path in Settings."
-                    .to_string(),
+                message: "Generated offline A4 PDF (built-in engine).".to_string(),
             },
         ));
     };
@@ -919,14 +919,15 @@ fn compile_in_staging(
         ));
     }
 
+    let bytes = crate::pure_pdf::render_sanction_orders_pdf(std::slice::from_ref(bill), settings);
     Ok((
-        None,
+        Some(bytes),
         SanctionPdfResult {
             bill_folder: String::new(),
             pdf_path: None,
             json_path: String::new(),
             typst_used: false,
-            message: "Typst is not installed or configured. The print preview is opening; choose Print / Save PDF to create the PDF. For direct downloads, install Typst or set its executable path in Settings.".to_string(),
+            message: "Generated offline A4 PDF (built-in engine).".to_string(),
         },
     ))
 }

@@ -51,7 +51,7 @@ import type {
   WbjitMgnregaReport,
   UpdateBillRequest,
 } from "../types/wbifms";
-import { getCachedDownloadDir } from "../utils/tauri";
+import { getCachedDownloadDir, isAndroidNativeBridge, saveFileOnAndroid } from "../utils/tauri";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -80,6 +80,17 @@ async function downloadFile(
   const filename = match?.[1] || fallbackName;
 
   const blob = await res.blob();
+
+  // Android APK: WebView cannot download blob: URLs natively; save via MediaStore bridge.
+  if (isAndroidNativeBridge()) {
+    const isPdf =
+      filename.toLowerCase().endsWith(".pdf") ||
+      (blob.type || "").toLowerCase().includes("pdf");
+    const savedAndroid = await saveFileOnAndroid(blob, filename, isPdf);
+    if (savedAndroid) {
+      return savedAndroid;
+    }
+  }
 
   // If the user configured a custom download folder, save directly there via local server.
   if (getCachedDownloadDir()) {
@@ -444,28 +455,16 @@ export const api = {
       `Sanction_Order.pdf`
     ),
 
-  downloadBatchSanctionPdf: async (billIds: number[]) => {
-    const res = await fetch("/api/bills/sanction-pdf/batch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bill_ids: billIds, inline: false }),
-    });
-    if (!res.ok) {
-      const msg = (await res.text()) || `Download failed (${res.status})`;
-      throw new Error(msg);
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const filename = `Sanction_Orders_Batch_${billIds.length}_Bills.pdf`;
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return filename;
-  },
+  downloadBatchSanctionPdf: (billIds: number[]) =>
+    downloadFile(
+      "/api/bills/sanction-pdf/batch",
+      `Sanction_Orders_Batch_${billIds.length}_Bills.pdf`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bill_ids: billIds, inline: false }),
+      }
+    ),
 
   fetchBatchSanctionPdfBlob: async (billIds: number[]) => {
     const res = await fetch("/api/bills/sanction-pdf/batch", {

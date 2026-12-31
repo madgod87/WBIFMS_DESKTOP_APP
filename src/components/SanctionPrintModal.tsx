@@ -8,6 +8,7 @@ import {
   rupeesToWordsClient,
 } from "../utils/format";
 import { computeFtoNetAmount, isMaterialOrAdminVbgramg } from "../utils/vbgramg";
+import { isAndroidDevice, isAndroidNativeBridge, printHtmlOnAndroid } from "../utils/tauri";
 
 interface SanctionPrintModalProps {
   bills: BillDetail[];
@@ -101,6 +102,8 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   const [billTypes, setBillTypes] = useState<BillTypeConfig[]>([]);
 
   const isBatch = bills.length > 1;
+  const isAndroid = isAndroidDevice();
+  const hasNativePrint = isAndroidNativeBridge();
   const firstBill = bills[0];
   const billIds = useMemo(() => bills.map((b) => b.bill_id), [bills]);
   const hasCustomTypstTemplate = bills.some((bill) =>
@@ -116,6 +119,12 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
     let createdUrl: string | null = null;
     setViewMode("loading");
     setBatchPdfUrl(null);
+
+    // Android WebView cannot render inline PDFs inside <iframe>; show crisp HTML A4 pages instead.
+    if (isAndroid) {
+      setViewMode("html");
+      return;
+    }
 
     if (bills.length === 1) {
       api
@@ -152,7 +161,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [billIds, bills.length, firstBill?.bill_id]);
+  }, [billIds, bills.length, firstBill?.bill_id, isAndroid]);
 
   const billRenderModels = useMemo(
     () =>
@@ -256,8 +265,8 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
               ? `Batch Sanction Orders A4 Preview — ${bills.length} Bill(s)`
               : `Sanction Order A4 Preview — ${firstBill.bill_no} (${firstBill.bill_type})`}
           </span>
-          <div className="flex items-center gap-2">
-            {viewMode !== "loading" && (
+          <div className="flex flex-wrap items-center gap-2">
+            {viewMode !== "loading" && !isAndroid && (
               <div className="inline-flex rounded-md bg-navy-950 p-0.5 border border-white/15">
                 <button
                   type="button"
@@ -283,22 +292,50 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                 </button>
               </div>
             )}
+            {isAndroid && viewMode !== "loading" && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isBatch) {
+                    void api.downloadBatchSanctionPdf(billIds);
+                  } else {
+                    onCompileTypst(firstBill.bill_id);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 rounded-md"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {isBatch ? `Download PDF (${bills.length})` : "Download PDF"}
+              </button>
+            )}
             <button
               onClick={() => {
                 if (viewMode === "html") {
+                  if (hasNativePrint) {
+                    const container = document.querySelector(".print-modal-scroll");
+                    if (container) {
+                      const styles = Array.from(
+                        document.querySelectorAll('link[rel="stylesheet"], style')
+                      )
+                        .map((el) => el.outerHTML)
+                        .join("\n");
+                      const docHtml = `<!doctype html><html><head><meta charset="utf-8"><base href="${window.location.origin}/">${styles}<style>@page{size:A4 portrait;margin:0;}body{background:#fff;margin:0;padding:0;}</style></head><body><div class="print-modal-scroll">${container.innerHTML}</div></body></html>`;
+                      const jobTitle = isBatch
+                        ? `Sanction_Orders_Batch_${bills.length}`
+                        : `Sanction_Order_${firstBill.bill_no}`;
+                      if (printHtmlOnAndroid(docHtml, jobTitle)) {
+                        return;
+                      }
+                    }
+                  }
                   window.print();
-                } else if (isBatch && batchPdfUrl) {
-                  const link = document.createElement("a");
-                  link.href = batchPdfUrl;
-                  link.download = `Sanction_Orders_Batch_${bills.length}_Bills.pdf`;
-                  document.body.appendChild(link);
-                  link.click();
-                  link.remove();
+                } else if (isBatch) {
+                  void api.downloadBatchSanctionPdf(billIds);
                 } else if (!isBatch) {
                   onCompileTypst(firstBill.bill_id);
                 }
               }}
-              disabled={viewMode === "loading" || (isBatch && viewMode === "pdf" && !batchPdfUrl)}
+              disabled={viewMode === "loading" || (!isAndroid && isBatch && viewMode === "pdf" && !batchPdfUrl)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-600 hover:bg-teal-700 rounded-md disabled:opacity-50"
             >
               {viewMode === "html" ? (
@@ -314,6 +351,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
             </button>
             <button
               onClick={onClose}
+              aria-label="Close preview"
               className="p-1.5 rounded-md hover:bg-white/10"
             >
               <X className="w-4 h-4" />

@@ -22,6 +22,104 @@ export function isTauriRuntime(): boolean {
   return getTauriInternals() !== null;
 }
 
+interface WbifmsAndroidBridge {
+  saveBase64File: (base64Data: string, filename: string, mimeType: string) => string;
+  saveAndOpenBase64File: (base64Data: string, filename: string, mimeType: string) => string;
+  printHtml: (html: string, jobName: string) => string;
+  printCurrentPage: (jobName: string) => string;
+}
+
+function getAndroidBridge(): WbifmsAndroidBridge | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const w = window as unknown as { WbifmsAndroid?: WbifmsAndroidBridge };
+    if (w.WbifmsAndroid && typeof w.WbifmsAndroid.saveBase64File === "function") {
+      return w.WbifmsAndroid;
+    }
+    if (window.parent && window.parent !== window) {
+      const p = window.parent as unknown as { WbifmsAndroid?: WbifmsAndroidBridge };
+      if (p.WbifmsAndroid && typeof p.WbifmsAndroid.saveBase64File === "function") {
+        return p.WbifmsAndroid;
+      }
+    }
+  } catch {
+    // ignore cross-origin access errors
+  }
+  return null;
+}
+
+export function isAndroidNativeBridge(): boolean {
+  return getAndroidBridge() !== null;
+}
+
+export function isAndroidDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return isAndroidNativeBridge() || /Android/i.test(navigator.userAgent || "");
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Failed encoding file for Android download."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Saves a Blob directly to Android's Downloads/WBIFMS/ folder via MediaStore
+ * (and optionally opens it immediately in the device's viewer app).
+ * Returns the saved display path if handled, or null if not running in the Android APK.
+ */
+export async function saveFileOnAndroid(
+  blob: Blob,
+  filename: string,
+  openAfter = false
+): Promise<string | null> {
+  const bridge = getAndroidBridge();
+  if (!bridge) return null;
+  const mime = blob.type || "application/octet-stream";
+  const b64 = await blobToBase64(blob);
+  const rawRes = openAfter
+    ? bridge.saveAndOpenBase64File(b64, filename, mime)
+    : bridge.saveBase64File(b64, filename, mime);
+  try {
+    const parsed = JSON.parse(rawRes) as { ok?: boolean; saved?: string; error?: string };
+    if (parsed.ok) {
+      const savedPath = parsed.saved || filename;
+      window.dispatchEvent(
+        new CustomEvent("wbifms:download-saved", {
+          detail: { saved_path: savedPath, filename },
+        })
+      );
+      return savedPath;
+    }
+    throw new Error(parsed.error || "Android file save failed.");
+  } catch (err) {
+    if (err instanceof SyntaxError) return filename;
+    throw err;
+  }
+}
+
+/**
+ * Opens Android's native Print / Save-as-PDF sheet for standalone HTML content.
+ */
+export function printHtmlOnAndroid(html: string, jobName: string): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.printHtml !== "function") return false;
+  try {
+    const raw = bridge.printHtml(html, jobName || "WBIFMS Document");
+    const parsed = JSON.parse(raw) as { ok?: boolean };
+    return Boolean(parsed.ok);
+  } catch {
+    return false;
+  }
+}
+
 export function isEmbeddedInTabShell(): boolean {
   if (typeof window === "undefined") return false;
   try {
