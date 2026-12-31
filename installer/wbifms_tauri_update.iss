@@ -8,7 +8,7 @@
 ; - Preserves ALL existing office data, allotment PDFs, profiles, and settings untouched!
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.5.4"
+  #define MyAppVersion "1.5.5"
 #endif
 #define MyAppName "WBIFMS Bill & Allotment Manager"
 #define MyAppPublisher "madgod87"

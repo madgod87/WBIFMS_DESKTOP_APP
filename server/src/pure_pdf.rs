@@ -7,9 +7,58 @@
 
 use crate::models::{AppSettings, BillDetail, MultiSectionReportRequest, ReportPdfColumn, ReportPdfRequest};
 use crate::rupees_to_words::{format_inr_compact, rupees_to_words};
+use flate2::{write::ZlibEncoder, Compression};
+use std::io::Write;
+use std::sync::OnceLock;
 
 const A4_PORTRAIT_W: f64 = 595.28;
 const A4_PORTRAIT_H: f64 = 841.89;
+const FOOTER_LOGO_BYTES: &[u8] = include_bytes!("../../templates/madgod_logo.png");
+
+struct EmbeddedLogo {
+    width: u32,
+    height: u32,
+    rgb_zlib: Vec<u8>,
+    alpha_zlib: Vec<u8>,
+}
+
+fn load_footer_logo() -> Option<&'static EmbeddedLogo> {
+    static LOGO: OnceLock<Option<EmbeddedLogo>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        let img = image::load_from_memory(FOOTER_LOGO_BYTES).ok()?.to_rgba8();
+        let (width, height) = img.dimensions();
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let pixels = img.as_raw();
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        let mut alpha = Vec::with_capacity((width * height) as usize);
+        for px in pixels.chunks_exact(4) {
+            let a = px[3] as u16;
+            let inv = 255u16 - a;
+            // Pre-composite onto white so viewers that ignore /SMask still render cleanly.
+            rgb.push(((px[0] as u16 * a + 255 * inv) / 255) as u8);
+            rgb.push(((px[1] as u16 * a + 255 * inv) / 255) as u8);
+            rgb.push(((px[2] as u16 * a + 255 * inv) / 255) as u8);
+            alpha.push(px[3]);
+        }
+        let mut rgb_enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        rgb_enc.write_all(&rgb).ok()?;
+        let rgb_zlib = rgb_enc.finish().ok()?;
+
+        let mut alpha_enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        alpha_enc.write_all(&alpha).ok()?;
+        let alpha_zlib = alpha_enc.finish().ok()?;
+
+        Some(EmbeddedLogo {
+            width,
+            height,
+            rgb_zlib,
+            alpha_zlib,
+        })
+    })
+    .as_ref()
+}
 
 #[derive(Clone, Copy)]
 enum Font {
@@ -394,21 +443,35 @@ impl PdfDoc {
         self.pages.push(last);
         let total_pages = self.pages.len();
 
+        let logo = load_footer_logo();
+
         // Stamp footer onto every page
         let w = self.page_w;
         let mx = self.margin_x;
         let footer_left = self.footer_left;
         for (idx, content) in self.pages.iter_mut().enumerate() {
             let line_y = 24.0;
-            let text_y = 13.0;
+            let text_y = 12.0;
             content.push_str(&format!(
                 "0.40 w {:.2} {:.2} m {:.2} {:.2} l S\n",
                 mx, line_y, w - mx, line_y
             ));
+            let text_x = if let Some(l) = logo {
+                let logo_h = 12.0;
+                let logo_w = logo_h * (l.width as f64 / l.height as f64);
+                let logo_y = 9.0;
+                content.push_str(&format!(
+                    "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /Im1 Do Q\n",
+                    logo_w, logo_h, mx, logo_y
+                ));
+                mx + logo_w + 6.0
+            } else {
+                mx
+            };
             let left_safe = sanitize_pdf_text(&footer_left);
             content.push_str(&format!(
-                "BT /F1 7.50 Tf {:.2} {:.2} Td ({}) Tj ET\n",
-                mx, text_y, left_safe
+                "BT /F1 7.20 Tf {:.2} {:.2} Td ({}) Tj ET\n",
+                text_x, text_y, left_safe
             ));
             let right_str = format!("Page {} of {}", idx + 1, total_pages);
             let rw = measure_text(&right_str, 7.5, Font::Regular);
@@ -426,10 +489,15 @@ impl PdfDoc {
         // 2: Pages
         // 3: Font /F1 (Helvetica)
         // 4: Font /F2 (Helvetica-Bold)
-        // For each page i: page_obj = 5 + 2*i, content_obj = 6 + 2*i
-        let mut objects: Vec<Vec<u8>> = Vec::with_capacity(4 + total_pages * 2);
+        // Optional when logo is present:
+        // 5: Image /Im1 (DeviceRGB, FlateDecode, /SMask 6 0 R)
+        // 6: Soft-mask image (DeviceGray, FlateDecode)
+        // For each page i: page_obj = first_page_obj + 2*i, content_obj = first_page_obj + 2*i + 1
+        let has_logo = logo.is_some();
+        let first_page_obj = if has_logo { 7 } else { 5 };
+        let mut objects: Vec<Vec<u8>> = Vec::with_capacity((first_page_obj - 1) + total_pages * 2);
         let kids: String = (0..total_pages)
-            .map(|i| format!("{} 0 R", 5 + i * 2))
+            .map(|i| format!("{} 0 R", first_page_obj + i * 2))
             .collect::<Vec<_>>()
             .join(" ");
 
@@ -438,11 +506,41 @@ impl PdfDoc {
         objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
         objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".to_vec());
 
+        if let Some(l) = logo {
+            let mut img_obj = format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask 6 0 R /Length {} >>\nstream\n",
+                l.width,
+                l.height,
+                l.rgb_zlib.len()
+            )
+            .into_bytes();
+            img_obj.extend_from_slice(&l.rgb_zlib);
+            img_obj.extend_from_slice(b"\nendstream");
+            objects.push(img_obj);
+
+            let mut mask_obj = format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                l.width,
+                l.height,
+                l.alpha_zlib.len()
+            )
+            .into_bytes();
+            mask_obj.extend_from_slice(&l.alpha_zlib);
+            mask_obj.extend_from_slice(b"\nendstream");
+            objects.push(mask_obj);
+        }
+
+        let resources = if has_logo {
+            "<< /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im1 5 0 R >> >>"
+        } else {
+            "<< /Font << /F1 3 0 R /F2 4 0 R >> >>"
+        };
+
         for (i, stream_str) in self.pages.iter().enumerate() {
-            let content_obj_num = 6 + i * 2;
+            let content_obj_num = first_page_obj + i * 2 + 1;
             let page_dict = format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",
-                self.page_w, self.page_h, content_obj_num
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources {} /Contents {} 0 R >>",
+                self.page_w, self.page_h, resources, content_obj_num
             );
             objects.push(page_dict.into_bytes());
 
@@ -909,6 +1007,11 @@ mod tests {
         assert!(bytes.windows(5).any(|w| w == b"%%EOF"));
         let txt = String::from_utf8_lossy(&bytes);
         assert!(txt.contains("Page 2 of"));
+        assert_eq!(txt.matches("Page 1 of").count(), 1);
+        assert_eq!(txt.matches("Page 2 of").count(), 1);
+        assert!(txt.contains("/Subtype /Image"));
+        assert!(txt.contains("/SMask 6 0 R"));
+        assert!(txt.contains("/Im1 Do"));
         assert!(txt.contains("Rs."));
     }
 

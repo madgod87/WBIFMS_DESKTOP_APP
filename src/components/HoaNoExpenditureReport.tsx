@@ -461,8 +461,8 @@ export const HoaNoExpenditureReportView: React.FC<HoaNoExpenditureReportProps> =
               </button>
             </>
           )}
-          <div className="relative w-64">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
@@ -607,8 +607,8 @@ export const HoaNoExpenditureReportView: React.FC<HoaNoExpenditureReportProps> =
             </div>
             <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="relative w-72">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input type="text" value={mSearch} onChange={(e) => setMSearch(e.target.value)} placeholder="Search ID, agency, memo, remarks..." className="w-full pl-8 pr-3 py-1 text-xs border border-slate-300 rounded-lg" />
                 </div>
                 {mHasFilters && (

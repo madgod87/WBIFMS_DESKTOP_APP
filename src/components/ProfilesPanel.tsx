@@ -267,7 +267,7 @@ export const ProfilesAndExtrasPanel: React.FC<Props> = ({
           Password-encrypted authenticated backup (PBKDF2-HMAC-SHA256 + SHA-256 CTR). <strong>If you forget the password, this backup cannot be recovered.</strong>
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <input type="password" value={encPwd} onChange={(e) => setEncPwd(e.target.value)} placeholder="Backup password (min 6 chars)" className="w-64 px-3 py-1.5 text-xs border rounded-lg" />
+          <input type="password" value={encPwd} onChange={(e) => setEncPwd(e.target.value)} placeholder="Backup password (min 6 chars)" className="w-full sm:w-64 px-3 py-1.5 text-xs border rounded-lg" />
           <button type="button" disabled={encPwd.length < 6} onClick={() => void handleEncryptedBackup()} className="px-3.5 py-1.5 text-xs font-semibold bg-amber-700 text-white rounded-lg hover:bg-amber-800 disabled:opacity-40">
             Download Encrypted Backup
           </button>

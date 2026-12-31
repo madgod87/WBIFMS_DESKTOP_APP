@@ -1062,7 +1062,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
       )}
 
       {registerView === "ACTIVE" && (
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-semibold text-slate-700">
@@ -1227,7 +1227,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <div className="relative" ref={typeMenuRef}>
               <button
                 type="button"
@@ -1242,8 +1242,8 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 }
                 className={`inline-flex items-center gap-2 px-3 py-1.5 text-sm border rounded-lg transition-colors ${
                   selectedBillTypes.size > 0
-                    ? "bg-indigo-50 border-indigo-400 text-indigo-900 font-semibold"
-                    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                    ? "bg-indigo-50 border-indigo-400 text-indigo-950 font-semibold"
+                    : "bg-white border-slate-300 text-slate-900 hover:bg-slate-50"
                 }`}
               >
                 <span className="truncate max-w-[190px]">
@@ -1259,9 +1259,9 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                 <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
               </button>
               {typeMenuOpen && (
-                <div className="absolute right-0 mt-1.5 z-40 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-2 space-y-1">
+                <div className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 z-50 w-72 max-w-[calc(100vw-2.5rem)] bg-white text-slate-900 border border-slate-300 rounded-xl shadow-2xl p-2 space-y-1">
                   <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100">
-                    <span className="text-[11px] font-bold text-slate-600 uppercase">
+                    <span className="text-[11px] font-bold text-slate-700 uppercase">
                       Select Bill Types
                     </span>
                     <button
@@ -1270,54 +1270,62 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                         setSelectedBillTypes(new Set());
                         setPage(1);
                       }}
-                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                      className="compact-control text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 px-1 py-0.5"
                     >
                       All / Clear
                     </button>
                   </div>
-                  <div className="max-h-60 overflow-y-auto space-y-0.5 py-0.5">
-                    {billTypes.map((type) => {
-                      const checked = selectedBillTypes.has(type.code);
-                      const count = bills.filter((b) => b.bill_type === type.code).length;
-                      return (
-                        <button
-                          key={type.code}
-                          type="button"
-                          onClick={() => {
-                            setSelectedBillTypes((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(type.code)) next.delete(type.code);
-                              else next.add(type.code);
-                              return next;
-                            });
-                            setPage(1);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs text-left transition-colors ${
-                            checked
-                              ? "bg-indigo-50 text-indigo-950 font-semibold"
-                              : "text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2 min-w-0">
-                            {checked ? (
-                              <CheckSquare className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                            ) : (
-                              <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            )}
-                            <span className="truncate">{type.display_name}</span>
-                          </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
+                  <div className="max-h-64 overflow-y-auto space-y-0.5 py-0.5">
+                    {billTypes.length === 0 ? (
+                      <div className="px-2 py-3 text-xs text-slate-600 text-center">
+                        No bill types configured.
+                      </div>
+                    ) : (
+                      billTypes.map((type) => {
+                        const checked = selectedBillTypes.has(type.code);
+                        const count = bills.filter((b) => b.bill_type === type.code).length;
+                        return (
+                          <button
+                            key={type.code}
+                            type="button"
+                            onClick={() => {
+                              setSelectedBillTypes((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(type.code)) next.delete(type.code);
+                                else next.add(type.code);
+                                return next;
+                              });
+                              setPage(1);
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs text-left transition-colors ${
+                              checked
+                                ? "bg-indigo-50 text-indigo-950 font-semibold"
+                                : "bg-white text-slate-900 hover:bg-slate-100"
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0 flex-1">
+                              {checked ? (
+                                <CheckSquare className="w-4 h-4 text-indigo-600 shrink-0" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-500 shrink-0" />
+                              )}
+                              <span className="whitespace-normal break-words leading-snug text-slate-900">
+                                {type.display_name || type.code}
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )}
             </div>
-            <div className="relative w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <div className="relative flex-1 sm:flex-none w-full sm:w-72 min-w-[180px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 placeholder="Search Bill No, FTO No, GP, HOA..."
                 value={search}
@@ -1325,7 +1333,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
                   setSearch(e.target.value);
                   setPage(1);
                 }}
-                className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                className="w-full pl-9 pr-3 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg"
               />
             </div>
           </div>
@@ -1375,7 +1383,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             Search / Mark by FTO No:
           </span>
           <div className="relative flex-1 w-full sm:w-auto sm:min-w-[260px] max-w-xl">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               value={ftoSearch}
               onChange={(e) => {

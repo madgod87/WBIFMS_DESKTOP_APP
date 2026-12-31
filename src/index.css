@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
@@ -12,6 +13,7 @@
 @layer base {
   html {
     height: 100%;
+    color-scheme: light;
     scroll-padding-bottom: calc(4.5rem + var(--sab));
     -webkit-tap-highlight-color: rgba(13, 148, 136, 0.14);
   }
@@ -26,15 +28,27 @@
   }
 
   input, select, textarea {
+    color-scheme: light;
     @apply focus:outline-none focus:ring-2 focus:ring-teal-500/35 focus:border-teal-600 transition-shadow;
   }
 
-  /* Keep touch controls comfortable on phones without bloating desktop layouts */
+  select,
+  select option,
+  select optgroup {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  /* Keep touch controls comfortable on phones without bloating desktop layouts or compact chips/menus */
   @media (pointer: coarse) {
-    button:not(.compact-control),
     select,
     input:not([type="checkbox"]):not([type="radio"]) {
-      min-height: 40px;
+      min-height: 38px;
+      line-height: 1.35;
+    }
+
+    button:not(.compact-control):not(.rounded-full) {
+      min-height: 36px;
     }
   }
 }

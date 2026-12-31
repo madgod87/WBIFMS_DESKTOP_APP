@@ -89,6 +89,53 @@ function paginateBeneficiaries(
   return pages;
 }
 
+function buildSelfContainedPrintHtml(container: Element): string {
+  const clone = container.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(".no-print").forEach((el) => el.remove());
+
+  const origImgs = Array.from(container.querySelectorAll("img"));
+  const cloneImgs = Array.from(clone.querySelectorAll("img"));
+  origImgs.forEach((origImg, idx) => {
+    const cloneImg = cloneImgs[idx];
+    if (!cloneImg || !origImg.complete || origImg.naturalWidth === 0) return;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = origImg.naturalWidth;
+      canvas.height = origImg.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(origImg, 0, 0);
+        cloneImg.setAttribute("src", canvas.toDataURL("image/png"));
+      }
+    } catch {
+      // Leave original src if canvas export is unavailable.
+    }
+  });
+
+  const inlinedCssParts: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      for (const rule of Array.from(sheet.cssRules)) {
+        inlinedCssParts.push(rule.cssText);
+      }
+    } catch {
+      // Ignore stylesheets that disallow rule inspection.
+    }
+  }
+  const fallbackPrintCss = `
+    @page { size: A4 portrait; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { background: #fff !important; color: #000 !important; margin: 0 !important; padding: 0 !important; width: auto !important; height: auto !important; overflow: visible !important; }
+    .no-print { display: none !important; }
+    .print-modal-scroll { position: static !important; display: block !important; width: 100% !important; height: auto !important; overflow: visible !important; padding: 0 !important; margin: 0 !important; background: #fff !important; }
+    .a4-sheet { width: 210mm !important; min-height: 296mm !important; height: auto !important; margin: 0 !important; padding: 15mm 16mm 16mm 16mm !important; box-shadow: none !important; border: none !important; background: #fff !important; display: flex !important; flex-direction: column !important; break-inside: avoid; }
+    .a4-sheet-break { break-after: page; page-break-after: always; }
+    .sheet-footer { margin-top: auto !important; padding-top: 6px !important; border-top: 1px solid #000 !important; display: flex !important; align-items: center !important; justify-content: space-between !important; font-family: sans-serif !important; font-size: 10px !important; }
+    .sheet-footer-logo { height: 14px !important; width: auto !important; object-fit: contain !important; display: block !important; }
+  `;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light"><style>${inlinedCssParts.join("\n")}\n${fallbackPrintCss}</style></head><body><div class="print-modal-scroll">${clone.innerHTML}</div></body></html>`;
+}
+
 export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
   bills,
   settings,
@@ -257,8 +304,8 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
       )}&inline=1&t=${pdfStamp}`;
 
   return (
-    <div className="print-modal-root fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-      <div className="print-modal-card bg-slate-200 rounded-xl shadow-2xl max-w-5xl w-full h-[92vh] flex flex-col overflow-hidden">
+    <div className="print-modal-root fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-1 sm:p-4">
+      <div className="print-modal-card bg-slate-200 rounded-xl shadow-2xl max-w-5xl w-full h-[96dvh] sm:h-[92vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3 bg-navy-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="font-semibold text-sm">
             {isBatch
@@ -314,12 +361,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                   if (hasNativePrint) {
                     const container = document.querySelector(".print-modal-scroll");
                     if (container) {
-                      const styles = Array.from(
-                        document.querySelectorAll('link[rel="stylesheet"], style')
-                      )
-                        .map((el) => el.outerHTML)
-                        .join("\n");
-                      const docHtml = `<!doctype html><html><head><meta charset="utf-8"><base href="${window.location.origin}/">${styles}<style>@page{size:A4 portrait;margin:0;}body{background:#fff;margin:0;padding:0;}</style></head><body><div class="print-modal-scroll">${container.innerHTML}</div></body></html>`;
+                      const docHtml = buildSelfContainedPrintHtml(container);
                       const jobTitle = isBatch
                         ? `Sanction_Orders_Batch_${bills.length}`
                         : `Sanction_Order_${firstBill.bill_no}`;
@@ -383,7 +425,7 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
         )}
 
         {viewMode === "html" && (
-          <div className="print-modal-scroll flex-1 p-6 overflow-y-auto block space-y-6">
+          <div className="print-modal-scroll flex-1 p-2 sm:p-6 overflow-auto block space-y-6">
             {hasCustomTypstTemplate && (
               <div className="no-print mx-auto max-w-[210mm] rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
                 <strong>Custom Typst template not applied.</strong>{" "}
@@ -733,7 +775,12 @@ export const SanctionPrintModal: React.FC<SanctionPrintModalProps> = ({
                     </>
                   )}
                       </div>
-                      <div className="pt-2 mt-4 border-t border-black flex justify-end text-[10.5px] font-sans">
+                      <div className="sheet-footer pt-2 mt-4 border-t border-black flex items-center justify-between text-[10.5px] font-sans">
+                        <img
+                          src="/sm-logo.png"
+                          alt="Logo"
+                          className="sheet-footer-logo h-[14px] w-auto object-contain"
+                        />
                         <span>Page {pageIdx + 1} of {pages.length}</span>
                       </div>
                 </div>

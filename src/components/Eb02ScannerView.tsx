@@ -638,8 +638,8 @@ export const Eb02ScannerView: React.FC<Eb02ScannerViewProps> = ({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative w-64">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={search}
