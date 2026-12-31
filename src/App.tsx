@@ -711,7 +711,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (phones & compact tablets) */}
       <nav
         aria-label="Primary mobile navigation"
-        className="md:hidden print:hidden fixed bottom-0 inset-x-0 z-30 bg-[#06131A]/98 backdrop-blur border-t border-teal-900/60 shadow-[0_-4px_16px_rgba(0,0,0,0.22)]"
+        className="md:hidden print:hidden fixed bottom-0 inset-x-0 z-30 bg-[#06131A] border-t border-teal-900/60 shadow-[0_-4px_16px_rgba(0,0,0,0.22)]"
         style={{
           paddingBottom: "env(safe-area-inset-bottom, 0px)",
           paddingLeft: "env(safe-area-inset-left, 0px)",

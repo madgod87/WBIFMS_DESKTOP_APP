@@ -111,8 +111,37 @@ fn start_embedded_backend(
         .map(|p| PathBuf::from(&p.db_path))
         .unwrap_or_else(|| default_db_path.clone());
 
-    let conn = db::open_and_init_db(&db_path)
-        .map_err(|err| format!("Failed to initialize SQLite database at {}: {}", db_path.display(), err))?;
+    let (db_path, conn) = match db::open_and_init_db(&db_path) {
+        Ok(c) => (db_path, c),
+        Err(err) if db_path != default_db_path => {
+            logging::log_warn(&format!(
+                "Profile DB '{}' failed to open ({}); falling back to default DB '{}'.",
+                db_path.display(),
+                err,
+                default_db_path.display()
+            ));
+            let _ = wbifms_desktop_lib::profiles::set_active_profile(
+                &base_data_dir,
+                &default_db_path,
+                "default",
+            );
+            let fallback_conn = db::open_and_init_db(&default_db_path).map_err(|e2| {
+                format!(
+                    "Failed to initialize SQLite database at {}: {}",
+                    default_db_path.display(),
+                    e2
+                )
+            })?;
+            (default_db_path.clone(), fallback_conn)
+        }
+        Err(err) => {
+            return Err(format!(
+                "Failed to initialize SQLite database at {}: {}",
+                db_path.display(),
+                err
+            ));
+        }
+    };
 
     if let Err(err) = db::run_daily_auto_backup(&conn, false) {
         logging::log_warn(&format!("Daily auto-backup warning: {}", err));

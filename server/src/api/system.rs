@@ -1217,7 +1217,11 @@ async fn apply_downloaded_snapshot(
         let pdfs_restored =
             swap_validated_sqlite_file(&state_bg, &temp_upload, &cur_db_path, &bundle_pdfs)?;
         if let Some(pjson) = profiles_json {
-            let _ = std::fs::write(state_bg.base_data_dir.join("profiles.json"), pjson);
+            let _ = crate::profiles::merge_remote_profiles_safely(
+                &state_bg.base_data_dir,
+                &state_bg.default_db_path,
+                &pjson,
+            );
         }
         let mut cfg = crate::gdrive::load_config(&state_bg.base_data_dir);
         cfg.last_synced_sha256 = new_sha256.unwrap_or(computed_sha);
