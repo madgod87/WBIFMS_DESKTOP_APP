@@ -25,6 +25,7 @@ const EMD_TEMPLATE: &str = include_str!("../../templates/sanction_emd.typ");
 const VBGRAMG_TEMPLATE: &str = include_str!("../../templates/sanction_VBGRAMG.typ");
 
 include!(concat!(env!("OUT_DIR"), "/bundled_emblem.rs"));
+include!(concat!(env!("OUT_DIR"), "/bundled_typst.rs"));
 
 #[derive(Serialize)]
 struct SanctionTemplatePayload<'a> {
@@ -200,6 +201,79 @@ pub fn resolve_emblem_bytes(settings: &AppSettings, db_path: &Path) -> Option<(S
     None
 }
 
+fn embedded_typst_runtime_dir() -> PathBuf {
+    if let Some(proj) = directories::ProjectDirs::from("in", "gov.wb", "wbifms-desktop") {
+        return proj.data_local_dir().join("runtime");
+    }
+    std::env::temp_dir().join("wbifms-runtime")
+}
+
+fn extract_embedded_typst_gz(gz_bytes: &[u8], runtime_dir: &Path) -> Option<PathBuf> {
+    use flate2::read::GzDecoder;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let digest = Sha256::digest(gz_bytes);
+    let hash12: String = digest.iter().take(6).map(|b| format!("{:02x}", b)).collect();
+    let ext = if cfg!(target_os = "windows") { ".exe" } else { "" };
+    let target_name = format!("typst-{}{}", hash12, ext);
+    let target_path = runtime_dir.join(&target_name);
+
+    if target_path.is_file() {
+        if let Ok(meta) = std::fs::metadata(&target_path) {
+            if meta.len() > 0 {
+                return Some(target_path);
+            }
+        }
+    }
+
+    std::fs::create_dir_all(runtime_dir).ok()?;
+    let tmp_path = runtime_dir.join(format!("{}.tmp.{}", target_name, std::process::id()));
+    let mut decoder = GzDecoder::new(gz_bytes);
+    let mut out = std::fs::File::create(&tmp_path).ok()?;
+    if std::io::copy(&mut decoder, &mut out).is_err() || out.flush().is_err() {
+        drop(out);
+        let _ = std::fs::remove_file(&tmp_path);
+        return None;
+    }
+    drop(out);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(perms) = std::fs::metadata(&tmp_path).map(|m| m.permissions()) {
+            let mut p = perms;
+            p.set_mode(0o755);
+            let _ = std::fs::set_permissions(&tmp_path, p);
+        }
+    }
+
+    if std::fs::rename(&tmp_path, &target_path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        if target_path.is_file() {
+            return Some(target_path);
+        }
+        return None;
+    }
+
+    // Best-effort cleanup of older extracted embedded Typst versions
+    if let Ok(entries) = std::fs::read_dir(runtime_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("typst-") && name != target_name && !name.contains(".tmp.") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    Some(target_path)
+}
+
+fn extract_embedded_typst() -> Option<PathBuf> {
+    let gz = BUNDLED_TYPST_GZ?;
+    extract_embedded_typst_gz(gz, &embedded_typst_runtime_dir())
+}
+
 pub fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
     let trimmed = configured_path.trim();
     if !trimmed.is_empty() {
@@ -224,6 +298,11 @@ pub fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
                 }
             }
         }
+    }
+
+    // Check built-in Typst embedded inside the executable (self-contained release builds)
+    if let Some(embedded) = extract_embedded_typst() {
+        return Some(embedded);
     }
 
     // Check system PATH
@@ -1018,6 +1097,36 @@ mod tests {
             let bytes = batch_bytes.expect("Batch PDF bytes present when typst_used");
             assert!(bytes.starts_with(b"%PDF"));
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_extract_embedded_typst_gz_caches_and_cleans_old() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let dir = std::env::temp_dir().join(format!(
+            "wbifms_typst_embed_test_{}",
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("typst-000000000000");
+        std::fs::write(&stale, b"old-version").unwrap();
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(b"fake-typst-binary-payload").unwrap();
+        let gz = encoder.finish().unwrap();
+
+        let extracted = extract_embedded_typst_gz(&gz, &dir).unwrap();
+        assert!(extracted.is_file());
+        assert_eq!(std::fs::read(&extracted).unwrap(), b"fake-typst-binary-payload");
+        assert!(!stale.exists(), "stale embedded typst binary should be cleaned up");
+
+        // Second call hits cache cleanly
+        let cached = extract_embedded_typst_gz(&gz, &dir).unwrap();
+        assert_eq!(cached, extracted);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

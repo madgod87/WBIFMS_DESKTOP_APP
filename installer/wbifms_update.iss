@@ -1,10 +1,12 @@
-; WBIFMS Desktop — Lightweight Update Package (Inno Setup 6)
-; Updates ONLY wbifms-desktop.exe (omits the 50 MB typst.exe for a tiny ~8 MB download).
-; Also updates Windows Start Menu / Search shortcuts, Desktop icon, and optional startup entry.
-; Automatically takes a safety copy of wbifms.db before replacing the executable.
+; WBIFMS Standalone (Browser Mode) — Update Installer (Inno Setup 6)
+; Typst is embedded INSIDE wbifms-desktop.exe (no separate typst.exe needed).
+; Automatically closes running instances, backs up wbifms.db + profiles.json,
+; updates Start Menu / Desktop / Startup shortcuts, and preserves all office data.
 
+#ifndef MyAppVersion
+  #define MyAppVersion "1.4.14"
+#endif
 #define MyAppName "WBIFMS Bill & Allotment Manager"
-#define MyAppVersion "1.4.14"
 #define MyAppPublisher "madgod87"
 #define MyAppExeName "wbifms-desktop.exe"
 #define MyAppUserModelId "gov.wb.wbifms.desktop"
@@ -39,32 +41,39 @@ Name: "autostart"; Description: "Start WBIFMS Desktop automatically when Windows
 Name: "taskbarhint"; Description: "Show steps to pin WBIFMS Desktop to the Taskbar after update"; GroupDescription: "Windows Integration:"; Flags: unchecked
 
 [InstallDelete]
-; Remove legacy nested Start Menu folder created by v1.1.0 so Windows Search shows one clean entry
 Type: files; Name: "{autoprograms}\{#MyAppName}\{#MyAppName}.lnk"
 Type: dirifempty; Name: "{autoprograms}\{#MyAppName}"
 
 [Files]
 Source: "..\portable\windows\wbifms-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\portable\windows\TYPST_LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\portable\windows\TYPST_NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-; Top-level Start Menu shortcut so Windows Menu & Search always find the app immediately
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"; Comment: "Launch WBIFMS Bill & Allotment Manager"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"; Comment: "Launch WBIFMS Bill & Allotment Manager"; Tasks: desktopicon
 
 [Registry]
-; Register in App Paths for Windows Search and Win+R ("wbifms-desktop.exe")
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#MyAppExeName}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#MyAppExeName}"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Flags: uninsdeletekey
-; Optional Windows startup entry
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "WBIFMSDesktop"; ValueData: """{app}\{#MyAppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch updated WBIFMS Desktop"; Flags: nowait postinstall skipifsilent
 
 [Code]
+procedure StopRunningWbifmsProcesses();
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/F /IM wbifms-desktop.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM wbifms-tauri.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
+end;
+
 procedure BackupUserDatabaseBeforeUpdate();
 var
-  DataDir, DbFile, BackupDir, Stamp, DestFile: string;
+  DataDir, DbFile, BackupDir, Stamp: string;
 begin
   DataDir := ExpandConstant('{localappdata}\gov.wb\wbifms-desktop\data');
   DbFile := DataDir + '\wbifms.db';
@@ -73,13 +82,17 @@ begin
     BackupDir := DataDir + '\pre_update_backups';
     ForceDirectories(BackupDir);
     Stamp := GetDateTimeString('yyyymmdd_hhnnss', '-', '-');
-    DestFile := BackupDir + '\wbifms_before_update_v{#MyAppVersion}_' + Stamp + '.db';
-    CopyFile(DbFile, DestFile, False);
+    CopyFile(DbFile, BackupDir + '\wbifms_before_update_v{#MyAppVersion}_' + Stamp + '.db', False);
+    if FileExists(DbFile + '-wal') then
+      CopyFile(DbFile + '-wal', BackupDir + '\wbifms_before_update_v{#MyAppVersion}_' + Stamp + '.db-wal', False);
+    if FileExists(DataDir + '\profiles.json') then
+      CopyFile(DataDir + '\profiles.json', BackupDir + '\profiles_before_update_v{#MyAppVersion}_' + Stamp + '.json', False);
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  StopRunningWbifmsProcesses();
   BackupUserDatabaseBeforeUpdate();
   Result := '';
 end;
