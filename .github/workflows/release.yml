@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.4.15)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-standalone-server:
+    name: Build Standalone Server (${{ matrix.target_name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_name: windows-x64
+            bin_path: server/target/release/wbifms-desktop.exe
+            asset_name: wbifms-desktop-windows-x64.exe
+          - os: ubuntu-latest
+            target_name: linux-x64
+            bin_path: server/target/release/wbifms-desktop
+            asset_name: wbifms-desktop-linux-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - run: npm ci
+      - run: npm run build
+      - name: Build release binary
+        working-directory: server
+        run: cargo build --release --bin wbifms-desktop
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          cp "${{ matrix.bin_path }}" "artifacts/${{ matrix.asset_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-${{ matrix.target_name }}
+          path: artifacts/${{ matrix.asset_name }}
+
+  build-tauri-desktop:
+    name: Build Tauri Desktop (${{ matrix.target_name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target_name: windows-x64
+          - os: ubuntu-latest
+            target_name: linux-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server
+            src-tauri
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - run: npm run build
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked --version "^2"
+      - name: Build Tauri desktop bundle
+        run: cargo tauri build
+      - name: Upload Tauri bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-${{ matrix.target_name }}
+          path: |
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.msi
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.rpm
+          if-no-files-found: warn
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-standalone-server, build-tauri-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create/Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.value }}
+          generate_release_notes: true
+          files: release-assets/**/*

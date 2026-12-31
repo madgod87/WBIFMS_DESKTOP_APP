@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection};
 use std::path::Path;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 7;
+pub const LATEST_SCHEMA_VERSION: i64 = 8;
 
 fn current_user_version(conn: &Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
@@ -192,6 +192,31 @@ pub fn run_versioned_migrations(conn: &mut Connection, db_path: &Path) -> Result
             ",
         )
         .map_err(|e| format!("Schema migration v7 failed: {}", e))?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+
+    if cur < 8 {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS undo_stack (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action_type TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                before_json TEXT,
+                after_json TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                undone_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_undo_stack_active
+                ON undo_stack(undone_at, id DESC);
+
+            PRAGMA user_version = 8;
+            ",
+        )
+        .map_err(|e| format!("Schema migration v8 failed: {}", e))?;
         tx.commit().map_err(|e| e.to_string())?;
     }
 

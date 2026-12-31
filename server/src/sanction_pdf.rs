@@ -878,6 +878,7 @@ mod tests {
             treasury_address: "Krishnagar, Nadia".into(),
             emblem_path: "".into(),
             auto_backup_dir: "".into(),
+            download_dir: "".into(),
             backup_keep_count: 14,
             office_unit_name: "".into(),
             gp_names_csv: "".into(),

@@ -7,6 +7,15 @@ import { Sidebar } from "./components/Sidebar";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { CommandPalette } from "./components/CommandPalette";
 import { SanctionPrintModal } from "./components/SanctionPrintModal";
+import { UndoMenu } from "./components/UndoMenu";
+import {
+  broadcastDataChanged,
+  isEmbeddedInTabShell,
+  notifyShellTabTitle,
+  requestOpenInAppTab,
+  setCachedDownloadDir,
+  subscribeDataChanged,
+} from "./utils/tauri";
 
 const OverviewDashboardView = lazy(() =>
   import("./components/OverviewDashboardView").then((m) => ({ default: m.OverviewDashboardView }))
@@ -143,6 +152,7 @@ export default function App() {
       const mergedFys = fys.includes(sysFy) ? fys : [sysFy, ...fys];
       if (mergedFys.length > 0) setAvailableFYs(mergedFys);
       setSettings(cfg);
+      setCachedDownloadDir(cfg.download_dir || "");
       if (dbStatus) setBackedUpToday(dbStatus.is_backed_up_today);
       setFinancialYear((prev) => (prev === "ALL" || mergedFys.includes(prev) ? prev : sysFy));
     } catch (err) {
@@ -155,12 +165,79 @@ export default function App() {
     loadGlobalMeta();
   }, []);
 
+  // Cross-tab live refresh (when another tab creates/edits/deletes or runs Undo)
+  useEffect(() => {
+    return subscribeDataChanged(() => {
+      setRefreshTick((v) => v + 1);
+    });
+  }, []);
+
+  // Toast notification when a file is saved directly to the configured download folder
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ saved_path?: string; filename?: string }>).detail;
+      if (detail?.saved_path) {
+        notify(`Saved to: ${detail.saved_path}`, "success");
+      }
+    };
+    window.addEventListener("wbifms:download-saved", handler);
+    return () => window.removeEventListener("wbifms:download-saved", handler);
+  }, []);
+
+  // Intercept internal target="_blank" / Ctrl+Click links inside TabShell so they open in-app tabs
+  useEffect(() => {
+    if (!isEmbeddedInTabShell()) return;
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const wantsNewTab =
+        anchor.target === "_blank" || e.ctrlKey || e.metaKey || e.button === 1;
+      if (!wantsNewTab) return;
+      const rawHref = anchor.getAttribute("href") || "";
+      if (!rawHref || rawHref.startsWith("http://") && !rawHref.startsWith(window.location.origin)) {
+        return;
+      }
+      if (rawHref.startsWith("https://") && !rawHref.startsWith(window.location.origin)) {
+        return;
+      }
+      if (rawHref.startsWith("/api/")) return; // let PDF/file endpoints open normally
+      if (requestOpenInAppTab(anchor.href)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
+
   useEffect(() => {
     const nextUrl = buildAppTabUrl(activeTab, financialYear, activeTab === "reports" ? initialReportKey : null);
     window.history.replaceState(null, "", nextUrl);
+    const tabLabels: Record<NavTab, string> = {
+      overview: "Dashboard",
+      dashboard: "Closing Balance",
+      allotments: "Allotment Importer",
+      "bill-entry": "New Bill Entry",
+      bills: "Bills Register",
+      reports: "Reports Center",
+      "hoa-master": "HOA Master",
+      "eb02-scanner": "EB-02 Scanner",
+      vendors: "Vendors Directory",
+      settings: "Settings & Backup",
+    };
+    const baseLabel =
+      activeTab === "reports" && initialReportKey
+        ? `Report: ${initialReportKey}`
+        : tabLabels[activeTab] || "WBIFMS";
+    notifyShellTabTitle(
+      financialYear && financialYear !== "ALL"
+        ? `${baseLabel} (${financialYear})`
+        : baseLabel
+    );
   }, [activeTab, financialYear, initialReportKey]);
 
-  // F1-F9 keyboard navigation for fast office usage
+  // F1-F10 keyboard navigation for fast office usage
   useEffect(() => {
     const map: Record<string, NavTab> = {
       F1: "overview",
@@ -196,6 +273,7 @@ export default function App() {
 
   const handleDataChanged = () => {
     setRefreshTick((v) => v + 1);
+    broadcastDataChanged("mutation");
     api
       .listFinancialYears()
       .then((fys) => {
@@ -272,29 +350,38 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-gradient-to-br from-[#F2F6F8] via-[#F7FAFB] to-[#ECF4F3] print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
-      <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden">
+      <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden relative">
         {!sidebarHidden && (
-          <Sidebar
-            activeTab={activeTab}
-            onSelect={(tab) => {
-              if (tab !== "bill-entry") setQuickBillHoa(undefined);
-              setActiveTab(tab);
-            }}
-            financialYear={financialYear}
-            availableFYs={availableFYs}
-            onChangeFY={setFinancialYear}
-            onCreateFY={handleCreateFinancialYear}
-            onUpdateFY={handleUpdateFinancialYear}
-            onDeleteFY={handleDeleteFinancialYear}
-            backedUpToday={backedUpToday}
-            onQuickBackup={handleQuickBackup}
-            onHideSidebar={() => toggleSidebar(true)}
-          />
+          <>
+            <div
+              className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden print:hidden"
+              onClick={() => toggleSidebar(true)}
+            />
+            <div className="fixed inset-y-0 left-0 z-40 flex h-full lg:static lg:z-auto shrink-0">
+              <Sidebar
+                activeTab={activeTab}
+                onSelect={(tab) => {
+                  if (tab !== "bill-entry") setQuickBillHoa(undefined);
+                  setActiveTab(tab);
+                  if (window.innerWidth < 1024) toggleSidebar(true);
+                }}
+                financialYear={financialYear}
+                availableFYs={availableFYs}
+                onChangeFY={setFinancialYear}
+                onCreateFY={handleCreateFinancialYear}
+                onUpdateFY={handleUpdateFinancialYear}
+                onDeleteFY={handleDeleteFinancialYear}
+                backedUpToday={backedUpToday}
+                onQuickBackup={handleQuickBackup}
+                onHideSidebar={() => toggleSidebar(true)}
+              />
+            </div>
+          </>
         )}
 
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {!serverOnline && (
-          <div className="bg-amber-100 border-b border-amber-300 px-6 py-2 text-xs text-amber-900 flex items-center justify-between">
+          <div className="bg-amber-100 border-b border-amber-300 px-3 sm:px-6 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
             <span>
               Local WBIFMS server is unreachable or stopped. Start or restart it from the system tray icon, then click Retry.
             </span>
@@ -307,36 +394,43 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-6">
-          <div className="flex items-center justify-between gap-2 mb-3 -mt-2 print:hidden">
-            <div>
+        <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3 -mt-1 print:hidden">
+            <div className="flex items-center gap-2">
               {sidebarHidden && (
                 <button
                   type="button"
                   onClick={() => toggleSidebar(false)}
                   title="Show and pin side menu (Ctrl+B)"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-navy-900 bg-white/95 hover:bg-white border border-slate-300 rounded-lg shadow-xs hover:border-teal-500 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-navy-900 bg-white/95 hover:bg-white border border-slate-300 rounded-lg shadow-xs hover:border-teal-500 transition-colors"
                 >
                   <PanelLeftOpen className="w-4 h-4 text-teal-700" />
-                  <span>Show Menu</span>
-                  <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 border border-slate-200 rounded">
+                  <span className="hidden sm:inline">Show Menu</span>
+                  <kbd className="hidden md:inline px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 border border-slate-200 rounded">
                     Ctrl+B
                   </kbd>
                 </button>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs text-slate-500 bg-white/90 hover:bg-white border border-slate-200 rounded-lg shadow-xs hover:border-indigo-300 transition-colors"
-              title="Quick Search across Bills, FTOs, Beneficiaries, Allotments, HOAs (Ctrl+K)"
-            >
-              <Search className="w-3.5 h-3.5 text-slate-400" />
-              <span>Quick Search...</span>
-              <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 border border-slate-200 rounded">
-                Ctrl+K
-              </kbd>
-            </button>
+            <div className="flex items-center gap-2 ml-auto">
+              <UndoMenu
+                refreshTick={refreshTick}
+                onNotify={notify}
+                onDataChanged={handleDataChanged}
+              />
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 text-xs text-slate-500 bg-white/90 hover:bg-white border border-slate-200 rounded-lg shadow-xs hover:border-indigo-300 transition-colors"
+                title="Quick Search across Bills, FTOs, Beneficiaries, Allotments, HOAs (Ctrl+K)"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-400" />
+                <span className="hidden sm:inline">Quick Search...</span>
+                <kbd className="hidden md:inline px-1.5 py-0.5 text-[10px] font-mono bg-slate-100 border border-slate-200 rounded">
+                  Ctrl+K
+                </kbd>
+              </button>
+            </div>
           </div>
           <ErrorBoundary scope={activeTab}>
             <Suspense
@@ -467,7 +561,10 @@ export default function App() {
           {activeTab === "settings" && (
             <SettingsView
               onNotify={notify}
-              onSettingsSaved={(cfg) => setSettings(cfg)}
+              onSettingsSaved={(cfg) => {
+                setSettings(cfg);
+                setCachedDownloadDir(cfg.download_dir || "");
+              }}
               onDataChanged={handleDataChanged}
             />
           )}

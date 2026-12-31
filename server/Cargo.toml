@@ -38,6 +38,8 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 flate2 = "1.1"
 sha2 = "0.10"
+aes-gcm = "0.10"
+getrandom = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
