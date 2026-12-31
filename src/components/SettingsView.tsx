@@ -12,6 +12,7 @@ import type {
   TypstStatus,
 } from "../types/wbifms";
 import { ProfilesAndExtrasPanel } from "./ProfilesPanel";
+import { GoogleDriveSyncCard } from "./GoogleDriveSyncCard";
 
 interface SettingsViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
@@ -1225,6 +1226,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </a>
         </div>
       </div>
+
+      <GoogleDriveSyncCard onNotify={onNotify} onDataChanged={onDataChanged} />
 
       <ProfilesAndExtrasPanel
         defaultFy={settings?.default_fy || "2026-2027"}

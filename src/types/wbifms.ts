@@ -387,6 +387,56 @@ export interface UndoExecuteResponse {
   remaining: UndoStackItem[];
 }
 
+export interface GdrivePublicStatus {
+  configured: boolean;
+  connected: boolean;
+  client_id: string;
+  has_client_secret: boolean;
+  scope: "drive.appdata" | "drive.file" | string;
+  auto_fetch_on_open: boolean;
+  auto_backup_on_change: boolean;
+  encrypt_cloud_backup: boolean;
+  keep_snapshots: number;
+  device_id: string;
+  account_email: string;
+  last_synced_at: string;
+  last_synced_sha256: string;
+  last_cloud_file_id: string;
+}
+
+export interface GdriveCloudMeta {
+  version: number;
+  updated_at: string;
+  device_id: string;
+  file_id: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  encrypted: boolean;
+}
+
+export interface GdriveSnapshotInfo {
+  file_id: string;
+  name: string;
+  modified_time: string;
+  size_bytes: number;
+  encrypted: boolean;
+}
+
+export interface GdriveSyncCheckResponse {
+  state:
+    | "disabled"
+    | "offline"
+    | "no_remote"
+    | "up_to_date"
+    | "fetched"
+    | "needs_password"
+    | "conflict"
+    | "error";
+  message: string;
+  remote_meta?: GdriveCloudMeta;
+}
+
 export interface SanctionPdfResult {
   bill_folder: string;
   pdf_path: string | null;

@@ -1,5 +1,5 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, PanelLeftOpen, Search, X } from "lucide-react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { AlertCircle, AlertTriangle, CheckCircle2, Cloud, CloudOff, Info, PanelLeftOpen, Search, X } from "lucide-react";
 import { api } from "./api/client";
 import type { AppSettings, BillDetail, NavTab } from "./types/wbifms";
 import { currentIndianFY } from "./utils/format";
@@ -100,6 +100,11 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [serverOnline, setServerOnline] = useState(true);
   const [backedUpToday, setBackedUpToday] = useState(false);
+  const [driveBadge, setDriveBadge] = useState<{
+    kind: "idle" | "syncing" | "synced" | "offline" | "conflict";
+    label: string;
+  }>({ kind: "idle", label: "" });
+  const autoBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [attentionFilter, setAttentionFilter] = useState<{
     tab: NavTab;
@@ -163,6 +168,35 @@ export default function App() {
 
   useEffect(() => {
     loadGlobalMeta();
+  }, []);
+
+  // Non-blocking Google Drive fetch-on-open (silently falls back to local data if offline)
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .gdriveCheckOnOpen()
+      .then((res) => {
+        if (cancelled || res.state === "disabled") return;
+        if (res.state === "fetched") {
+          setDriveBadge({ kind: "synced", label: "Drive Synced" });
+          setRefreshTick((v) => v + 1);
+          broadcastDataChanged("gdrive-fetch");
+          notify(res.message, "success");
+        } else if (res.state === "up_to_date") {
+          setDriveBadge({ kind: "synced", label: "Drive Synced" });
+        } else if (res.state === "offline") {
+          setDriveBadge({ kind: "offline", label: "Drive Offline" });
+        } else if (res.state === "conflict" || res.state === "needs_password") {
+          setDriveBadge({ kind: "conflict", label: "Drive Action" });
+          notify(res.message, "info");
+        }
+      })
+      .catch(() => {
+        // Never interrupt offline startup
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Cross-tab live refresh (when another tab creates/edits/deletes or runs Undo)
@@ -280,6 +314,22 @@ export default function App() {
         if (fys.length > 0) setAvailableFYs(fys);
       })
       .catch(() => {});
+
+    // Debounced auto-backup to Google Drive (45s after last change)
+    if (autoBackupTimerRef.current) clearTimeout(autoBackupTimerRef.current);
+    autoBackupTimerRef.current = setTimeout(async () => {
+      try {
+        const st = await api.gdriveStatus();
+        if (!st.connected || !st.auto_backup_on_change || st.encrypt_cloud_backup) {
+          return;
+        }
+        setDriveBadge({ kind: "syncing", label: "Syncing..." });
+        await api.gdriveBackup();
+        setDriveBadge({ kind: "synced", label: "Drive Synced" });
+      } catch {
+        setDriveBadge({ kind: "offline", label: "Drive Offline" });
+      }
+    }, 45_000);
   };
 
   const handleCompileTypstFromModal = async (billId: number) => {
@@ -413,6 +463,31 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-2 ml-auto">
+              {driveBadge.kind !== "idle" && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("settings")}
+                  title="Open Google Drive Sync settings"
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
+                    driveBadge.kind === "synced"
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                      : driveBadge.kind === "offline"
+                      ? "bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200"
+                      : driveBadge.kind === "conflict"
+                      ? "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                      : "bg-sky-50 text-sky-800 border-sky-200"
+                  }`}
+                >
+                  {driveBadge.kind === "offline" ? (
+                    <CloudOff className="w-3 h-3" />
+                  ) : driveBadge.kind === "conflict" ? (
+                    <AlertTriangle className="w-3 h-3" />
+                  ) : (
+                    <Cloud className="w-3 h-3" />
+                  )}
+                  <span className="hidden sm:inline">{driveBadge.label}</span>
+                </button>
+              )}
               <UndoMenu
                 refreshTick={refreshTick}
                 onNotify={notify}

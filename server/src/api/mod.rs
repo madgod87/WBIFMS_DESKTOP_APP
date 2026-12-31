@@ -282,6 +282,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .route("/api/settings/open-download-dir", post(open_download_dir_handler))
+        .route("/api/gdrive/status", get(gdrive_status_handler))
+        .route("/api/gdrive/config", axum::routing::put(gdrive_save_config_handler))
+        .route("/api/gdrive/auth/start", post(gdrive_auth_start_handler))
+        .route("/api/gdrive/oauth/callback", get(gdrive_oauth_callback_handler))
+        .route("/api/gdrive/auth/complete", post(gdrive_auth_complete_handler))
+        .route("/api/gdrive/disconnect", post(gdrive_disconnect_handler))
+        .route("/api/gdrive/sync/check-on-open", post(gdrive_check_on_open_handler))
+        .route("/api/gdrive/backup", post(gdrive_backup_handler))
+        .route("/api/gdrive/restore", post(gdrive_restore_handler))
+        .route("/api/gdrive/snapshots", get(gdrive_snapshots_handler))
         .route("/api/export/vbgramg-bills", post(export_vbgramg_bills_excel))
         .route("/api/bills/{bill_id}/history", get(list_bill_audit_history))
         .route(

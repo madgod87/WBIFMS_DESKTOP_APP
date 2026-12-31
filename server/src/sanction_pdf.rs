@@ -275,6 +275,15 @@ fn extract_embedded_typst() -> Option<PathBuf> {
 }
 
 pub fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
+    // Android 10+ SELinux/W^X blocks executing standalone CLI binaries from app storage.
+    #[cfg(target_os = "android")]
+    {
+        let _ = configured_path;
+        return None;
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
     let trimmed = configured_path.trim();
     if !trimmed.is_empty() {
         let p = PathBuf::from(trimmed);
@@ -338,6 +347,7 @@ pub fn resolve_typst_binary(configured_path: &str) -> Option<PathBuf> {
     }
 
     None
+    }
 }
 
 /// Detects whether Typst is available from configured path, bundled sidecar, PATH, or WinGet,

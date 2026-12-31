@@ -42,6 +42,9 @@ import type {
   UpdateAllotmentRequest,
   UndoExecuteResponse,
   UndoListResponse,
+  GdrivePublicStatus,
+  GdriveSnapshotInfo,
+  GdriveSyncCheckResponse,
   VbgramgFtoSyncSummary,
   VbgramgGpAllotmentExpReport,
   VbgramgGpStatusReport,
@@ -911,5 +914,71 @@ export const api = {
   openDownloadDir: () =>
     requestJson<{ opened: string }>("/api/settings/open-download-dir", {
       method: "POST",
+    }),
+
+  gdriveStatus: () => requestJson<GdrivePublicStatus>("/api/gdrive/status"),
+
+  gdriveSaveConfig: (payload: {
+    client_id: string;
+    client_secret?: string;
+    scope: string;
+    auto_fetch_on_open: boolean;
+    auto_backup_on_change: boolean;
+    encrypt_cloud_backup: boolean;
+    keep_snapshots: number;
+  }) =>
+    requestJson<GdrivePublicStatus>("/api/gdrive/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  gdriveAuthStart: (redirectUri: string) =>
+    requestJson<{ auth_url: string; redirect_uri: string; state: string }>(
+      "/api/gdrive/auth/start",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redirect_uri: redirectUri }),
+      }
+    ),
+
+  gdriveAuthComplete: (codeOrUrl: string) =>
+    requestJson<GdrivePublicStatus>("/api/gdrive/auth/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code_or_url: codeOrUrl }),
+    }),
+
+  gdriveDisconnect: () =>
+    requestJson<GdrivePublicStatus>("/api/gdrive/disconnect", { method: "POST" }),
+
+  gdriveListSnapshots: () =>
+    requestJson<GdriveSnapshotInfo[]>("/api/gdrive/snapshots"),
+
+  gdriveCheckOnOpen: () =>
+    requestJson<GdriveSyncCheckResponse>("/api/gdrive/sync/check-on-open", {
+      method: "POST",
+    }),
+
+  gdriveBackup: (password?: string) =>
+    requestJson<{ meta: unknown; pruned_count: number; message: string }>(
+      "/api/gdrive/backup",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      }
+    ),
+
+  gdriveRestore: (payload: {
+    file_id?: string;
+    encrypted?: boolean;
+    password?: string;
+  }) =>
+    requestJson<DatabaseRestoreSummary>("/api/gdrive/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     }),
 };

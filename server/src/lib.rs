@@ -10,6 +10,7 @@ pub mod eb02_parser;
 pub mod encrypted_backup;
 pub mod excel_export;
 pub mod file_movement;
+pub mod gdrive;
 pub mod logging;
 pub mod migrations;
 pub mod models;
@@ -20,6 +21,7 @@ pub mod rupees_to_words;
 pub mod sanction_pdf;
 pub mod server_ctrl;
 pub mod single_instance;
+#[cfg(not(target_os = "android"))]
 pub mod tray;
 pub mod undo;
 pub mod vendors;
