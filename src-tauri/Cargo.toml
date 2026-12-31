@@ -1,9 +1,13 @@
 [package]
 name = "wbifms-tauri"
 version = "1.4.14"
-description = "WBIFMS Bill & Allotment Manager (Tauri Desktop Window)"
+description = "WBIFMS Bill & Allotment Manager (Tauri Desktop & Android)"
 authors = ["WBIFMS Office Automation"]
 edition = "2021"
+
+[lib]
+name = "wbifms_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

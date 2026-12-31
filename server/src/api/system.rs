@@ -304,6 +304,7 @@ pub(super) async fn open_download_dir_handler(
     run_blocking(move || {
         std::fs::create_dir_all(&target)
             .map_err(|e| internal_err(format!("Failed creating folder: {}", e)))?;
+        #[cfg(not(target_os = "android"))]
         open::that_detached(&target)
             .map_err(|e| internal_err(format!("Failed opening folder: {}", e)))?;
         Ok(())
@@ -999,4 +1000,365 @@ pub(super) async fn import_access_file_handler(
     })
     .await
 }
+
+// ---------------------------------------------------------------------------
+// Google Drive API v3 Auto-Backup & Offline-First Sync Handlers
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(super) struct GdriveAuthStartReq {
+    redirect_uri: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GdriveAuthCompleteReq {
+    code_or_url: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GdriveCallbackQuery {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GdriveBackupReq {
+    #[serde(default)]
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GdriveRestoreReq {
+    #[serde(default)]
+    file_id: Option<String>,
+    #[serde(default)]
+    encrypted: Option<bool>,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+pub(super) async fn gdrive_status_handler(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
+    let base = state.base_data_dir.clone();
+    let status = run_blocking(move || {
+        let cfg = crate::gdrive::load_config(&base);
+        Ok(crate::gdrive::public_status(&cfg))
+    })
+    .await?;
+    Ok(Json(status))
+}
+
+pub(super) async fn gdrive_save_config_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::gdrive::SaveGdriveConfigRequest>,
+) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
+    let base = state.base_data_dir.clone();
+    let status = run_blocking(move || {
+        crate::gdrive::update_settings(&base, &req).map_err(db_err)
+    })
+    .await?;
+    Ok(Json(status))
+}
+
+pub(super) async fn gdrive_auth_start_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GdriveAuthStartReq>,
+) -> ApiResult<crate::gdrive::AuthStartResponse> {
+    let base = state.base_data_dir.clone();
+    let res = run_blocking(move || {
+        let started = crate::gdrive::begin_oauth_flow(&base, &req.redirect_uri).map_err(db_err)?;
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = open::that_detached(&started.auth_url);
+        }
+        Ok(started)
+    })
+    .await?;
+    Ok(Json(res))
+}
+
+pub(super) async fn gdrive_oauth_callback_handler(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<GdriveCallbackQuery>,
+) -> Response {
+    let html_page = |ok: bool, title: &str, msg: &str| {
+        let color = if ok { "#0f766e" } else { "#b91c1c" };
+        let body = format!(
+            "<!doctype html><html><head><meta charset='utf-8'><title>{t}</title>\
+            <style>body{{font-family:system-ui,sans-serif;background:#f1f5f9;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}}\
+            .card{{background:#fff;padding:28px 32px;border-radius:14px;box-shadow:0 10px 25px rgba(15,23,42,.1);max-width:440px;text-align:center;border-top:5px solid {c};}}\
+            h2{{margin:0 0 10px;color:#0f172a;font-size:20px;}}p{{color:#475569;font-size:14px;line-height:1.5;margin:0;}}</style></head>\
+            <body><div class='card'><h2>{t}</h2><p>{m}</p></div></body></html>",
+            t = title,
+            c = color,
+            m = msg
+        );
+        Response::builder()
+            .status(if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST })
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    if !q.error.trim().is_empty() {
+        return html_page(false, "Google Sign-In Cancelled", &format!("Google returned: {}", q.error));
+    }
+    if q.code.trim().is_empty() {
+        return html_page(false, "Missing Code", "No authorization code was received from Google.");
+    }
+    match crate::gdrive::complete_oauth_flow(
+        &state.base_data_dir,
+        &q.code,
+        if q.state.is_empty() { None } else { Some(q.state.as_str()) },
+    )
+    .await
+    {
+        Ok(st) => {
+            let who = if st.account_email.is_empty() {
+                "your Google account".to_string()
+            } else {
+                st.account_email
+            };
+            html_page(
+                true,
+                "Google Drive Connected",
+                &format!(
+                    "Connected to {}. You can close this browser tab and return to WBIFMS.",
+                    who
+                ),
+            )
+        }
+        Err(e) => html_page(false, "Connection Failed", &e),
+    }
+}
+
+pub(super) async fn gdrive_auth_complete_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GdriveAuthCompleteReq>,
+) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
+    let (code, st) = crate::gdrive::parse_code_and_state(&req.code_or_url).map_err(db_err)?;
+    let status = crate::gdrive::complete_oauth_flow(&state.base_data_dir, &code, st.as_deref())
+        .await
+        .map_err(db_err)?;
+    Ok(Json(status))
+}
+
+pub(super) async fn gdrive_disconnect_handler(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
+    let base = state.base_data_dir.clone();
+    let status = run_blocking(move || crate::gdrive::disconnect(&base).map_err(db_err)).await?;
+    Ok(Json(status))
+}
+
+pub(super) async fn gdrive_snapshots_handler(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Vec<crate::gdrive::CloudSnapshotInfo>> {
+    let rows = crate::gdrive::list_cloud_snapshots(&state.base_data_dir)
+        .await
+        .map_err(db_err)?;
+    Ok(Json(rows))
+}
+
+pub(super) async fn gdrive_backup_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GdriveBackupReq>,
+) -> ApiResult<crate::gdrive::BackupUploadResponse> {
+    let (db_bytes, db_path) = run_db(state.clone(), |conn, p| {
+        let bytes = db::export_portable_backup_bytes(conn).map_err(db_err)?;
+        Ok((bytes, p.to_path_buf()))
+    })
+    .await?;
+    let res = crate::gdrive::upload_backup(
+        &state.base_data_dir,
+        &db_bytes,
+        &db_path,
+        req.password.as_deref(),
+    )
+    .await
+    .map_err(db_err)?;
+    Ok(Json(res))
+}
+
+async fn apply_downloaded_snapshot(
+    state: Arc<AppState>,
+    file_id: &str,
+    encrypted: bool,
+    password: Option<&str>,
+    new_sha256: Option<String>,
+    new_updated_at: Option<String>,
+) -> Result<DatabaseRestoreSummary, (StatusCode, String)> {
+    let (db_bytes, bundle_pdfs, profiles_json) =
+        crate::gdrive::download_and_unpack_snapshot(&state.base_data_dir, file_id, encrypted, password)
+            .await
+            .map_err(db_err)?;
+
+    let computed_sha = crate::gdrive::sha256_hex(&db_bytes);
+    let state_bg = state.clone();
+    let fid = file_id.to_string();
+    let summary = run_blocking(move || {
+        let stamp = chrono::Local::now().timestamp_nanos_opt().unwrap_or(0);
+        let temp_upload = std::env::temp_dir().join(format!("wbifms_gdrive_restore_{}.db", stamp));
+        std::fs::write(&temp_upload, &db_bytes)
+            .map_err(|e| internal_err(format!("Failed staging Drive DB: {}", e)))?;
+        let (hoas_count, allotments_count, bills_count) = match db::validate_backup_sqlite(&temp_upload) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp_upload);
+                return Err(db_err(e));
+            }
+        };
+        let cur_db_path = state_bg.current_db_path();
+        let pdfs_restored =
+            swap_validated_sqlite_file(&state_bg, &temp_upload, &cur_db_path, &bundle_pdfs)?;
+        if let Some(pjson) = profiles_json {
+            let _ = std::fs::write(state_bg.base_data_dir.join("profiles.json"), pjson);
+        }
+        let mut cfg = crate::gdrive::load_config(&state_bg.base_data_dir);
+        cfg.last_synced_sha256 = new_sha256.unwrap_or(computed_sha);
+        cfg.last_synced_at = new_updated_at.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        cfg.last_cloud_file_id = fid;
+        let _ = crate::gdrive::save_config(&state_bg.base_data_dir, &cfg);
+
+        Ok(DatabaseRestoreSummary {
+            hoas_count,
+            allotments_count,
+            bills_count,
+            pdfs_restored,
+            message: format!(
+                "Restored from Google Drive ({} HOAs, {} Allotments, {} Bills, {} PDFs).",
+                hoas_count, allotments_count, bills_count, pdfs_restored
+            ),
+        })
+    })
+    .await?;
+    Ok(summary)
+}
+
+pub(super) async fn gdrive_restore_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<GdriveRestoreReq>,
+) -> ApiResult<DatabaseRestoreSummary> {
+    let (file_id, encrypted, sha, updated_at) = if let Some(fid) = req.file_id.filter(|s| !s.trim().is_empty()) {
+        (fid, req.encrypted.unwrap_or(false), None, None)
+    } else {
+        let (meta_opt, _, _, _, _) = crate::gdrive::fetch_remote_meta(&state.base_data_dir, 15)
+            .await
+            .map_err(db_err)?;
+        let Some(meta) = meta_opt else {
+            return Err(db_err("No WBIFMS backup found on Google Drive yet.".into()));
+        };
+        (meta.file_id, meta.encrypted, Some(meta.sha256), Some(meta.updated_at))
+    };
+    let summary = apply_downloaded_snapshot(
+        state,
+        &file_id,
+        encrypted,
+        req.password.as_deref(),
+        sha,
+        updated_at,
+    )
+    .await?;
+    Ok(Json(summary))
+}
+
+pub(super) async fn gdrive_check_on_open_handler(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<crate::gdrive::SyncCheckResponse> {
+    let cfg = crate::gdrive::load_config(&state.base_data_dir);
+    let connected = !cfg.refresh_token.trim().is_empty() || !cfg.access_token.trim().is_empty();
+    if !connected || !cfg.auto_fetch_on_open {
+        return Ok(Json(crate::gdrive::SyncCheckResponse {
+            state: "disabled".into(),
+            message: String::new(),
+            remote_meta: None,
+        }));
+    }
+
+    // Short 4-second timeout so offline app startup is always instant.
+    let meta_res = crate::gdrive::fetch_remote_meta(&state.base_data_dir, 4).await;
+    let meta_opt = match meta_res {
+        Ok((m, _, _, _, _)) => m,
+        Err(err) => {
+            return Ok(Json(crate::gdrive::SyncCheckResponse {
+                state: "offline".into(),
+                message: format!("Using local data (Google Drive unreachable: {})", err),
+                remote_meta: None,
+            }));
+        }
+    };
+    let Some(remote_meta) = meta_opt else {
+        return Ok(Json(crate::gdrive::SyncCheckResponse {
+            state: "no_remote".into(),
+            message: "No cloud backup on Google Drive yet.".into(),
+            remote_meta: None,
+        }));
+    };
+
+    let (local_sha, local_is_empty) = run_db(state.clone(), |conn, _| {
+        let bytes = db::export_portable_backup_bytes(conn).map_err(db_err)?;
+        let bills: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bills", [], |r| r.get(0))
+            .unwrap_or(0);
+        let allots: i64 = conn
+            .query_row("SELECT COUNT(*) FROM allotments", [], |r| r.get(0))
+            .unwrap_or(0);
+        Ok((crate::gdrive::sha256_hex(&bytes), bills == 0 && allots == 0))
+    })
+    .await?;
+
+    match crate::gdrive::decide_sync_action(
+        &local_sha,
+        &remote_meta.sha256,
+        &cfg.last_synced_sha256,
+        local_is_empty,
+    ) {
+        crate::gdrive::SyncDecision::UpToDate => Ok(Json(crate::gdrive::SyncCheckResponse {
+            state: "up_to_date".into(),
+            message: "Local data is up to date with Google Drive.".into(),
+            remote_meta: Some(remote_meta),
+        })),
+        crate::gdrive::SyncDecision::Conflict => Ok(Json(crate::gdrive::SyncCheckResponse {
+            state: "conflict".into(),
+            message: "Both this device and Google Drive have new changes. Choose which copy to keep in Settings.".into(),
+            remote_meta: Some(remote_meta),
+        })),
+        crate::gdrive::SyncDecision::FetchRemote => {
+            if remote_meta.encrypted {
+                return Ok(Json(crate::gdrive::SyncCheckResponse {
+                    state: "needs_password".into(),
+                    message: "A newer encrypted backup is available on Google Drive. Enter your password in Settings to restore it.".into(),
+                    remote_meta: Some(remote_meta),
+                }));
+            }
+            match apply_downloaded_snapshot(
+                state,
+                &remote_meta.file_id,
+                false,
+                None,
+                Some(remote_meta.sha256.clone()),
+                Some(remote_meta.updated_at.clone()),
+            )
+            .await
+            {
+                Ok(sum) => Ok(Json(crate::gdrive::SyncCheckResponse {
+                    state: "fetched".into(),
+                    message: sum.message,
+                    remote_meta: Some(remote_meta),
+                })),
+                Err((_, e)) => Ok(Json(crate::gdrive::SyncCheckResponse {
+                    state: "error".into(),
+                    message: format!("Failed fetching Google Drive backup: {}", e),
+                    remote_meta: Some(remote_meta),
+                })),
+            }
+        }
+    }
+}
+
 

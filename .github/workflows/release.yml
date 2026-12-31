@@ -174,9 +174,113 @@ jobs:
           name: linux-release-assets
           path: artifacts/*
 
+  android-apk:
+    name: Build Android APK (Tauri v2 arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK & Build Tools
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server
+            src-tauri
+
+      - name: Determine release version
+        id: ver
+        run: |
+          RAW_TAG="${{ inputs.tag }}"
+          if [ -z "$RAW_TAG" ]; then RAW_TAG="${{ github.ref_name }}"; fi
+          VER="${RAW_TAG#v}"
+          if ! echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            VER=$(grep -m1 '^version' server/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked --version "^2"
+
+      - name: Initialize Android Gradle project
+        run: |
+          if [ ! -d src-tauri/gen/android ]; then
+            cargo tauri android init --ci
+          fi
+          # Allow local loopback HTTP (http://127.0.0.1:<port>) for embedded Axum backend in WebView
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q 'usesCleartextTraffic' "$MANIFEST"; then
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          fi
+
+      - name: Build Android APK (aarch64)
+        run: cargo tauri android build --apk --target aarch64
+
+      - name: Stage & sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p artifacts
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "No APK found!"
+            exit 1
+          fi
+          OUT_APK="artifacts/WBIFMS_Android_v${{ steps.ver.outputs.version }}.apk"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/wbifms-release.keystore
+            APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+            "$APKSIGNER" sign \
+              --ks /tmp/wbifms-release.keystore \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              --out "$OUT_APK" "$RAW_APK"
+            rm -f /tmp/wbifms-release.keystore
+          else
+            # Fallback: debug-sign so the APK is directly installable without extra secrets
+            KEYSTORE="/tmp/debug.keystore"
+            keytool -genkey -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WBIFMS,O=WBIFMS,C=IN"
+            APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE" \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out "$OUT_APK" "$RAW_APK"
+            rm -f "$KEYSTORE"
+          fi
+          ls -lh "$OUT_APK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-assets
+          path: artifacts/*.apk
+
   publish-release:
     name: Publish GitHub Release
-    needs: [windows-installers, linux-builds]
+    needs: [windows-installers, linux-builds, android-apk]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
