@@ -128,7 +128,11 @@ pub fn extract_zip_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String
         return Err("Invalid ZIP archive: central directory out of bounds.".into());
     }
 
+    const MAX_ENTRY_UNCOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
+    const MAX_TOTAL_UNCOMPRESSED_BYTES: usize = 512 * 1024 * 1024;
+
     let mut pos = cd_offset;
+    let mut total_uncompressed: usize = 0;
     let mut result = Vec::with_capacity(total_entries);
     for _ in 0..total_entries {
         if pos + 46 > data.len() || data[pos..pos + 4] != [0x50, 0x4B, 0x01, 0x02] {
@@ -160,6 +164,12 @@ pub fn extract_zip_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String
                 raw_name, method
             ));
         }
+        if uncomp_size > MAX_ENTRY_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "ZIP entry '{}' exceeds maximum allowed size (256 MiB).",
+                raw_name
+            ));
+        }
 
         if local_offset + 30 > data.len()
             || data[local_offset..local_offset + 4] != [0x50, 0x4B, 0x03, 0x04]
@@ -169,27 +179,46 @@ pub fn extract_zip_archive(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String
         let l_name_len = read_u16(data, local_offset + 26)? as usize;
         let l_extra_len = read_u16(data, local_offset + 28)? as usize;
         let data_start = local_offset + 30 + l_name_len + l_extra_len;
-        let data_end = data_start + comp_size;
+        let data_end = data_start.checked_add(comp_size).ok_or_else(|| {
+            format!("Invalid compressed size for ZIP entry '{}'.", raw_name)
+        })?;
         if data_end > data.len() {
             return Err(format!("Truncated data for ZIP entry '{}'.", raw_name));
         }
+
+        let remaining_budget = MAX_TOTAL_UNCOMPRESSED_BYTES.saturating_sub(total_uncompressed);
+        let entry_limit = MAX_ENTRY_UNCOMPRESSED_BYTES.min(remaining_budget);
 
         let raw_payload = &data[data_start..data_end];
         let payload: Vec<u8> = if method == 0 {
             if comp_size != uncomp_size {
                 return Err(format!("Truncated data for ZIP entry '{}'.", raw_name));
             }
+            if raw_payload.len() > entry_limit {
+                return Err(format!(
+                    "ZIP archive exceeds maximum allowed extracted size (512 MiB) at '{}'.",
+                    raw_name
+                ));
+            }
             raw_payload.to_vec()
         } else {
             use flate2::read::DeflateDecoder;
             use std::io::Read;
-            let mut decoder = DeflateDecoder::new(raw_payload);
-            let mut buf = Vec::with_capacity(uncomp_size.min(64 * 1024 * 1024));
-            decoder
+            let decoder = DeflateDecoder::new(raw_payload);
+            let mut bounded = decoder.take((entry_limit + 1) as u64);
+            let mut buf = Vec::with_capacity(uncomp_size.min(entry_limit).min(16 * 1024 * 1024));
+            bounded
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Failed decompressing ZIP entry '{}': {}", raw_name, e))?;
+            if buf.len() > entry_limit {
+                return Err(format!(
+                    "ZIP entry '{}' exceeds maximum allowed decompressed size.",
+                    raw_name
+                ));
+            }
             buf
         };
+        total_uncompressed = total_uncompressed.saturating_add(payload.len());
 
         if crc32(&payload) != expected_crc {
             return Err(format!("CRC mismatch in ZIP entry '{}'.", raw_name));
@@ -268,5 +297,18 @@ mod tests {
             extracted[2],
             ("RESTORE_INSTRUCTIONS.txt".to_string(), txt.to_vec())
         );
+    }
+
+    #[test]
+    fn oversized_zip_entry_is_rejected() {
+        let mut archive = build_zip_archive(&[("big.bin", b"tiny")]).unwrap();
+        // Patch uncompressed size in the central directory header to > 256 MiB.
+        let cd_pos = archive
+            .windows(4)
+            .position(|w| w == [0x50, 0x4B, 0x01, 0x02])
+            .unwrap();
+        let huge_size: u32 = 300 * 1024 * 1024;
+        archive[cd_pos + 24..cd_pos + 28].copy_from_slice(&huge_size.to_le_bytes());
+        assert!(extract_zip_archive(&archive).is_err());
     }
 }

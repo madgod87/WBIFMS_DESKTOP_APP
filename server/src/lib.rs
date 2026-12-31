@@ -21,6 +21,7 @@ pub mod sanction_pdf;
 pub mod server_ctrl;
 pub mod single_instance;
 pub mod tray;
+pub mod undo;
 pub mod vendors;
 pub mod zip_bundle;
 

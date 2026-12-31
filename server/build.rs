@@ -100,6 +100,31 @@ fn main() {
     };
     std::fs::write(dest, code).expect("write bundled_emblem.rs");
 
+    // Optional embedded gzip-compressed Typst binary (set WBIFMS_EMBED_TYPST_GZ=/path/to/typst.exe.gz)
+    // Shared automatically by both standalone wbifms-desktop.exe and Tauri wbifms-tauri.exe!
+    println!("cargo:rerun-if-env-changed=WBIFMS_EMBED_TYPST_GZ");
+    let typst_rs = out_dir.join("bundled_typst.rs");
+    let typst_code = if let Ok(gz_env) = env::var("WBIFMS_EMBED_TYPST_GZ") {
+        let gz_path = Path::new(gz_env.trim());
+        if !gz_env.trim().is_empty() && gz_path.exists() {
+            let abs = std::fs::canonicalize(gz_path).expect("canonicalize WBIFMS_EMBED_TYPST_GZ");
+            println!("cargo:rerun-if-changed={}", abs.display());
+            format!(
+                "pub const BUNDLED_TYPST_GZ: Option<&[u8]> = Some(include_bytes!({:?}));",
+                abs.display().to_string()
+            )
+        } else {
+            println!(
+                "cargo:warning=WBIFMS_EMBED_TYPST_GZ={} does not exist; building without embedded Typst",
+                gz_env
+            );
+            "pub const BUNDLED_TYPST_GZ: Option<&[u8]> = None;".to_string()
+        }
+    } else {
+        "pub const BUNDLED_TYPST_GZ: Option<&[u8]> = None;".to_string()
+    };
+    std::fs::write(typst_rs, typst_code).expect("write bundled_typst.rs");
+
     // Embed Windows application icon + VERSIONINFO into wbifms-desktop.exe
     embed_windows_icon(&out_dir);
 }

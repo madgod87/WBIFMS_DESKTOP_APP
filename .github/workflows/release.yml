@@ -1,0 +1,199 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.4.14)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  TYPST_VERSION: "v0.15.1"
+
+jobs:
+  windows-installers:
+    name: Build Windows Self-Contained EXEs & Inno Setup Installers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server
+            src-tauri
+
+      - name: Determine release version
+        id: ver
+        shell: pwsh
+        run: |
+          $rawTag = if ("${{ inputs.tag }}".Trim()) { "${{ inputs.tag }}".Trim() } else { "${{ github.ref_name }}" }
+          $ver = $rawTag -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+') {
+            $cargo = Get-Content server/Cargo.toml -Raw
+            if ($cargo -match 'version\s*=\s*"([^"]+)"') { $ver = $Matches[1] } else { $ver = "1.4.14" }
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$rawTag" >> $env:GITHUB_OUTPUT
+          Write-Host "Building version $ver (tag $rawTag)"
+
+      - name: Download & gzip-compress Typst for embedding inside both EXEs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build-assets | Out-Null
+          $url = "https://github.com/typst/typst/releases/download/$env:TYPST_VERSION/typst-x86_64-pc-windows-msvc.zip"
+          Invoke-WebRequest -Uri $url -OutFile build-assets/typst.zip
+          Expand-Archive -Path build-assets/typst.zip -DestinationPath build-assets/typst_extract -Force
+          $typstExe = Get-ChildItem -Path build-assets/typst_extract -Recurse -Filter "typst.exe" | Select-Object -First 1
+          if (-not $typstExe) { throw "typst.exe not found inside downloaded archive" }
+          $gzPath = (Resolve-Path build-assets).Path + "\typst.exe.gz"
+          python -c "import gzip, shutil, sys; shutil.copyfileobj(open(sys.argv[1],'rb'), gzip.open(sys.argv[2],'wb',compresslevel=6))" $typstExe.FullName $gzPath
+          "WBIFMS_EMBED_TYPST_GZ=$gzPath" >> $env:GITHUB_ENV
+          Write-Host "Prepared embedded Typst archive: $gzPath"
+
+      - name: Build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build standalone browser EXE (with embedded Typst)
+        working-directory: server
+        run: cargo build --release --bin wbifms-desktop
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked --version "^2"
+
+      - name: Build Tauri desktop EXE (with embedded Typst)
+        run: cargo tauri build --no-bundle
+
+      - name: Stage EXEs for Inno Setup & raw downloads
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path portable/windows, artifacts | Out-Null
+          Copy-Item server/target/release/wbifms-desktop.exe portable/windows/wbifms-desktop.exe -Force
+          Copy-Item src-tauri/target/release/wbifms-tauri.exe portable/windows/wbifms-tauri.exe -Force
+          Copy-Item server/target/release/wbifms-desktop.exe artifacts/wbifms-desktop-windows-x64.exe -Force
+          Copy-Item src-tauri/target/release/wbifms-tauri.exe artifacts/wbifms-tauri-windows-x64.exe -Force
+
+      - name: Ensure Inno Setup (iscc) is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              "$(Split-Path $defaultPath)" >> $env:GITHUB_PATH
+            } else {
+              choco install innosetup --no-progress -y
+              "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
+            }
+          }
+
+      - name: Build all 4 Inno Setup installers (Setup + Update for Browser & Tauri)
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          iscc.exe "/DMyAppVersion=$v" installer/wbifms_setup.iss
+          iscc.exe "/DMyAppVersion=$v" installer/wbifms_update.iss
+          iscc.exe "/DMyAppVersion=$v" installer/wbifms_tauri_setup.iss
+          iscc.exe "/DMyAppVersion=$v" installer/wbifms_tauri_update.iss
+          Copy-Item installer/output/*.exe artifacts/ -Force
+          Get-ChildItem artifacts | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: artifacts/*.exe
+
+  linux-builds:
+    name: Build Linux Self-Contained Server & Tauri Bundles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            server
+            src-tauri
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Download & gzip-compress Typst for embedding inside both binaries
+        run: |
+          mkdir -p build-assets/typst_extract
+          curl -fsSL "https://github.com/typst/typst/releases/download/${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o build-assets/typst.tar.xz
+          tar -xJf build-assets/typst.tar.xz -C build-assets/typst_extract
+          TYPST_BIN=$(find build-assets/typst_extract -type f -name typst | head -n 1)
+          gzip -6 -c "$TYPST_BIN" > build-assets/typst.gz
+          echo "WBIFMS_EMBED_TYPST_GZ=$(pwd)/build-assets/typst.gz" >> "$GITHUB_ENV"
+
+      - name: Build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build standalone server binary (with embedded Typst)
+        working-directory: server
+        run: cargo build --release --bin wbifms-desktop
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked --version "^2"
+
+      - name: Build Tauri Linux bundles (with embedded Typst)
+        run: cargo tauri build
+
+      - name: Stage Linux artifacts
+        run: |
+          mkdir -p artifacts
+          cp server/target/release/wbifms-desktop artifacts/wbifms-desktop-linux-x64
+          find src-tauri/target/release/bundle -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} artifacts/ \;
+          ls -lh artifacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-assets
+          path: artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [windows-installers, linux-builds]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create/Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.value }}
+          generate_release_notes: true
+          files: release-assets/*

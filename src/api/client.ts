@@ -40,12 +40,15 @@ import type {
   SanctionPdfResult,
   TypstStatus,
   UpdateAllotmentRequest,
+  UndoExecuteResponse,
+  UndoListResponse,
   VbgramgFtoSyncSummary,
   VbgramgGpAllotmentExpReport,
   VbgramgGpStatusReport,
   WbjitMgnregaReport,
   UpdateBillRequest,
 } from "../types/wbifms";
+import { getCachedDownloadDir } from "../utils/tauri";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -74,6 +77,32 @@ async function downloadFile(
   const filename = match?.[1] || fallbackName;
 
   const blob = await res.blob();
+
+  // If the user configured a custom download folder, save directly there via local server.
+  if (getCachedDownloadDir()) {
+    try {
+      const form = new FormData();
+      form.append("filename", filename);
+      form.append("file", blob, filename);
+      const saveRes = await fetch("/api/downloads/save-file", {
+        method: "POST",
+        body: form,
+      });
+      if (saveRes.ok) {
+        const saved = (await saveRes.json()) as {
+          saved_path: string;
+          filename: string;
+        };
+        window.dispatchEvent(
+          new CustomEvent("wbifms:download-saved", { detail: saved })
+        );
+        return saved.saved_path || saved.filename || filename;
+      }
+    } catch {
+      // Fall through to standard browser download if custom folder save fails.
+    }
+  }
+
   const objUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objUrl;
@@ -871,4 +900,16 @@ export const api = {
       `/api/attention-resolutions?category=${encodeURIComponent(category)}&entity_key=${encodeURIComponent(entityKey)}`,
       { method: "DELETE" }
     ),
+
+  listUndo: () => requestJson<UndoListResponse>("/api/undo"),
+
+  executeUndo: (id: number) =>
+    requestJson<UndoExecuteResponse>(`/api/undo/${encodeURIComponent(String(id))}`, {
+      method: "POST",
+    }),
+
+  openDownloadDir: () =>
+    requestJson<{ opened: string }>("/api/settings/open-download-dir", {
+      method: "POST",
+    }),
 };

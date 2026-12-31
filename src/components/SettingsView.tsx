@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw, Eye, Trash2, AlertTriangle, Github, GitBranch, Globe, MessageCircle } from "lucide-react";
+import { Save, DatabaseBackup, Upload, FileSpreadsheet, CheckCircle2, RotateCcw, Eye, Trash2, AlertTriangle, FolderOpen, Github, GitBranch, Globe, MessageCircle } from "lucide-react";
 import { api } from "../api/client";
+import { isTauriRuntime, pickNativeFolder, setCachedDownloadDir } from "../utils/tauri";
 import type {
   AccessImportSummary,
   AppSettings,
@@ -594,6 +595,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
             </div>
+          </div>
+
+          <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-teal-950">
+                Download Folder for Exports (Excel, PDF, ZIP &amp; Backups)
+              </label>
+              <span className="text-[11px] text-teal-800">
+                {settings.download_dir?.trim()
+                  ? "Custom folder active"
+                  : "Using system default Downloads folder"}
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                value={settings.download_dir || ""}
+                onChange={(e) => update("download_dir", e.target.value)}
+                placeholder="Leave blank for default Downloads folder, e.g. D:\\WBIFMS_Exports"
+                className="flex-1 min-w-0 px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+              />
+              <div className="flex flex-wrap gap-1.5 shrink-0">
+                {isTauriRuntime() && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await pickNativeFolder(settings.download_dir);
+                      if (picked) {
+                        const next = { ...settings, download_dir: picked };
+                        setSettings(next);
+                        setCachedDownloadDir(picked);
+                        await api.saveSettings(next);
+                        onSettingsSaved(next);
+                        onNotify(`Download folder set to: ${picked}`, "success");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Browse...
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await api.openDownloadDir();
+                      onNotify(`Opened: ${res.opened}`, "info");
+                    } catch (err) {
+                      onNotify(String(err), "error");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 transition-colors"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Open Folder
+                </button>
+                {settings.download_dir?.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => update("download_dir", "")}
+                    className="px-2.5 py-2 text-xs font-medium rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-300 transition-colors"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              When configured, every exported Excel, A4 PDF, Sanction Order, Audit Pack, and backup saves straight into this folder automatically (with numbered filenames on collisions). Click Save Settings after typing a path manually.
+            </p>
           </div>
 
           <div>

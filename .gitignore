@@ -1,6 +1,8 @@
 node_modules/
 dist/
 server/target/
+src-tauri/target/
+src-tauri/gen/
 *.db
 *.db-wal
 *.db-shm
@@ -10,3 +12,5 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+releases/*.exe
+portable/windows/*.exe

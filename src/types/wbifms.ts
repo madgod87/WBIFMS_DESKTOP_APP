@@ -357,11 +357,34 @@ export interface AppSettings {
   treasury_address: string;
   emblem_path: string;
   auto_backup_dir: string;
+  download_dir?: string;
   backup_keep_count?: number;
   office_unit_name?: string;
   gp_names_csv?: string;
   typst_binary_path: string;
   default_fy: string;
+}
+
+export interface UndoStackItem {
+  id: number;
+  action_type: string;
+  entity_type: string;
+  entity_key: string;
+  summary: string;
+  created_at: string;
+  step_number: number;
+  can_undo: boolean;
+}
+
+export interface UndoListResponse {
+  items: UndoStackItem[];
+  max_steps: number;
+}
+
+export interface UndoExecuteResponse {
+  undone: UndoStackItem;
+  message: string;
+  remaining: UndoStackItem[];
 }
 
 export interface SanctionPdfResult {

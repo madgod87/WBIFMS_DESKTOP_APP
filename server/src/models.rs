@@ -476,6 +476,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub auto_backup_dir: String,
     #[serde(default)]
+    pub download_dir: String,
+    #[serde(default)]
     pub backup_keep_count: usize,
     #[serde(default)]
     pub office_unit_name: String,
