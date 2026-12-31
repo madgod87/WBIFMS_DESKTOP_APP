@@ -13,6 +13,8 @@ import {
   Loader2,
   Save,
   History,
+  Copy,
+  Check,
 } from "lucide-react";
 import { api } from "../api/client";
 import type { GdrivePublicStatus, GdriveSnapshotInfo } from "../types/wbifms";
@@ -41,6 +43,31 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [lastAuthUrl, setLastAuthUrl] = useState("");
+  const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
+
+  const handleCopyAuthUrl = async () => {
+    if (!lastAuthUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(lastAuthUrl);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = lastAuthUrl;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedAuthUrl(true);
+      onNotify("Google sign-in link copied. Paste it into Chrome to sign in.", "success");
+      setTimeout(() => setCopiedAuthUrl(false), 3000);
+    } catch {
+      onNotify("Could not copy automatically. Long-press the link to copy or open in Chrome.", "info");
+    }
+  };
 
   const applyStatus = useCallback((st: GdrivePublicStatus) => {
     setStatus(st);
@@ -469,20 +496,39 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
           <div className="flex items-start gap-2 text-amber-900">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              Complete Google sign-in in your browser. On desktop it connects automatically. If not, paste the callback URL or code below:
+              Complete Google sign-in in your browser (on Android, copy the link and open it in Chrome). Then paste the callback URL or code below:
             </span>
           </div>
           {lastAuthUrl && (
-            <a
-              href={lastAuthUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-block underline text-teal-800 text-[11px]"
-            >
-              Re-open Google Sign-In Link
-            </a>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyAuthUrl}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-medium text-[11px]"
+              >
+                {copiedAuthUrl ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    Copied Link
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Sign-In Link
+                  </>
+                )}
+              </button>
+              <a
+                href={lastAuthUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block underline text-teal-800 text-[11px]"
+              >
+                Re-open Google Sign-In Link
+              </a>
+            </div>
           )}
-          <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
@@ -493,7 +539,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
               type="button"
               onClick={handleCompleteManual}
               disabled={busy !== null || !manualCode.trim()}
-              className="px-3 py-1.5 rounded-md bg-amber-800 hover:bg-amber-900 text-white font-semibold disabled:opacity-60"
+              className="px-3 py-1.5 rounded-md bg-amber-800 hover:bg-amber-900 text-white font-semibold disabled:opacity-60 shrink-0"
             >
               Verify Code
             </button>

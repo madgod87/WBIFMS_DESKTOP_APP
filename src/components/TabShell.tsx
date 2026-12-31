@@ -174,87 +174,98 @@ export const TabShell: React.FC = () => {
   }, [addTab, closeTab]);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#06131A]">
+    <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[#06131A]">
       {/* Multi-Tab Bar */}
-      <header className="h-10 shrink-0 bg-gradient-to-r from-[#06131A] via-[#0B222D] to-[#081A24] border-b border-teal-900/60 flex items-center px-1.5 sm:px-2 gap-1 select-none print:hidden">
-        <div className="hidden md:flex items-center gap-1.5 pl-1 pr-2 mr-1 border-r border-white/10 shrink-0">
-          <img src="/app_icon.png" alt="WBIFMS" className="w-5 h-5 rounded-sm" />
-          <span className="text-[11px] font-bold tracking-wide text-teal-200">
-            WBIFMS
-          </span>
-        </div>
+      <header
+        className="shrink-0 bg-gradient-to-r from-[#06131A] via-[#0B222D] to-[#081A24] border-b border-teal-900/60 select-none print:hidden"
+        style={{
+          paddingTop: "env(safe-area-inset-top, 0px)",
+          paddingLeft: "env(safe-area-inset-left, 0px)",
+          paddingRight: "env(safe-area-inset-right, 0px)",
+        }}
+      >
+        <div className="h-11 sm:h-10 flex items-center px-1.5 sm:px-2 gap-1">
+          <div className="hidden md:flex items-center gap-1.5 pl-1 pr-2 mr-1 border-r border-white/10 shrink-0">
+            <img src="/app_icon.png" alt="WBIFMS" className="w-5 h-5 rounded-sm" />
+            <span className="text-[11px] font-bold tracking-wide text-teal-200">
+              WBIFMS
+            </span>
+          </div>
 
-        <div className="flex-1 flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
-          {tabs.map((tab) => {
-            const isActive = tab.id === activeId;
-            return (
-              <div
-                key={tab.id}
-                onClick={() => setActiveId(tab.id)}
-                onAuxClick={(e) => {
-                  if (e.button === 1 && tabs.length > 1) {
-                    e.preventDefault();
-                    closeTab(tab.id);
-                  }
-                }}
-                title={tab.title}
-                className={`group flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-t-lg text-xs cursor-pointer transition-colors shrink-0 max-w-[200px] sm:max-w-[240px] border-t border-x ${
-                  isActive
-                    ? "bg-[#F2F6F8] text-slate-900 border-teal-400/50 font-semibold shadow-sm"
-                    : "bg-white/5 text-slate-300 border-transparent hover:bg-white/10 hover:text-white"
-                }`}
-              >
-                <Layers
-                  className={`w-3 h-3 shrink-0 ${
-                    isActive ? "text-teal-700" : "text-teal-400/70"
-                  }`}
-                />
-                <span className="truncate flex-1">{tab.title}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    popOutTab(tab);
+          <div className="flex-1 flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+            {tabs.map((tab) => {
+              const isActive = tab.id === activeId;
+              return (
+                <div
+                  key={tab.id}
+                  onClick={() => setActiveId(tab.id)}
+                  onAuxClick={(e) => {
+                    if (e.button === 1 && tabs.length > 1) {
+                      e.preventDefault();
+                      closeTab(tab.id);
+                    }
                   }}
-                  title="Open tab in separate window"
-                  className={`p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity ${
+                  title={tab.title}
+                  className={`group flex items-center gap-1.5 h-9 sm:h-8 px-2.5 sm:px-3 rounded-t-lg text-xs cursor-pointer transition-colors shrink-0 max-w-[180px] sm:max-w-[240px] border-t border-x ${
                     isActive
-                      ? "hover:bg-slate-200 text-slate-500"
-                      : "hover:bg-white/20 text-slate-300"
+                      ? "bg-[#F2F6F8] text-slate-900 border-teal-400/50 font-semibold shadow-sm"
+                      : "bg-white/5 text-slate-300 border-transparent hover:bg-white/10 hover:text-white"
                   }`}
                 >
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </button>
-                {tabs.length > 1 && (
+                  <Layers
+                    className={`w-3 h-3 shrink-0 ${
+                      isActive ? "text-teal-700" : "text-teal-400/70"
+                    }`}
+                  />
+                  <span className="truncate flex-1">{tab.title}</span>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      closeTab(tab.id);
+                      popOutTab(tab);
                     }}
-                    title="Close tab (Ctrl+W)"
-                    className={`p-0.5 rounded transition-colors ${
+                    title="Open tab in separate window"
+                    className={`compact-control hidden sm:inline-flex p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity ${
                       isActive
-                        ? "hover:bg-red-100 text-slate-500 hover:text-red-700"
-                        : "hover:bg-white/20 text-slate-400 hover:text-white"
+                        ? "hover:bg-slate-200 text-slate-500"
+                        : "hover:bg-white/20 text-slate-300"
                     }`}
                   >
-                    <X className="w-3 h-3" />
+                    <ExternalLink className="w-2.5 h-2.5" />
                   </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  {tabs.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.id);
+                      }}
+                      aria-label={`Close ${tab.title}`}
+                      title="Close tab (Ctrl+W)"
+                      className={`compact-control p-1 sm:p-0.5 rounded transition-colors ${
+                        isActive
+                          ? "hover:bg-red-100 text-slate-500 hover:text-red-700"
+                          : "hover:bg-white/20 text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      <X className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
-        <button
-          type="button"
-          onClick={() => addTab("/?tab=overview")}
-          title="Open new tab (Ctrl+T)"
-          className="h-7 w-7 rounded-lg bg-teal-600/25 hover:bg-teal-500/40 text-teal-100 border border-teal-500/40 flex items-center justify-center shrink-0 transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-        </button>
+          <button
+            type="button"
+            onClick={() => addTab("/?tab=overview")}
+            aria-label="Open new tab"
+            title="Open new tab (Ctrl+T)"
+            className="compact-control h-8 w-8 sm:h-7 sm:w-7 rounded-lg bg-teal-600/25 hover:bg-teal-500/40 text-teal-100 border border-teal-500/40 flex items-center justify-center shrink-0 transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
       {/* Independent state-preserving tab panes */}

@@ -2,14 +2,56 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
 @layer base {
+  html {
+    height: 100%;
+    scroll-padding-bottom: calc(4.5rem + var(--sab));
+    -webkit-tap-highlight-color: rgba(13, 148, 136, 0.14);
+  }
+
   body {
     @apply bg-[#F3F6F8] text-slate-900 antialiased;
+    overflow-wrap: break-word;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
   }
 
   input, select, textarea {
     @apply focus:outline-none focus:ring-2 focus:ring-teal-500/35 focus:border-teal-600 transition-shadow;
   }
+
+  /* Keep touch controls comfortable on phones without bloating desktop layouts */
+  @media (pointer: coarse) {
+    button:not(.compact-control),
+    select,
+    input:not([type="checkbox"]):not([type="radio"]) {
+      min-height: 40px;
+    }
+  }
+}
+
+.safe-top {
+  padding-top: var(--sat);
+}
+.safe-bottom {
+  padding-bottom: var(--sab);
+}
+.safe-x {
+  padding-left: var(--sal);
+  padding-right: var(--sar);
+}
+
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
 }
 
 .no-scrollbar::-webkit-scrollbar {

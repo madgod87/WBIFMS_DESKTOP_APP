@@ -221,7 +221,14 @@ jobs:
           if ! echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
             VER=$(grep -m1 '^version' server/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           fi
+          CORE_VER=$(echo "$VER" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
+          MAJOR=$(echo "$CORE_VER" | cut -d. -f1)
+          MINOR=$(echo "$CORE_VER" | cut -d. -f2)
+          PATCH=$(echo "$CORE_VER" | cut -d. -f3)
+          VER_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "Android versionName=$VER, versionCode=$VER_CODE"
 
       - name: Build frontend
         run: |
@@ -231,7 +238,7 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --locked --version "^2"
 
-      - name: Initialize Android Gradle project
+      - name: Initialize & patch Android Gradle project (safe-area insets + versionCode)
         run: |
           if [ ! -d src-tauri/gen/android ]; then
             cargo tauri android init --ci
@@ -242,10 +249,78 @@ jobs:
             sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
           fi
 
+          # Fix Android 15/16 edge-to-edge overlap with status bar, nav bar, display cutouts, and IME keyboard
+          MAIN_ACT=$(find src-tauri/gen/android/app/src/main -name "MainActivity.kt" | head -n 1)
+          if [ -n "$MAIN_ACT" ]; then
+            PKG_LINE=$(grep -m1 '^package ' "$MAIN_ACT")
+            cat > "$MAIN_ACT" <<EOF
+          ${PKG_LINE}
+
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.view.View
+          import androidx.core.view.ViewCompat
+          import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.core.view.WindowInsetsControllerCompat
+
+          class MainActivity : TauriActivity() {
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+
+              WindowCompat.setDecorFitsSystemWindows(window, false)
+              val barColor = Color.parseColor("#06131A")
+              @Suppress("DEPRECATION")
+              window.statusBarColor = barColor
+              @Suppress("DEPRECATION")
+              window.navigationBarColor = barColor
+
+              val controller = WindowInsetsControllerCompat(window, window.decorView)
+              controller.isAppearanceLightStatusBars = false
+              controller.isAppearanceLightNavigationBars = false
+
+              val contentView = findViewById<View>(android.R.id.content)
+              contentView.setBackgroundColor(barColor)
+              ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, insets ->
+                val bars = insets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+                val bottomInset = maxOf(bars.bottom, ime.bottom)
+                view.setPadding(bars.left, bars.top, bars.right, bottomInset)
+                WindowInsetsCompat.CONSUMED
+              }
+              ViewCompat.requestApplyInsets(contentView)
+            }
+          }
+          EOF
+            echo "Patched $MAIN_ACT for system-bar & cutout safe-area insets."
+          else
+            echo "::warning::MainActivity.kt not found; safe-area patch skipped."
+          fi
+
+          # Set deterministic monotonically increasing versionCode & versionName for in-place updates
+          GRADLE_FILE="src-tauri/gen/android/app/build.gradle.kts"
+          if [ -f "$GRADLE_FILE" ]; then
+            VER_NAME="${{ steps.ver.outputs.version }}"
+            VER_CODE="${{ steps.ver.outputs.version_code }}"
+            python3 - "$GRADLE_FILE" "$VER_NAME" "$VER_CODE" <<'PY'
+          import re, sys
+          path, ver_name, ver_code = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open(path, "r", encoding="utf-8").read()
+          text, n_code = re.subn(r'versionCode\s*=\s*[^\n]+', f'versionCode = {ver_code}', text, count=1)
+          text, n_name = re.subn(r'versionName\s*=\s*[^\n]+', f'versionName = "{ver_name}"', text, count=1)
+          if n_code == 0 or n_name == 0:
+              print(f"::warning::Could not patch versionCode ({n_code}) / versionName ({n_name}) in {path}")
+          open(path, "w", encoding="utf-8").write(text)
+          print(f"Patched {path}: versionCode={ver_code}, versionName={ver_name}")
+          PY
+          fi
+
       - name: Build Android APK (aarch64)
         run: cargo tauri android build --apk --target aarch64
 
-      - name: Stage & sign APK
+      - name: Stage & sign APK (Fresh + Update installers)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -259,6 +334,7 @@ jobs:
             exit 1
           fi
           OUT_APK="artifacts/WBIFMS_Android_v${{ steps.ver.outputs.version }}.apk"
+          OUT_UPDATE_APK="artifacts/WBIFMS_Android_Update_v${{ steps.ver.outputs.version }}.apk"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/wbifms-release.keystore
             APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -270,7 +346,7 @@ jobs:
               --out "$OUT_APK" "$RAW_APK"
             rm -f /tmp/wbifms-release.keystore
           else
-            # Fallback: debug-sign so the APK is directly installable without extra secrets
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set. Using an ephemeral debug key; configure persistent keystore secrets for seamless in-place upgrades across releases."
             KEYSTORE="/tmp/debug.keystore"
             keytool -genkey -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WBIFMS,O=WBIFMS,C=IN"
             APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -282,7 +358,11 @@ jobs:
               --out "$OUT_APK" "$RAW_APK"
             rm -f "$KEYSTORE"
           fi
-          ls -lh "$OUT_APK"
+          cp "$OUT_APK" "$OUT_UPDATE_APK"
+          if [ -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]; then
+            "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$OUT_APK" | head -n 5 || true
+          fi
+          ls -lh artifacts/*.apk
 
       - uses: actions/upload-artifact@v4
         with:

@@ -154,7 +154,7 @@ export const UndoMenu: React.FC<UndoMenuProps> = ({
         <div
           role="menu"
           aria-label="Undo History (Last 5 Actions)"
-          className="absolute right-0 mt-2 w-[340px] sm:w-[380px] max-w-[92vw] rounded-xl bg-white border border-slate-200 shadow-2xl z-50 overflow-hidden"
+          className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-auto mt-2 sm:w-[380px] max-w-none sm:max-w-[92vw] rounded-xl bg-white border border-slate-200 shadow-2xl z-50 overflow-hidden"
         >
           <div className="px-3.5 py-2.5 bg-gradient-to-r from-[#0B222D] to-[#0D3847] text-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">

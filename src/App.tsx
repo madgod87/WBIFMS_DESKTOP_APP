@@ -1,5 +1,20 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Cloud, CloudOff, Info, PanelLeftOpen, Search, X } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  FilePlus2,
+  FileUp,
+  Info,
+  LayoutDashboard,
+  Menu,
+  PanelLeftOpen,
+  ReceiptText,
+  Search,
+  X,
+} from "lucide-react";
 import { api } from "./api/client";
 import type { AppSettings, BillDetail, NavTab } from "./types/wbifms";
 import { currentIndianFY } from "./utils/format";
@@ -117,9 +132,12 @@ export default function App() {
   const [focusHoa, setFocusHoa] = useState<string | null>(null);
   const [sidebarHidden, setSidebarHidden] = useState<boolean>(() => {
     try {
-      return localStorage.getItem("wbifms_sidebar_hidden_v1") === "1";
+      const saved = localStorage.getItem("wbifms_sidebar_hidden_v1");
+      if (saved === "1") return true;
+      if (saved === "0") return typeof window !== "undefined" && window.innerWidth < 1024;
+      return typeof window !== "undefined" && window.innerWidth < 1024;
     } catch {
-      return false;
+      return typeof window !== "undefined" && window.innerWidth < 1024;
     }
   });
 
@@ -399,7 +417,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-gradient-to-br from-[#F2F6F8] via-[#F7FAFB] to-[#ECF4F3] print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
+    <div className="h-[100dvh] w-screen flex overflow-hidden bg-gradient-to-br from-[#F2F6F8] via-[#F7FAFB] to-[#ECF4F3] print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden relative">
         {!sidebarHidden && (
           <>
@@ -444,7 +462,7 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-24 md:pb-6 scroll-pb-24 md:scroll-pb-6">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3 -mt-1 print:hidden">
             <div className="flex items-center gap-2">
               {sidebarHidden && (
@@ -687,10 +705,67 @@ export default function App() {
         }}
       />
 
+      {/* Mobile Bottom Navigation Bar (phones & compact tablets) */}
+      <nav
+        aria-label="Primary mobile navigation"
+        className="md:hidden print:hidden fixed bottom-0 inset-x-0 z-30 bg-[#06131A]/98 backdrop-blur border-t border-teal-900/60 shadow-[0_-4px_16px_rgba(0,0,0,0.22)]"
+        style={{
+          paddingBottom: "env(safe-area-inset-bottom, 0px)",
+          paddingLeft: "env(safe-area-inset-left, 0px)",
+          paddingRight: "env(safe-area-inset-right, 0px)",
+        }}
+      >
+        <div className="grid grid-cols-5 h-[58px]">
+          {(
+            [
+              { id: "overview" as NavTab, label: "Home", icon: <LayoutDashboard className="w-5 h-5" /> },
+              { id: "allotments" as NavTab, label: "Allotment", icon: <FileUp className="w-5 h-5" /> },
+              { id: "bill-entry" as NavTab, label: "New Bill", icon: <FilePlus2 className="w-5 h-5" /> },
+              { id: "bills" as NavTab, label: "Bills", icon: <ReceiptText className="w-5 h-5" /> },
+            ] as const
+          ).map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id !== "bill-entry") setQuickBillHoa(undefined);
+                  setActiveTab(item.id);
+                  if (!sidebarHidden) toggleSidebar(true);
+                }}
+                aria-current={active ? "page" : undefined}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+                  active
+                    ? "text-emerald-300 bg-white/10"
+                    : "text-slate-300 hover:text-white active:bg-white/10"
+                }`}
+              >
+                {item.icon}
+                <span className="truncate max-w-full px-1">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => toggleSidebar()}
+            aria-label="Open full menu"
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+              !sidebarHidden
+                ? "text-emerald-300 bg-white/10"
+                : "text-slate-300 hover:text-white active:bg-white/10"
+            }`}
+          >
+            <Menu className="w-5 h-5" />
+            <span>Menu</span>
+          </button>
+        </div>
+      </nav>
+
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 max-w-md rounded-xl shadow-lg border px-4 py-3 flex items-start gap-2.5 text-sm ${
+          className={`fixed bottom-20 md:bottom-5 left-3 right-3 md:left-auto md:right-5 z-50 md:max-w-md rounded-xl shadow-lg border px-4 py-3 flex items-start gap-2.5 text-sm ${
             toast.type === "success"
               ? "bg-emerald-900 text-white border-emerald-700"
               : toast.type === "error"

@@ -233,7 +233,7 @@ export const ProfilesAndExtrasPanel: React.FC<Props> = ({
           ))}
         </div>
         <form onSubmit={handleCreateProfile} className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-          <input required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New Office / DDO Name" className="flex-1 min-w-[200px] px-3 py-1.5 text-xs border rounded-lg" />
+          <input required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New Office / DDO Name" className="flex-1 w-full sm:w-auto sm:min-w-[200px] px-3 py-1.5 text-xs border rounded-lg" />
           <input value={newDdo} onChange={(e) => setNewDdo(e.target.value)} placeholder="DDO Code (e.g. NAAPRA002)" className="w-48 px-3 py-1.5 text-xs font-mono border rounded-lg" />
           <button type="submit" className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-teal-700 text-white rounded-lg">
             <Plus className="w-3.5 h-3.5" /> Create Profile

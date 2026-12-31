@@ -114,7 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-64 bg-gradient-to-b from-[#07171F] via-[#0B222D] to-[#0D2B38] text-slate-100 flex flex-col shrink-0 select-none border-r border-teal-900/50 shadow-xl">
+    <aside className="w-64 h-full max-h-[100dvh] overflow-y-auto bg-gradient-to-b from-[#07171F] via-[#0B222D] to-[#0D2B38] text-slate-100 flex flex-col shrink-0 select-none border-r border-teal-900/50 shadow-xl safe-bottom">
       <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <img

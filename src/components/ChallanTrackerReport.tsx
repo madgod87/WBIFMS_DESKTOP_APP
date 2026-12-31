@@ -753,7 +753,7 @@ export const ChallanTrackerReport: React.FC<Props> = ({ financialYear, onNotify 
               <input required type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Amount (₹)" className="px-2 py-1.5 text-xs border rounded-lg font-mono" />
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Remarks (optional)" className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs border rounded-lg" />
+              <input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Remarks (optional)" className="flex-1 w-full sm:w-auto sm:min-w-[200px] px-2.5 py-1.5 text-xs border rounded-lg" />
               <button type="submit" className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold bg-teal-700 text-white rounded-lg hover:bg-teal-800">
                 <Plus className="w-3.5 h-3.5" /> Add Challan
               </button>

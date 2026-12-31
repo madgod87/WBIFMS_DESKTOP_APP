@@ -4,7 +4,7 @@
 ; updates Start Menu / Desktop / Startup shortcuts, and preserves all office data.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.4.14"
+  #define MyAppVersion "1.5.2"
 #endif
 #define MyAppName "WBIFMS Bill & Allotment Manager"
 #define MyAppPublisher "madgod87"

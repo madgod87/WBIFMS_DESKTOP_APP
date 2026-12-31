@@ -1374,7 +1374,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
           <span className="text-xs font-semibold text-navy-900 whitespace-nowrap">
             Search / Mark by FTO No:
           </span>
-          <div className="relative flex-1 min-w-[260px] max-w-xl">
+          <div className="relative flex-1 w-full sm:w-auto sm:min-w-[260px] max-w-xl">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
             <input
               value={ftoSearch}
@@ -1461,7 +1461,7 @@ export const BillsRegisterView: React.FC<BillsRegisterViewProps> = ({
             Select bills by pasted bill numbers or bulk FTO list
           </summary>
           <div className="mt-3 flex flex-wrap items-end gap-3">
-            <label className="min-w-[280px] flex-1 text-xs font-medium text-slate-700">
+            <label className="w-full sm:w-auto sm:min-w-[280px] flex-1 text-xs font-medium text-slate-700">
               Paste bill numbers or FTO numbers (one per line or separated by commas)
               <textarea
                 rows={3}

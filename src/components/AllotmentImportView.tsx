@@ -983,8 +983,13 @@ export const AllotmentImportView: React.FC<AllotmentImportViewProps> = ({
             }}
           />
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full table-fixed text-xs">
+        <div
+          className="overflow-x-auto"
+          tabIndex={0}
+          role="region"
+          aria-label="Allotment records table"
+        >
+          <table className="w-full min-w-[760px] lg:min-w-0 table-fixed text-xs">
             <thead className="bg-slate-50 text-slate-600 text-[11px] uppercase border-b">
               <tr>
                 <th className="py-2 px-2.5 text-left w-[15%]">ID / Type / Date</th>

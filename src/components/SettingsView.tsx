@@ -388,9 +388,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div>
         <h2 className="text-xl font-bold text-navy-900">Office Settings & Backup</h2>
         <p className="text-sm text-slate-500">
-          Configure Sanction Order letterhead, State Emblem image, bill output directory, Typst compiler, and SQLite backups.
+          Configure Google Drive cross-OS sync, Sanction Order letterhead, State Emblem image, bill output directory, Typst compiler, and SQLite backups.
         </p>
       </div>
+
+      <GoogleDriveSyncCard onNotify={onNotify} onDataChanged={onDataChanged} />
 
       <form
         onSubmit={handleSave}
@@ -1226,8 +1228,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </a>
         </div>
       </div>
-
-      <GoogleDriveSyncCard onNotify={onNotify} onDataChanged={onDataChanged} />
 
       <ProfilesAndExtrasPanel
         defaultFy={settings?.default_fy || "2026-2027"}

@@ -692,7 +692,7 @@ export const BillEditModal: React.FC<BillEditModalProps> = ({
                             );
                             update("by_transfers", next);
                           }}
-                          className="flex-1 min-w-[200px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
+                          className="flex-1 w-full sm:w-auto sm:min-w-[200px] px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg"
                         />
                         {arr.length > 1 && (
                           <button
