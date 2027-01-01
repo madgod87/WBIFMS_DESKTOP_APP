@@ -57,6 +57,14 @@ export function isAndroidDevice(): boolean {
   return isAndroidNativeBridge() || /Android/i.test(navigator.userAgent || "");
 }
 
+export type AppVariant = "android" | "tauri" | "desktop";
+
+export function detectAppVariant(): AppVariant {
+  if (isAndroidDevice()) return "android";
+  if (isTauriRuntime()) return "tauri";
+  return "desktop";
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

@@ -15,6 +15,7 @@ import type {
 import { ProfilesAndExtrasPanel } from "./ProfilesPanel";
 import { GoogleDriveSyncCard } from "./GoogleDriveSyncCard";
 import { UsersManagementCard } from "./UsersManagementCard";
+import { UpdateCheckCard } from "./UpdateCheckCard";
 
 interface SettingsViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
@@ -399,6 +400,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Configure Google Drive cross-OS sync, Sanction Order letterhead, State Emblem image, bill output directory, Typst compiler, and SQLite backups.
         </p>
       </div>
+
+      <UpdateCheckCard onNotify={onNotify} />
 
       <GoogleDriveSyncCard
         onNotify={onNotify}

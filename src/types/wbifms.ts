@@ -406,6 +406,20 @@ export interface GdrivePublicStatus {
   shared_folder_id: string;
 }
 
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  platform: string;
+  variant: "android" | "tauri" | "desktop" | string;
+  asset_name: string;
+  asset_size_bytes: number;
+  download_url: string;
+  release_url: string;
+  published_at: string;
+  release_notes: string;
+}
+
 export type UserRole = "admin" | "operator" | "viewer";
 export type ModuleCode = "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10";
 

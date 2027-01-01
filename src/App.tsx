@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDownToLine,
   BarChart3,
   BookOpen,
   CheckCircle2,
@@ -19,7 +20,13 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api/client";
-import type { AppSettings, AuthUser, BillDetail, NavTab } from "./types/wbifms";
+import type {
+  AppSettings,
+  AuthUser,
+  BillDetail,
+  NavTab,
+  UpdateCheckResponse,
+} from "./types/wbifms";
 import { currentIndianFY } from "./utils/format";
 import { canAccessTab, firstAllowedTab } from "./utils/modules";
 import { Sidebar } from "./components/Sidebar";
@@ -30,6 +37,7 @@ import { SanctionPrintModal } from "./components/SanctionPrintModal";
 import { UndoMenu } from "./components/UndoMenu";
 import {
   broadcastDataChanged,
+  detectAppVariant,
   isEmbeddedInTabShell,
   notifyShellTabTitle,
   requestOpenInAppTab,
@@ -127,6 +135,7 @@ export default function App() {
     kind: "idle" | "syncing" | "synced" | "offline" | "conflict";
     label: string;
   }>({ kind: "idle", label: "" });
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResponse | null>(null);
   const autoBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [attentionFilter, setAttentionFilter] = useState<{
@@ -266,6 +275,16 @@ export default function App() {
       })
       .catch(() => {
         // Never interrupt offline startup
+      });
+    api
+      .checkForUpdate(detectAppVariant())
+      .then((res) => {
+        if (!cancelled && res.update_available) {
+          setAvailableUpdate(res);
+        }
+      })
+      .catch(() => {
+        // Silently ignore offline / rate-limited checks
       });
     return () => {
       cancelled = true;
@@ -605,6 +624,19 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-2 ml-auto">
+              {availableUpdate && (
+                <a
+                  href={availableUpdate.download_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`Download ${availableUpdate.asset_name || `v${availableUpdate.latest_version}`}`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 transition-colors shadow-xs shrink-0"
+                >
+                  <ArrowDownToLine className="w-3 h-3" />
+                  <span>v{availableUpdate.latest_version}</span>
+                  <span className="hidden md:inline">Update</span>
+                </a>
+              )}
               {driveBadge.kind !== "idle" && canAccessTab(currentUser, "settings") && (
                 <button
                   type="button"

@@ -1464,4 +1464,256 @@ pub(super) async fn gdrive_check_on_open_handler(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub(super) struct UpdateCheckQuery {
+    #[serde(default)]
+    variant: Option<String>,
+}
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct UpdateCheckResponse {
+    current_version: String,
+    latest_version: String,
+    update_available: bool,
+    platform: String,
+    variant: String,
+    asset_name: String,
+    asset_size_bytes: u64,
+    download_url: String,
+    release_url: String,
+    published_at: String,
+    release_notes: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GithubLatestRelease {
+    tag_name: String,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    published_at: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let base = cleaned.split(['-', '+']).next().unwrap_or(cleaned);
+    let mut parts = base.split('.');
+    let maj = parts.next()?.trim().parse::<u64>().ok()?;
+    let min = parts.next().unwrap_or("0").trim().parse::<u64>().ok()?;
+    let pat = parts.next().unwrap_or("0").trim().parse::<u64>().ok()?;
+    Some((maj, min, pat))
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => {
+            let c = current.trim().trim_start_matches(['v', 'V']);
+            let l = latest.trim().trim_start_matches(['v', 'V']);
+            !l.is_empty() && l != c
+        }
+    }
+}
+
+fn normalize_variant(raw: Option<&str>) -> String {
+    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "android" => "android".to_string(),
+        "tauri" => "tauri".to_string(),
+        "desktop" | "browser" => "desktop".to_string(),
+        _ => {
+            if cfg!(target_os = "android") {
+                "android".to_string()
+            } else {
+                "desktop".to_string()
+            }
+        }
+    }
+}
+
+fn select_update_asset<'a>(
+    assets: &'a [GithubAsset],
+    platform: &str,
+    variant: &str,
+) -> Option<&'a GithubAsset> {
+    let find = |pred: &dyn Fn(&str) -> bool| assets.iter().find(|a| pred(&a.name.to_ascii_lowercase()));
+
+    if variant == "android" || platform == "android" {
+        return find(&|n| n.starts_with("wbifms_android_update_") && n.ends_with(".apk"))
+            .or_else(|| find(&|n| n.starts_with("wbifms_android_") && n.ends_with(".apk")))
+            .or_else(|| find(&|n| n.ends_with(".apk")));
+    }
+
+    if variant == "tauri" {
+        if platform == "linux" {
+            return find(&|n| n.ends_with(".appimage"))
+                .or_else(|| find(&|n| n.ends_with(".deb")))
+                .or_else(|| find(&|n| n.ends_with(".rpm")));
+        }
+        return find(&|n| n.starts_with("wbifms_tauri_update_") && n.ends_with(".exe"))
+            .or_else(|| find(&|n| n.starts_with("wbifms_tauri_setup_") && n.ends_with(".exe")))
+            .or_else(|| find(&|n| n.contains("tauri") && n.ends_with(".exe")));
+    }
+
+    // Standalone / Browser app
+    if platform == "linux" {
+        return find(&|n| n == "wbifms-desktop-linux-x64")
+            .or_else(|| find(&|n| n.contains("linux")));
+    }
+    find(&|n| n.starts_with("wbifms_desktop_update_") && n.ends_with(".exe"))
+        .or_else(|| find(&|n| n.starts_with("wbifms_desktop_setup_") && n.ends_with(".exe")))
+        .or_else(|| find(&|n| n.contains("desktop") && n.ends_with(".exe")))
+}
+
+pub(super) async fn check_update_handler(
+    Query(q): Query<UpdateCheckQuery>,
+) -> ApiResult<UpdateCheckResponse> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let platform = std::env::consts::OS.to_string();
+    let variant = normalize_variant(q.variant.as_deref());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(7))
+        .build()
+        .map_err(|e| internal_err(format!("HTTP client error: {}", e)))?;
+
+    let resp = client
+        .get("https://api.github.com/repos/madgod87/WBIFMS_DESKTOP_APP/releases/latest")
+        .header(
+            reqwest::header::USER_AGENT,
+            format!("WBIFMS-Desktop-App/{}", current_version),
+        )
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Unable to check for updates (offline or network error): {}", e),
+            )
+        })?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("GitHub release check returned HTTP {}.", code.as_u16()),
+        ));
+    }
+
+    let release: GithubLatestRelease = resp.json().await.map_err(|e| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("Invalid release metadata from GitHub: {}", e),
+        )
+    })?;
+
+    let latest_version = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
+    let update_available = is_newer_version(&current_version, &latest_version);
+    let matched = select_update_asset(&release.assets, &platform, &variant);
+    let release_url = if release.html_url.trim().is_empty() {
+        format!(
+            "https://github.com/madgod87/WBIFMS_DESKTOP_APP/releases/tag/{}",
+            release.tag_name.trim()
+        )
+    } else {
+        release.html_url
+    };
+    let (asset_name, asset_size_bytes, download_url) = match matched {
+        Some(a) => (a.name.clone(), a.size, a.browser_download_url.clone()),
+        None => (String::new(), 0, release_url.clone()),
+    };
+    let notes = release.body.trim().chars().take(600).collect::<String>();
+
+    Ok(Json(UpdateCheckResponse {
+        current_version,
+        latest_version,
+        update_available,
+        platform,
+        variant,
+        asset_name,
+        asset_size_bytes,
+        download_url,
+        release_url,
+        published_at: release.published_at,
+        release_notes: notes,
+    }))
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_and_asset_selection() {
+        assert!(is_newer_version("1.7.3", "v1.7.4"));
+        assert!(is_newer_version("1.7.9", "1.8.0"));
+        assert!(!is_newer_version("1.7.4", "v1.7.4"));
+        assert!(!is_newer_version("1.8.0", "1.7.9"));
+
+        let assets = vec![
+            GithubAsset {
+                name: "WBIFMS_Android_v1.8.0.apk".into(),
+                browser_download_url: "https://example.com/android-full".into(),
+                size: 100,
+            },
+            GithubAsset {
+                name: "WBIFMS_Android_Update_v1.8.0.apk".into(),
+                browser_download_url: "https://example.com/android-update".into(),
+                size: 90,
+            },
+            GithubAsset {
+                name: "WBIFMS_Tauri_Update_v1.8.0.exe".into(),
+                browser_download_url: "https://example.com/tauri-update".into(),
+                size: 80,
+            },
+            GithubAsset {
+                name: "WBIFMS_Desktop_Update_v1.8.0.exe".into(),
+                browser_download_url: "https://example.com/desktop-update".into(),
+                size: 70,
+            },
+            GithubAsset {
+                name: "WBIFMS.Bill.Allotment.Manager_1.8.0_amd64.AppImage".into(),
+                browser_download_url: "https://example.com/linux-appimage".into(),
+                size: 60,
+            },
+            GithubAsset {
+                name: "wbifms-desktop-linux-x64".into(),
+                browser_download_url: "https://example.com/linux-bin".into(),
+                size: 50,
+            },
+        ];
+
+        assert_eq!(
+            select_update_asset(&assets, "android", "android").unwrap().name,
+            "WBIFMS_Android_Update_v1.8.0.apk"
+        );
+        assert_eq!(
+            select_update_asset(&assets, "windows", "tauri").unwrap().name,
+            "WBIFMS_Tauri_Update_v1.8.0.exe"
+        );
+        assert_eq!(
+            select_update_asset(&assets, "linux", "tauri").unwrap().name,
+            "WBIFMS.Bill.Allotment.Manager_1.8.0_amd64.AppImage"
+        );
+        assert_eq!(
+            select_update_asset(&assets, "windows", "desktop").unwrap().name,
+            "WBIFMS_Desktop_Update_v1.8.0.exe"
+        );
+        assert_eq!(
+            select_update_asset(&assets, "linux", "desktop").unwrap().name,
+            "wbifms-desktop-linux-x64"
+        );
+    }
+}

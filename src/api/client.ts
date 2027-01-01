@@ -1068,4 +1068,11 @@ export const api = {
     requestJson<void>(`/api/users/${encodeURIComponent(userId)}`, {
       method: "DELETE",
     }),
+
+  checkForUpdate: (variant?: "android" | "tauri" | "desktop") =>
+    requestJson<import("../types/wbifms").UpdateCheckResponse>(
+      variant
+        ? `/api/system/check-update?variant=${encodeURIComponent(variant)}`
+        : "/api/system/check-update"
+    ),
 };

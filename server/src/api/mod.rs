@@ -296,6 +296,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .route("/api/settings/open-download-dir", post(open_download_dir_handler))
+        .route("/api/system/check-update", get(check_update_handler))
         .route("/api/gdrive/status", get(gdrive_status_handler))
         .route("/api/gdrive/config", axum::routing::put(gdrive_save_config_handler))
         .route("/api/gdrive/auth/start", post(gdrive_auth_start_handler))

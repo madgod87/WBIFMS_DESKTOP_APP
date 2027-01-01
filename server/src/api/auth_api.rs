@@ -61,6 +61,7 @@ fn check_permission(user: &AuthUser, method: &Method, path: &str) -> Result<(), 
             | (&Method::GET, "/api/bill-types")
             | (&Method::GET, "/api/database/status")
             | (&Method::GET, "/api/gdrive/status")
+            | (&Method::GET, "/api/system/check-update")
             | (&Method::POST, "/api/gdrive/sync/check-on-open")
     ) {
         return Ok(());
