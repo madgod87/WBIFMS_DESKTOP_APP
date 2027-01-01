@@ -400,18 +400,25 @@ impl PdfDoc {
         }
     }
 
-    fn draw_modern_hero(&mut self, office_name: &str, title: &str, subtitle: &str) {
+    fn draw_modern_hero(&mut self, office_header: &str, title: &str, subtitle: &str) {
         let cw = self.content_w();
         let x0 = self.margin_x;
-        let has_office = !office_name.trim().is_empty();
-        let has_sub = !subtitle.trim().is_empty();
-        let sub_lines = if has_sub {
-            wrap_text(subtitle.trim(), cw - 135.0, 7.6, Font::Regular)
+        let max_text_w = cw - 135.0;
+        let office_upper = office_header.trim().to_ascii_uppercase();
+        let office_lines = if !office_upper.is_empty() {
+            wrap_text(&office_upper, max_text_w, 6.4, Font::Bold)
         } else {
             Vec::new()
         };
-        let banner_h = 26.0
-            + if has_office { 12.0 } else { 0.0 }
+        let has_sub = !subtitle.trim().is_empty();
+        let sub_lines = if has_sub {
+            wrap_text(subtitle.trim(), max_text_w, 7.6, Font::Regular)
+        } else {
+            Vec::new()
+        };
+        let banner_h = 28.0
+            + (office_lines.len() as f64) * 9.0
+            + if !office_lines.is_empty() { 4.0 } else { 0.0 }
             + if has_sub { (sub_lines.len() as f64) * 10.0 + 4.0 } else { 0.0 };
         let top_y = self.y;
         let bot_y = top_y - banner_h;
@@ -451,21 +458,17 @@ impl PdfDoc {
         let bx = x0 + cw - badge_w - 10.0;
         let by = bot_y + (banner_h - badge_h) / 2.0;
         self.draw_rect_rgb(bx, by, badge_w, badge_h, 0.6, Some(COL_CYAN), Some(COL_INK_DARK));
-        self.draw_text_aligned_rgb(bx, badge_w, by + 15.5, 5.8, Font::Bold, Align::Center, COL_CYAN_LIGHT, "DESIGNER REPORT");
+        self.draw_text_aligned_rgb(bx, badge_w, by + 15.5, 5.8, Font::Bold, Align::Center, COL_CYAN_LIGHT, "REPORT DATE");
         let stamp = chrono::Local::now().format("%d/%m/%Y").to_string();
         self.draw_text_aligned_rgb(bx, badge_w, by + 6.5, 7.2, Font::Bold, Align::Center, COL_WHITE, &stamp);
 
         let mut ty = top_y - 10.0;
-        if has_office {
-            self.draw_text_rgb(
-                x0 + 12.0,
-                ty,
-                6.8,
-                Font::Bold,
-                COL_CYAN_LIGHT,
-                &office_name.trim().to_ascii_uppercase(),
-            );
-            ty -= 13.0;
+        if !office_lines.is_empty() {
+            for line in &office_lines {
+                self.draw_text_rgb(x0 + 12.0, ty, 6.4, Font::Bold, COL_CYAN_LIGHT, line);
+                ty -= 9.0;
+            }
+            ty -= 4.0;
         } else {
             ty -= 2.0;
         }
@@ -859,21 +862,17 @@ impl PdfDoc {
 
 pub fn render_report_pdf(req: &ReportPdfRequest, settings: &AppSettings) -> Vec<u8> {
     let modern = req.style.trim().eq_ignore_ascii_case("modern");
-    let footer = if modern {
-        format!(
-            "WBIFMS Bill & Allotment Manager  *  DESIGNER EDITION  |  {}",
-            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
-        )
-    } else {
-        format!(
-            "WBIFMS Bill & Allotment Manager  |  {}",
-            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
-        )
-    };
+    let office_header = crate::report_pdf::format_office_header_line(settings);
+    let footer_attr = crate::report_pdf::format_footer_attribution(&req.generated_by);
+    let footer = format!(
+        "{}  |  {}",
+        footer_attr,
+        chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+    );
     let mut doc = PdfDoc::new(req.landscape || req.columns.len() >= 8, footer, modern);
 
     if modern {
-        doc.draw_modern_hero(&settings.office_name, &req.title, &req.subtitle);
+        doc.draw_modern_hero(&office_header, &req.title, &req.subtitle);
     } else {
         if !settings.office_name.trim().is_empty() {
             doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
@@ -891,21 +890,17 @@ pub fn render_report_pdf(req: &ReportPdfRequest, settings: &AppSettings) -> Vec<
 pub fn render_multi_section_pdf(req: &MultiSectionReportRequest, settings: &AppSettings) -> Vec<u8> {
     let modern = req.style.trim().eq_ignore_ascii_case("modern");
     let landscape = req.landscape || req.sections.iter().any(|s| s.columns.len() >= 7);
-    let footer = if modern {
-        format!(
-            "WBIFMS Bill & Allotment Manager  *  DESIGNER EDITION  |  {}",
-            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
-        )
-    } else {
-        format!(
-            "WBIFMS Bill & Allotment Manager  |  {}",
-            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
-        )
-    };
+    let office_header = crate::report_pdf::format_office_header_line(settings);
+    let footer_attr = crate::report_pdf::format_footer_attribution(&req.generated_by);
+    let footer = format!(
+        "{}  |  {}",
+        footer_attr,
+        chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+    );
     let mut doc = PdfDoc::new(landscape, footer, modern);
 
     if modern {
-        doc.draw_modern_hero(&settings.office_name, &req.title, &req.subtitle);
+        doc.draw_modern_hero(&office_header, &req.title, &req.subtitle);
     } else {
         if !settings.office_name.trim().is_empty() {
             doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
@@ -1302,6 +1297,7 @@ mod tests {
             subtitle: "FY 2026-2027".into(),
             landscape: false,
             style: "classic".into(),
+            generated_by: "MAIN ADMIN".into(),
             columns: vec![
                 ReportPdfColumn { label: "Sl.".into(), align: "right".into(), width: 0.6 },
                 ReportPdfColumn { label: "Bill No".into(), align: "left".into(), width: 1.5 },
@@ -1331,6 +1327,7 @@ mod tests {
             subtitle: "FY 2026-2027".into(),
             landscape: true,
             style: "modern".into(),
+            generated_by: "MAIN ADMIN".into(),
             kpis: vec![ReportKpiItem { label: "Bills".into(), value: "12".into(), sub: "".into() }],
             sections: vec![ReportSectionData {
                 sheet_name: "S1".into(),
@@ -1345,8 +1342,13 @@ mod tests {
         assert!(mbytes.starts_with(b"%PDF-1.4"));
         assert!(mbytes.windows(5).any(|w| w == b"%%EOF"));
         let mtxt = String::from_utf8_lossy(&mbytes);
-        assert!(mtxt.contains("DESIGNER REPORT"));
-        assert!(mtxt.contains("DESIGNER EDITION"));
+        assert!(!mtxt.contains("DESIGNER REPORT"));
+        assert!(!mtxt.contains("DESIGNER EDITION"));
+        assert!(!mtxt.contains("WBIFMS Bill & Allotment Manager"));
+        assert!(mtxt.contains("REPORT GENERATED BY MAIN ADMIN"));
+        assert!(mtxt.contains("OFFICE OF THE BDO"));
+        assert!(mtxt.contains("KRISHNAGAR-I, NADIA"));
+        assert!(mtxt.contains("BDO@EXAMPLE.GOV.IN"));
         assert!(mtxt.contains("0.118 0.227 0.541 rg"));
 
         let bill = BillDetail {

@@ -454,7 +454,7 @@ fn is_bill_register_export(prefix: &str, title: &str) -> bool {
 pub(super) async fn export_dynamic_report_pdf(
     State(state): State<Arc<AppState>>,
     user: Option<axum::Extension<crate::auth::AuthUser>>,
-    Json(req): Json<ReportPdfRequest>,
+    Json(mut req): Json<ReportPdfRequest>,
 ) -> Result<Response, (StatusCode, String)> {
     if user.as_ref().map(|u| u.is_viewer() && !u.has_module("F5")).unwrap_or(false)
         && is_bill_register_export(&req.filename_prefix, &req.title)
@@ -464,6 +464,17 @@ pub(super) async fn export_dynamic_report_pdf(
             "Viewers are not permitted to download the Bill Register unless granted F5 by Admin.".into(),
         ));
     }
+    req.generated_by = user
+        .as_ref()
+        .map(|u| {
+            let name = u.display_name.trim();
+            if !name.is_empty() {
+                name.to_string()
+            } else {
+                u.user_id.trim().to_string()
+            }
+        })
+        .unwrap_or_default();
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
     let safe_prefix = sanitize_windows_name(&req.filename_prefix);
     let stamp = chrono::Local::now().format("%Y-%m-%d");
@@ -506,7 +517,7 @@ pub(super) async fn export_dynamic_report_excel(
 pub(super) async fn export_multi_section_pdf_handler(
     State(state): State<Arc<AppState>>,
     user: Option<axum::Extension<crate::auth::AuthUser>>,
-    Json(req): Json<MultiSectionReportRequest>,
+    Json(mut req): Json<MultiSectionReportRequest>,
 ) -> Result<Response, (StatusCode, String)> {
     if user.as_ref().map(|u| u.is_viewer() && !u.has_module("F5")).unwrap_or(false)
         && is_bill_register_export(&req.filename_prefix, &req.title)
@@ -516,6 +527,17 @@ pub(super) async fn export_multi_section_pdf_handler(
             "Viewers are not permitted to download the Bill Register unless granted F5 by Admin.".into(),
         ));
     }
+    req.generated_by = user
+        .as_ref()
+        .map(|u| {
+            let name = u.display_name.trim();
+            if !name.is_empty() {
+                name.to_string()
+            } else {
+                u.user_id.trim().to_string()
+            }
+        })
+        .unwrap_or_default();
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
     let safe_prefix = sanitize_windows_name(&req.filename_prefix);
     let stamp = chrono::Local::now().format("%Y-%m-%d");

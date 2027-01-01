@@ -682,6 +682,8 @@ pub struct ReportPdfRequest {
     pub landscape: bool,
     #[serde(default)]
     pub style: String,
+    #[serde(default)]
+    pub generated_by: String,
     pub columns: Vec<ReportPdfColumn>,
     pub rows: Vec<Vec<String>>,
     #[serde(default)]
@@ -731,6 +733,8 @@ pub struct MultiSectionReportRequest {
     pub landscape: bool,
     #[serde(default)]
     pub style: String,
+    #[serde(default)]
+    pub generated_by: String,
     #[serde(default)]
     pub kpis: Vec<ReportKpiItem>,
     pub sections: Vec<ReportSectionData>,
