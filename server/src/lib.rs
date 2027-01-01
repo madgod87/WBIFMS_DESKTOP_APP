@@ -3,6 +3,7 @@ pub mod accounting;
 pub mod allotment_pdf_matcher;
 pub mod api;
 pub mod audit_pack;
+pub mod auth;
 pub mod bill_excel;
 pub mod challans;
 pub mod db;

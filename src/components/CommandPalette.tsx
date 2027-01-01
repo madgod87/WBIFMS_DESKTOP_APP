@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FileText, Hash, Layers, Receipt, Search, User, X } from "lucide-react";
 import { api } from "../api/client";
-import type { GlobalSearchResult } from "../types/wbifms";
+import type { AuthUser, GlobalSearchResult, NavTab } from "../types/wbifms";
 import { formatINR } from "../utils/format";
+import { canAccessTab } from "../utils/modules";
 
 interface CommandPaletteProps {
   open: boolean;
   financialYear: string;
+  currentUser: AuthUser;
   onClose: () => void;
   onSelectResult: (result: GlobalSearchResult) => void;
 }
@@ -14,6 +16,7 @@ interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   financialYear,
+  currentUser,
   onClose,
   onSelectResult,
 }) => {
@@ -40,7 +43,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       setLoading(true);
       try {
         const res = await api.globalSearch(trimmed, financialYear);
-        setResults(res);
+        const filtered = res.filter((item) => {
+          if (
+            currentUser.role === "viewer" &&
+            (item.kind === "bill" || item.kind === "fto" || item.kind === "beneficiary")
+          ) {
+            return false;
+          }
+          return canAccessTab(currentUser, item.target_tab as NavTab);
+        });
+        setResults(filtered);
       } catch {
         setResults([]);
       } finally {
@@ -48,7 +60,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }, 180);
     return () => clearTimeout(timer);
-  }, [open, query, financialYear]);
+  }, [open, query, financialYear, currentUser]);
 
   if (!open) return null;
 

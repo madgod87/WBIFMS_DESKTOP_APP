@@ -442,10 +442,28 @@ pub(super) async fn get_vbgramg_gp_status_report(
     .await
 }
 
+fn is_bill_register_export(prefix: &str, title: &str) -> bool {
+    let p = prefix.to_ascii_lowercase();
+    let t = title.to_ascii_lowercase();
+    p.contains("bill_register")
+        || p.contains("bills_register")
+        || t.contains("bill register")
+        || t.contains("bills register")
+}
+
 pub(super) async fn export_dynamic_report_pdf(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<ReportPdfRequest>,
 ) -> Result<Response, (StatusCode, String)> {
+    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+        && is_bill_register_export(&req.filename_prefix, &req.title)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Viewers are not permitted to download the Bill Register.".into(),
+        ));
+    }
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
     let safe_prefix = sanitize_windows_name(&req.filename_prefix);
     let stamp = chrono::Local::now().format("%Y-%m-%d");
@@ -460,8 +478,17 @@ pub(super) async fn export_dynamic_report_pdf(
 
 pub(super) async fn export_dynamic_report_excel(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<ReportExcelRequest>,
 ) -> Result<Response, (StatusCode, String)> {
+    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+        && is_bill_register_export(&req.filename_prefix, &req.title)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Viewers are not permitted to download the Bill Register.".into(),
+        ));
+    }
     let office_name = get_office_name(state).await?;
     let safe_prefix = sanitize_windows_name(&req.filename_prefix);
     let stamp = chrono::Local::now().format("%Y-%m-%d");
@@ -478,8 +505,17 @@ pub(super) async fn export_dynamic_report_excel(
 
 pub(super) async fn export_multi_section_pdf_handler(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<MultiSectionReportRequest>,
 ) -> Result<Response, (StatusCode, String)> {
+    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+        && is_bill_register_export(&req.filename_prefix, &req.title)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Viewers are not permitted to download the Bill Register.".into(),
+        ));
+    }
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
     let safe_prefix = sanitize_windows_name(&req.filename_prefix);
     let stamp = chrono::Local::now().format("%Y-%m-%d");
@@ -494,8 +530,17 @@ pub(super) async fn export_multi_section_pdf_handler(
 
 pub(super) async fn export_multi_sheet_excel_handler(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<MultiSectionReportRequest>,
 ) -> Result<Response, (StatusCode, String)> {
+    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+        && is_bill_register_export(&req.filename_prefix, &req.title)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Viewers are not permitted to download the Bill Register.".into(),
+        ));
+    }
     let office_name = get_office_name(state).await?;
     let safe_prefix = sanitize_windows_name(&req.filename_prefix);
     let stamp = chrono::Local::now().format("%Y-%m-%d");

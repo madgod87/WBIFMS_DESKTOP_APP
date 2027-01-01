@@ -176,6 +176,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     migrate_bill_identity_if_needed(&conn)?;
     migrate_bill_vbgramg_and_status_columns(&conn)?;
     crate::migrations::ensure_bill_rejected_columns(&conn)?;
+    crate::auth::ensure_users_schema(&conn)?;
     seed_default_bill_types(&conn)?;
 
     conn.execute_batch(

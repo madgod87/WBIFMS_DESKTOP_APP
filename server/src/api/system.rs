@@ -1055,8 +1055,13 @@ pub(super) async fn gdrive_status_handler(
 
 pub(super) async fn gdrive_save_config_handler(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<crate::gdrive::SaveGdriveConfigRequest>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
+    Json(mut req): Json<crate::gdrive::SaveGdriveConfigRequest>,
 ) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
+    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false) {
+        req.scope = "drive.readonly".to_string();
+        req.auto_backup_on_change = false;
+    }
     let base = state.base_data_dir.clone();
     let status = run_blocking(move || {
         crate::gdrive::update_settings(&base, &req).map_err(db_err)

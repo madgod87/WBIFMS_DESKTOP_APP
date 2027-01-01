@@ -34,7 +34,8 @@ const DRIVE_UPLOAD_API: &str = "https://www.googleapis.com/upload/drive/v3/files
 pub struct GdriveConfig {
     pub client_id: String,
     pub client_secret: String,
-    /// Either "drive.appdata" (hidden app-private folder) or "drive.file" (visible WBIFMS Backups folder).
+    /// Either "drive.appdata" (hidden app-private folder), "drive.file" (visible WBIFMS Backups folder),
+    /// or "drive.readonly" (download-only Viewer mode reading from `shared_folder_id`).
     pub scope: String,
     pub auto_fetch_on_open: bool,
     pub auto_backup_on_change: bool,
@@ -49,6 +50,7 @@ pub struct GdriveConfig {
     pub last_synced_at: String,
     pub last_cloud_file_id: String,
     pub drive_folder_id: String,
+    pub shared_folder_id: String,
 }
 
 impl Default for GdriveConfig {
@@ -70,6 +72,7 @@ impl Default for GdriveConfig {
             last_synced_at: String::new(),
             last_cloud_file_id: String::new(),
             drive_folder_id: String::new(),
+            shared_folder_id: String::new(),
         }
     }
 }
@@ -91,6 +94,8 @@ pub struct GdrivePublicStatus {
     pub last_synced_at: String,
     pub last_synced_sha256: String,
     pub last_cloud_file_id: String,
+    pub drive_folder_id: String,
+    pub shared_folder_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -109,6 +114,8 @@ pub struct SaveGdriveConfigRequest {
     pub encrypt_cloud_backup: bool,
     #[serde(default = "default_keep")]
     pub keep_snapshots: usize,
+    #[serde(default)]
+    pub shared_folder_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -228,7 +235,33 @@ pub fn public_status(cfg: &GdriveConfig) -> GdrivePublicStatus {
         last_synced_at: cfg.last_synced_at.clone(),
         last_synced_sha256: cfg.last_synced_sha256.clone(),
         last_cloud_file_id: cfg.last_cloud_file_id.clone(),
+        drive_folder_id: cfg.drive_folder_id.clone(),
+        shared_folder_id: cfg.shared_folder_id.clone(),
     }
+}
+
+pub fn extract_folder_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(idx) = trimmed.find("/folders/") {
+        let after = &trimmed[idx + "/folders/".len()..];
+        let id = after
+            .split(|c: char| c == '?' || c == '/' || c == '#' || c == '&')
+            .next()
+            .unwrap_or("");
+        return id.trim().replace('\'', "");
+    }
+    if let Some(idx) = trimmed.find("id=") {
+        let after = &trimmed[idx + "id=".len()..];
+        let id = after
+            .split(|c: char| c == '&' || c == '#' || c == '/')
+            .next()
+            .unwrap_or("");
+        return id.trim().replace('\'', "");
+    }
+    trimmed.replace('\'', "")
 }
 
 pub fn update_settings(
@@ -244,9 +277,16 @@ pub fn update_settings(
     if let Some(secret) = req.client_secret.as_deref() {
         cfg.client_secret = secret.trim().to_string();
     }
-    cfg.scope = new_scope;
+    if let Some(shared) = req.shared_folder_id.as_deref() {
+        cfg.shared_folder_id = extract_folder_id(shared);
+    }
+    cfg.scope = new_scope.clone();
     cfg.auto_fetch_on_open = req.auto_fetch_on_open;
-    cfg.auto_backup_on_change = req.auto_backup_on_change;
+    cfg.auto_backup_on_change = if new_scope == "drive.readonly" {
+        false
+    } else {
+        req.auto_backup_on_change
+    };
     cfg.encrypt_cloud_backup = req.encrypt_cloud_backup;
     cfg.keep_snapshots = req.keep_snapshots.clamp(1, 20);
 
@@ -274,9 +314,12 @@ pub fn disconnect(base_data_dir: &Path) -> Result<GdrivePublicStatus, String> {
     Ok(public_status(&cfg))
 }
 
-fn normalize_scope(raw: &str) -> &'static str {
-    if raw.trim().eq_ignore_ascii_case("drive.file") {
+pub fn normalize_scope(raw: &str) -> &'static str {
+    let s = raw.trim().to_ascii_lowercase();
+    if s == "drive.file" {
         "drive.file"
+    } else if s == "drive.readonly" {
+        "drive.readonly"
     } else {
         "drive.appdata"
     }
@@ -616,6 +659,13 @@ async fn ensure_parent_folder(
     if normalize_scope(&cfg.scope) == "drive.appdata" {
         return Ok("appDataFolder".to_string());
     }
+    if normalize_scope(&cfg.scope) == "drive.readonly" {
+        let fid = extract_folder_id(&cfg.shared_folder_id);
+        if fid.is_empty() {
+            return Err("Enter the Shared WBIFMS Backups Folder ID (or Drive folder link) in Read-Only Viewer Mode.".into());
+        }
+        return Ok(fid);
+    }
     if !cfg.drive_folder_id.trim().is_empty() {
         return Ok(cfg.drive_folder_id.clone());
     }
@@ -676,19 +726,26 @@ async fn find_file_in_parent(
     parent_id: &str,
     filename: &str,
 ) -> Result<Option<DriveFileEntry>, String> {
+    let safe_parent = parent_id.replace('\'', "");
     let q = if space == "appDataFolder" {
         format!("name = '{}' and trashed = false", filename)
     } else {
         format!(
             "name = '{}' and '{}' in parents and trashed = false",
-            filename, parent_id
+            filename, safe_parent
         )
     };
+    let shared_flags = if space == "appDataFolder" {
+        ""
+    } else {
+        "&supportsAllDrives=true&includeItemsFromAllDrives=true"
+    };
     let url = format!(
-        "{}?spaces={}&fields=files(id,name,modifiedTime,size)&q={}",
+        "{}?spaces={}&fields=files(id,name,modifiedTime,size)&q={}{}",
         DRIVE_FILES_API,
         space,
-        urlencode(&q)
+        urlencode(&q),
+        shared_flags
     );
     let resp = client
         .get(&url)
@@ -850,19 +907,26 @@ pub async fn list_cloud_snapshots(base_data_dir: &Path) -> Result<Vec<CloudSnaps
     let token = ensure_access_token(base_data_dir, &mut cfg, &client).await?;
     let space = drive_space(&cfg);
     let parent_id = ensure_parent_folder(base_data_dir, &mut cfg, &client, &token).await?;
+    let safe_parent = parent_id.replace('\'', "");
     let q = if space == "appDataFolder" {
         "name contains 'wbifms_backup_' and trashed = false".to_string()
     } else {
         format!(
             "name contains 'wbifms_backup_' and '{}' in parents and trashed = false",
-            parent_id
+            safe_parent
         )
     };
+    let shared_flags = if space == "appDataFolder" {
+        ""
+    } else {
+        "&supportsAllDrives=true&includeItemsFromAllDrives=true"
+    };
     let url = format!(
-        "{}?spaces={}&orderBy=modifiedTime%20desc&pageSize=20&fields=files(id,name,modifiedTime,size)&q={}",
+        "{}?spaces={}&orderBy=modifiedTime%20desc&pageSize=20&fields=files(id,name,modifiedTime,size)&q={}{}",
         DRIVE_FILES_API,
         space,
-        urlencode(&q)
+        urlencode(&q),
+        shared_flags
     );
     let resp = client
         .get(&url)
@@ -895,6 +959,9 @@ pub async fn upload_backup(
     password: Option<&str>,
 ) -> Result<BackupUploadResponse, String> {
     let mut cfg = load_config(base_data_dir);
+    if normalize_scope(&cfg.scope) == "drive.readonly" {
+        return Err("Upload is disabled in Google Drive Read-Only Viewer mode.".into());
+    }
     if cfg.refresh_token.trim().is_empty() && cfg.access_token.trim().is_empty() {
         return Err("Google Drive is not connected.".into());
     }
@@ -1104,5 +1171,21 @@ mod tests {
         assert_eq!(decide_sync_action("local_new", "base", "base", false), SyncDecision::UpToDate);
         assert_eq!(decide_sync_action("local_new", "remote_new", "base", false), SyncDecision::Conflict);
         assert_eq!(decide_sync_action("local_data", "remote_data", "", false), SyncDecision::Conflict);
+    }
+
+    #[test]
+    fn readonly_scope_and_folder_id_extraction() {
+        assert_eq!(normalize_scope("drive.readonly"), "drive.readonly");
+        assert_eq!(normalize_scope("DRIVE.FILE"), "drive.file");
+        assert_eq!(normalize_scope("unknown"), "drive.appdata");
+        assert_eq!(
+            extract_folder_id("https://drive.google.com/drive/folders/1AbC_dEf-12345?usp=sharing"),
+            "1AbC_dEf-12345"
+        );
+        assert_eq!(
+            extract_folder_id("https://drive.google.com/open?id=1XYZ98765&authuser=0"),
+            "1XYZ98765"
+        );
+        assert_eq!(extract_folder_id("  1RAWID001  "), "1RAWID001");
     }
 }

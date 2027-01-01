@@ -47,7 +47,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn pbkdf2_block(password: &[u8], salt: &[u8], rounds: u32, block_index: u32) -> [u8; 32] {
+pub(crate) fn pbkdf2_block(password: &[u8], salt: &[u8], rounds: u32, block_index: u32) -> [u8; 32] {
     let mut seed = Vec::with_capacity(salt.len() + 4);
     seed.extend_from_slice(salt);
     seed.extend_from_slice(&block_index.to_be_bytes());

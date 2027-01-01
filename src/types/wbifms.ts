@@ -392,7 +392,7 @@ export interface GdrivePublicStatus {
   connected: boolean;
   client_id: string;
   has_client_secret: boolean;
-  scope: "drive.appdata" | "drive.file" | string;
+  scope: "drive.appdata" | "drive.file" | "drive.readonly" | string;
   auto_fetch_on_open: boolean;
   auto_backup_on_change: boolean;
   encrypt_cloud_backup: boolean;
@@ -402,6 +402,29 @@ export interface GdrivePublicStatus {
   last_synced_at: string;
   last_synced_sha256: string;
   last_cloud_file_id: string;
+  drive_folder_id: string;
+  shared_folder_id: string;
+}
+
+export type UserRole = "admin" | "operator" | "viewer";
+export type ModuleCode = "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10";
+
+export interface AuthUser {
+  user_id: string;
+  display_name: string;
+  role: UserRole;
+  allowed_modules: ModuleCode[];
+  effective_modules: ModuleCode[];
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuthStatusResponse {
+  needs_setup: boolean;
+  authenticated: boolean;
+  user?: AuthUser | null;
+  user_count: number;
 }
 
 export interface GdriveCloudMeta {

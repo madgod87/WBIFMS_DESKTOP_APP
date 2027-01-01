@@ -2,6 +2,8 @@ import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  BarChart3,
+  BookOpen,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -9,6 +11,7 @@ import {
   FileUp,
   Info,
   LayoutDashboard,
+  LogOut,
   Menu,
   PanelLeftOpen,
   ReceiptText,
@@ -16,9 +19,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api/client";
-import type { AppSettings, BillDetail, NavTab } from "./types/wbifms";
+import type { AppSettings, AuthUser, BillDetail, NavTab } from "./types/wbifms";
 import { currentIndianFY } from "./utils/format";
+import { canAccessTab, firstAllowedTab } from "./utils/modules";
 import { Sidebar } from "./components/Sidebar";
+import { AuthGate } from "./components/AuthGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { CommandPalette } from "./components/CommandPalette";
 import { SanctionPrintModal } from "./components/SanctionPrintModal";
@@ -115,6 +120,9 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [serverOnline, setServerOnline] = useState(true);
   const [backedUpToday, setBackedUpToday] = useState(false);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [driveBadge, setDriveBadge] = useState<{
     kind: "idle" | "syncing" | "synced" | "offline" | "conflict";
     label: string;
@@ -163,6 +171,42 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  const refreshAuthStatus = async () => {
+    try {
+      const st = await api.authStatus();
+      setServerOnline(true);
+      setNeedsSetup(st.needs_setup);
+      setCurrentUser(st.authenticated && st.user ? st.user : null);
+    } catch {
+      setServerOnline(false);
+    } finally {
+      setAuthChecking(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.authLogout();
+    } catch {
+      // ignore network error
+    }
+    setCurrentUser(null);
+    setDriveBadge({ kind: "idle", label: "" });
+    setPrintBills(null);
+    setPaletteOpen(false);
+    await refreshAuthStatus();
+  };
+
+  useEffect(() => {
+    void refreshAuthStatus();
+    const onUnauthorized = () => {
+      setCurrentUser(null);
+      void refreshAuthStatus();
+    };
+    window.addEventListener("wbifms:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("wbifms:unauthorized", onUnauthorized);
+  }, []);
+
   const loadGlobalMeta = async () => {
     try {
       const [fys, cfg, dbStatus] = await Promise.all([
@@ -185,11 +229,22 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadGlobalMeta();
-  }, []);
+    if (!currentUser) return;
+    void loadGlobalMeta();
+  }, [currentUser?.user_id]);
+
+  // Ensure activeTab is permitted whenever user logs in or Admin updates modules
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!canAccessTab(currentUser, activeTab)) {
+      const fallback = firstAllowedTab(currentUser);
+      if (fallback) setActiveTab(fallback);
+    }
+  }, [currentUser, activeTab]);
 
   // Non-blocking Google Drive fetch-on-open (silently falls back to local data if offline)
   useEffect(() => {
+    if (!currentUser) return;
     let cancelled = false;
     api
       .gdriveCheckOnOpen()
@@ -215,7 +270,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [currentUser?.user_id]);
 
   // Cross-tab live refresh (when another tab creates/edits/deletes or runs Undo)
   useEffect(() => {
@@ -316,12 +371,14 @@ export default function App() {
       }
       if (map[e.key]) {
         e.preventDefault();
-        setActiveTab(map[e.key]);
+        if (currentUser && canAccessTab(currentUser, map[e.key])) {
+          setActiveTab(map[e.key]);
+        }
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [currentUser]);
 
   const handleDataChanged = () => {
     setRefreshTick((v) => v + 1);
@@ -333,12 +390,19 @@ export default function App() {
       })
       .catch(() => {});
 
+    if (!currentUser || currentUser.role === "viewer") return;
+
     // Debounced auto-backup to Google Drive (45s after last change)
     if (autoBackupTimerRef.current) clearTimeout(autoBackupTimerRef.current);
     autoBackupTimerRef.current = setTimeout(async () => {
       try {
         const st = await api.gdriveStatus();
-        if (!st.connected || !st.auto_backup_on_change || st.encrypt_cloud_backup) {
+        if (
+          !st.connected ||
+          !st.auto_backup_on_change ||
+          st.encrypt_cloud_backup ||
+          st.scope === "drive.readonly"
+        ) {
           return;
         }
         setDriveBadge({ kind: "syncing", label: "Syncing..." });
@@ -419,6 +483,52 @@ export default function App() {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-[#07171F] text-white flex items-center justify-center p-6 text-sm">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <AuthGate
+        needsSetup={needsSetup}
+        onAuthenticated={(user) => {
+          setNeedsSetup(false);
+          setCurrentUser(user);
+          const fallback = firstAllowedTab(user);
+          if (fallback && !canAccessTab(user, activeTab)) {
+            setActiveTab(fallback);
+          }
+        }}
+        onRefreshAuthStatus={refreshAuthStatus}
+      />
+    );
+  }
+
+  const isViewer = currentUser.role === "viewer";
+  const navigateIfAllowed = (tab: NavTab) => {
+    if (canAccessTab(currentUser, tab)) {
+      setActiveTab(tab);
+    } else {
+      notify("This module is not enabled for your account.", "error");
+    }
+  };
+  const noModulesAssigned = !firstAllowedTab(currentUser);
+  const mobilePrimaryCandidates: { id: NavTab; label: string; icon: React.ReactNode }[] = [
+    { id: "overview", label: "Home", icon: <LayoutDashboard className="w-5 h-5" /> },
+    { id: "dashboard", label: "Balance", icon: <BookOpen className="w-5 h-5" /> },
+    { id: "allotments", label: "Allotment", icon: <FileUp className="w-5 h-5" /> },
+    { id: "bill-entry", label: "New Bill", icon: <FilePlus2 className="w-5 h-5" /> },
+    { id: "bills", label: "Bills", icon: <ReceiptText className="w-5 h-5" /> },
+    { id: "reports", label: "Reports", icon: <BarChart3 className="w-5 h-5" /> },
+  ];
+  const mobilePrimaryTabs = mobilePrimaryCandidates
+    .filter((item) => canAccessTab(currentUser, item.id))
+    .slice(0, 4);
+
   return (
     <div className="h-[100dvh] w-screen flex overflow-hidden bg-gradient-to-br from-[#F2F6F8] via-[#F7FAFB] to-[#ECF4F3] print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       <div className="app-shell flex flex-1 min-w-0 h-full overflow-hidden relative">
@@ -433,7 +543,7 @@ export default function App() {
                 activeTab={activeTab}
                 onSelect={(tab) => {
                   if (tab !== "bill-entry") setQuickBillHoa(undefined);
-                  setActiveTab(tab);
+                  navigateIfAllowed(tab);
                   if (window.innerWidth < 1024) toggleSidebar(true);
                 }}
                 financialYear={financialYear}
@@ -443,8 +553,10 @@ export default function App() {
                 onUpdateFY={handleUpdateFinancialYear}
                 onDeleteFY={handleDeleteFinancialYear}
                 backedUpToday={backedUpToday}
-                onQuickBackup={handleQuickBackup}
+                onQuickBackup={isViewer ? undefined : handleQuickBackup}
                 onHideSidebar={() => toggleSidebar(true)}
+                currentUser={currentUser}
+                onLogout={() => void handleLogout()}
               />
             </div>
           </>
@@ -482,12 +594,17 @@ export default function App() {
                   </kbd>
                 </button>
               )}
+              {isViewer && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                  Viewer · Read-Only
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2 ml-auto">
-              {driveBadge.kind !== "idle" && (
+              {driveBadge.kind !== "idle" && canAccessTab(currentUser, "settings") && (
                 <button
                   type="button"
-                  onClick={() => setActiveTab("settings")}
+                  onClick={() => navigateIfAllowed("settings")}
                   title="Open Google Drive Sync settings"
                   className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-lg border transition-colors ${
                     driveBadge.kind === "synced"
@@ -509,16 +626,18 @@ export default function App() {
                   <span className="hidden sm:inline">{driveBadge.label}</span>
                 </button>
               )}
-              <UndoMenu
-                refreshTick={refreshTick}
-                onNotify={notify}
-                onDataChanged={handleDataChanged}
-              />
+              {!isViewer && (
+                <UndoMenu
+                  refreshTick={refreshTick}
+                  onNotify={notify}
+                  onDataChanged={handleDataChanged}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => setPaletteOpen(true)}
                 className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 text-xs text-slate-500 bg-white/90 hover:bg-white border border-slate-200 rounded-lg shadow-xs hover:border-indigo-300 transition-colors"
-                title="Quick Search across Bills, FTOs, Beneficiaries, Allotments, HOAs (Ctrl+K)"
+                title="Quick Search across permitted modules (Ctrl+K)"
               >
                 <Search className="w-3.5 h-3.5 text-slate-400" />
                 <span className="hidden sm:inline">Quick Search...</span>
@@ -526,8 +645,34 @@ export default function App() {
                   Ctrl+K
                 </kbd>
               </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                title={`Sign out (${currentUser.user_id})`}
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white/90 hover:bg-rose-50 border border-rose-200 rounded-lg shadow-xs transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
             </div>
           </div>
+
+          {noModulesAssigned ? (
+            <div className="max-w-lg mx-auto my-12 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 text-center space-y-3">
+              <h2 className="text-base font-bold text-slate-900">No Modules Assigned</h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Your account (<strong>{currentUser.user_id}</strong>) currently has no F1–F10 modules enabled. Ask your Admin to grant access in Settings → Users.
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 text-white hover:bg-slate-900"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
+          ) : (
           <ErrorBoundary scope={activeTab}>
             <Suspense
               fallback={
@@ -536,15 +681,19 @@ export default function App() {
                 </div>
               }
             >
-          {activeTab === "overview" && (
+          {activeTab === "overview" && canAccessTab(currentUser, "overview") && (
             <OverviewDashboardView
               key={`overview-${refreshTick}`}
               financialYear={financialYear}
               settings={settings}
               backedUpToday={backedUpToday}
               onNotify={notify}
-              onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateTab={navigateIfAllowed}
               onOpenAttentionItem={(item) => {
+                if (!canAccessTab(currentUser, item.target_tab)) {
+                  notify("That module is restricted for your account.", "info");
+                  return;
+                }
                 setAttentionFilter({
                   tab: item.target_tab,
                   key: item.key,
@@ -554,23 +703,35 @@ export default function App() {
                 setActiveTab(item.target_tab);
               }}
               onOpenBillId={(billId) => {
+                if (!canAccessTab(currentUser, "bills")) {
+                  notify("Bills Register is restricted for your account.", "error");
+                  return;
+                }
                 setOpenBillId(billId);
                 setActiveTab("bills");
               }}
             />
           )}
 
-          {activeTab === "dashboard" && (
+          {activeTab === "dashboard" && canAccessTab(currentUser, "dashboard") && (
             <DashboardView
               key={`dash-${refreshTick}`}
               financialYear={financialYear}
               onNotify={notify}
               onQuickBill={(hoa) => {
+                if (!canAccessTab(currentUser, "bill-entry")) {
+                  notify("New Bill Entry is restricted for your account.", "error");
+                  return;
+                }
                 setQuickBillHoa(hoa);
                 setActiveTab("bill-entry");
               }}
-              onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateTab={navigateIfAllowed}
               onOpenAttentionItem={(item) => {
+                if (!canAccessTab(currentUser, item.target_tab)) {
+                  notify("That module is restricted for your account.", "info");
+                  return;
+                }
                 setAttentionFilter({
                   tab: item.target_tab,
                   key: item.key,
@@ -584,7 +745,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === "allotments" && (
+          {activeTab === "allotments" && canAccessTab(currentUser, "allotments") && (
             <AllotmentImportView
               financialYear={financialYear}
               onNotify={notify}
@@ -598,7 +759,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === "bill-entry" && (
+          {activeTab === "bill-entry" && canAccessTab(currentUser, "bill-entry") && (
             <BillEntryView
               financialYear={financialYear}
               initialHoa={quickBillHoa}
@@ -608,7 +769,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === "bills" && (
+          {activeTab === "bills" && canAccessTab(currentUser, "bills") && (
             <BillsRegisterView
               key={`bills-${refreshTick}`}
               financialYear={financialYear}
@@ -632,7 +793,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === "reports" && (
+          {activeTab === "reports" && canAccessTab(currentUser, "reports") && (
             <ReportsView
               key={`reports-${refreshTick}`}
               financialYear={financialYear}
@@ -642,9 +803,11 @@ export default function App() {
             />
           )}
 
-          {activeTab === "hoa-master" && <HoaMasterView onNotify={notify} />}
+          {activeTab === "hoa-master" && canAccessTab(currentUser, "hoa-master") && (
+            <HoaMasterView onNotify={notify} />
+          )}
 
-          {activeTab === "eb02-scanner" && (
+          {activeTab === "eb02-scanner" && canAccessTab(currentUser, "eb02-scanner") && (
             <Eb02ScannerView
               financialYear={financialYear}
               onNotify={notify}
@@ -652,9 +815,11 @@ export default function App() {
             />
           )}
 
-          {activeTab === "vendors" && <VendorsView financialYear={financialYear} onNotify={notify} />}
+          {activeTab === "vendors" && canAccessTab(currentUser, "vendors") && (
+            <VendorsView financialYear={financialYear} onNotify={notify} />
+          )}
 
-          {activeTab === "settings" && (
+          {activeTab === "settings" && canAccessTab(currentUser, "settings") && (
             <SettingsView
               onNotify={notify}
               onSettingsSaved={(cfg) => {
@@ -662,10 +827,13 @@ export default function App() {
                 setCachedDownloadDir(cfg.download_dir || "");
               }}
               onDataChanged={handleDataChanged}
+              currentUser={currentUser}
+              onCurrentUserChanged={refreshAuthStatus}
             />
           )}
             </Suspense>
           </ErrorBoundary>
+          )}
         </div>
       </main>
       </div>
@@ -673,6 +841,7 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         financialYear={financialYear}
+        currentUser={currentUser}
         onClose={() => setPaletteOpen(false)}
         onSelectResult={(result) => {
           setAttentionFilter(null);
@@ -687,6 +856,10 @@ export default function App() {
             (result.kind === "bill" || result.kind === "fto" || result.kind === "beneficiary") &&
             result.target_id
           ) {
+            if (!canAccessTab(currentUser, "bills")) {
+              notify("Bills Register is restricted for your account.", "error");
+              return;
+            }
             const id = Number(result.target_id);
             if (Number.isFinite(id) && id > 0) {
               setOpenBillId(id);
@@ -694,17 +867,17 @@ export default function App() {
             setActiveTab("bills");
             return;
           }
-          if (result.kind === "allotment" && result.target_id) {
+          if (result.kind === "allotment" && result.target_id && canAccessTab(currentUser, "allotments")) {
             setFocusAllotmentKey(result.target_id);
             setActiveTab("allotments");
             return;
           }
-          if (result.kind === "hoa" && result.target_id) {
+          if (result.kind === "hoa" && result.target_id && canAccessTab(currentUser, "dashboard")) {
             setFocusHoa(result.target_id);
             setActiveTab("dashboard");
             return;
           }
-          setActiveTab(result.target_tab as NavTab);
+          navigateIfAllowed(result.target_tab as NavTab);
         }}
       />
 
@@ -718,15 +891,11 @@ export default function App() {
           paddingRight: "env(safe-area-inset-right, 0px)",
         }}
       >
-        <div className="grid grid-cols-5 h-[58px]">
-          {(
-            [
-              { id: "overview" as NavTab, label: "Home", icon: <LayoutDashboard className="w-5 h-5" /> },
-              { id: "allotments" as NavTab, label: "Allotment", icon: <FileUp className="w-5 h-5" /> },
-              { id: "bill-entry" as NavTab, label: "New Bill", icon: <FilePlus2 className="w-5 h-5" /> },
-              { id: "bills" as NavTab, label: "Bills", icon: <ReceiptText className="w-5 h-5" /> },
-            ] as const
-          ).map((item) => {
+        <div
+          className="grid h-[58px]"
+          style={{ gridTemplateColumns: `repeat(${mobilePrimaryTabs.length + 1}, minmax(0, 1fr))` }}
+        >
+          {mobilePrimaryTabs.map((item) => {
             const active = activeTab === item.id;
             return (
               <button
@@ -734,7 +903,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (item.id !== "bill-entry") setQuickBillHoa(undefined);
-                  setActiveTab(item.id);
+                  navigateIfAllowed(item.id);
                   if (!sidebarHidden) toggleSidebar(true);
                 }}
                 aria-current={active ? "page" : undefined}

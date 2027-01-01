@@ -45,6 +45,10 @@ import type {
   GdrivePublicStatus,
   GdriveSnapshotInfo,
   GdriveSyncCheckResponse,
+  AuthStatusResponse,
+  AuthUser,
+  ModuleCode,
+  UserRole,
   VbgramgFtoSyncSummary,
   VbgramgGpAllotmentExpReport,
   VbgramgGpStatusReport,
@@ -54,7 +58,10 @@ import type {
 import { getCachedDownloadDir, isAndroidNativeBridge, saveFileOnAndroid } from "../utils/tauri";
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, { credentials: "same-origin", ...init });
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    window.dispatchEvent(new CustomEvent("wbifms:unauthorized"));
+  }
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(errText || `HTTP ${res.status}`);
@@ -925,6 +932,7 @@ export const api = {
     auto_backup_on_change: boolean;
     encrypt_cloud_backup: boolean;
     keep_snapshots: number;
+    shared_folder_id?: string;
   }) =>
     requestJson<GdrivePublicStatus>("/api/gdrive/config", {
       method: "PUT",
@@ -979,5 +987,72 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+
+  // Authentication & User Management (Admin only for /api/users*)
+  authStatus: () => requestJson<AuthStatusResponse>("/api/auth/status"),
+
+  authSetup: (payload: { user_id: string; display_name: string; password: string }) =>
+    requestJson<{ user: AuthUser }>("/api/auth/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  authLogin: (payload: { user_id: string; password: string }) =>
+    requestJson<{ user: AuthUser }>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  authLogout: () =>
+    requestJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  authMe: () => requestJson<AuthUser>("/api/auth/me"),
+
+  listUsers: () => requestJson<AuthUser[]>("/api/users"),
+
+  createUser: (payload: {
+    user_id: string;
+    display_name: string;
+    password: string;
+    role: UserRole;
+    allowed_modules: ModuleCode[];
+  }) =>
+    requestJson<AuthUser>("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateUser: (
+    userId: string,
+    payload: {
+      display_name?: string;
+      role?: UserRole;
+      allowed_modules?: ModuleCode[];
+      active?: boolean;
+    }
+  ) =>
+    requestJson<AuthUser>(`/api/users/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  changeUserPassword: (userId: string, newPassword: string) =>
+    requestJson<{ ok: boolean }>(
+      `/api/users/${encodeURIComponent(userId)}/password`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_password: newPassword }),
+      }
+    ),
+
+  deleteUser: (userId: string) =>
+    requestJson<void>(`/api/users/${encodeURIComponent(userId)}`, {
+      method: "DELETE",
     }),
 };

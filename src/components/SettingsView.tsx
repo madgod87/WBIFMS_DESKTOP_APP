@@ -5,6 +5,7 @@ import { isTauriRuntime, pickNativeFolder, setCachedDownloadDir } from "../utils
 import type {
   AccessImportSummary,
   AppSettings,
+  AuthUser,
   DatabaseRestoreSummary,
   DatabaseStatus,
   BillTypeConfig,
@@ -13,18 +14,25 @@ import type {
 } from "../types/wbifms";
 import { ProfilesAndExtrasPanel } from "./ProfilesPanel";
 import { GoogleDriveSyncCard } from "./GoogleDriveSyncCard";
+import { UsersManagementCard } from "./UsersManagementCard";
 
 interface SettingsViewProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
   onSettingsSaved: (s: AppSettings) => void;
   onDataChanged: () => void;
+  currentUser: AuthUser;
+  onCurrentUserChanged: () => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   onNotify,
   onSettingsSaved,
   onDataChanged,
+  currentUser,
+  onCurrentUserChanged,
 }) => {
+  const isViewer = currentUser.role === "viewer";
+  const isAdmin = currentUser.role === "admin";
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
   const [emblemVersion, setEmblemVersion] = useState(0);
@@ -392,8 +400,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </p>
       </div>
 
-      <GoogleDriveSyncCard onNotify={onNotify} onDataChanged={onDataChanged} />
+      <GoogleDriveSyncCard
+        onNotify={onNotify}
+        onDataChanged={onDataChanged}
+        currentUserRole={currentUser.role}
+      />
 
+      {isAdmin && (
+        <UsersManagementCard
+          currentUser={currentUser}
+          onNotify={onNotify}
+          onCurrentUserChanged={onCurrentUserChanged}
+        />
+      )}
+
+      {isViewer ? (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-950 space-y-1">
+          <div className="font-bold">Read-Only Viewer Account ({currentUser.user_id})</div>
+          <p className="leading-relaxed">
+            You can view permitted modules, export PDF &amp; Excel reports (except Bill Register), and fetch updated backups from Google Drive in Read-Only mode. Office settings, database restore/wipe, and backup uploads are restricted.
+          </p>
+        </div>
+      ) : (
+        <>
       <form
         onSubmit={handleSave}
         className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4"
@@ -1239,6 +1268,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onDataChanged();
         }}
       />
+        </>
+      )}
     </div>
   );
 };

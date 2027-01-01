@@ -1,0 +1,633 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  Lock,
+  Pencil,
+  Plus,
+  Shield,
+  Trash2,
+  UserCheck,
+  UserX,
+  Users,
+  X,
+} from "lucide-react";
+import { api } from "../api/client";
+import type { AuthUser, ModuleCode, UserRole } from "../types/wbifms";
+import {
+  ALL_MODULE_CODES,
+  MODULE_DEFINITIONS,
+  VIEWER_FORBIDDEN_MODULES,
+  defaultModulesForRole,
+} from "../utils/modules";
+
+interface UsersManagementCardProps {
+  currentUser: AuthUser;
+  onNotify: (msg: string, type?: "success" | "error" | "info") => void;
+  onCurrentUserChanged: () => Promise<void>;
+}
+
+const ROLE_META: Record<UserRole, { label: string; badge: string; desc: string }> = {
+  admin: {
+    label: "Admin",
+    badge: "bg-indigo-100 text-indigo-900 border-indigo-300",
+    desc: "Full access + manage users, passwords, roles & F1–F10 module permissions.",
+  },
+  operator: {
+    label: "Operator",
+    badge: "bg-teal-100 text-teal-900 border-teal-300",
+    desc: "Full app data & Google Drive backup power (no user management).",
+  },
+  viewer: {
+    label: "Viewer",
+    badge: "bg-amber-100 text-amber-900 border-amber-300",
+    desc: "Read-only view & Excel/PDF download. Bill Register, New Bill Entry, HOA Master, EB-02 Scanner & Vendors are always hidden/blocked. Drive is download-only.",
+  },
+};
+
+export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
+  currentUser,
+  onNotify,
+  onCurrentUserChanged,
+}) => {
+  const [users, setUsers] = useState<AuthUser[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  // Create form state
+  const [newUserId, setNewUserId] = useState("");
+  const [newDisplayName, setNewDisplayName] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<UserRole>("viewer");
+  const [newModules, setNewModules] = useState<ModuleCode[]>(defaultModulesForRole("viewer"));
+
+  // Edit modal / inline state
+  const [editing, setEditing] = useState<AuthUser | null>(null);
+  const [editDisplayName, setEditDisplayName] = useState("");
+  const [editRole, setEditRole] = useState<UserRole>("viewer");
+  const [editModules, setEditModules] = useState<ModuleCode[]>([]);
+  const [editActive, setEditActive] = useState(true);
+
+  // Password reset modal state
+  const [pwdTarget, setPwdTarget] = useState<AuthUser | null>(null);
+  const [pwdValue, setPwdValue] = useState("");
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await api.listUsers();
+      setUsers(list);
+    } catch (err) {
+      onNotify(`Failed loading users: ${String(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  const toggleModule = (
+    list: ModuleCode[],
+    setter: (next: ModuleCode[]) => void,
+    code: ModuleCode,
+    role: UserRole
+  ) => {
+    if (role === "viewer" && VIEWER_FORBIDDEN_MODULES.includes(code)) return;
+    if (list.includes(code)) {
+      setter(list.filter((c) => c !== code));
+    } else {
+      const next = ALL_MODULE_CODES.filter((m) => m === code || list.includes(m));
+      setter(next);
+    }
+  };
+
+  const handleNewRoleChange = (role: UserRole) => {
+    setNewRole(role);
+    setNewModules(defaultModulesForRole(role));
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newUserId.trim().length < 3) {
+      onNotify("User ID must be at least 3 characters.", "error");
+      return;
+    }
+    if (newPassword.length < 6) {
+      onNotify("Password must be at least 6 characters.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.createUser({
+        user_id: newUserId.trim(),
+        display_name: newDisplayName.trim() || newUserId.trim(),
+        password: newPassword,
+        role: newRole,
+        allowed_modules: newModules,
+      });
+      onNotify(`Created user '${newUserId.trim()}' (${ROLE_META[newRole].label}).`, "success");
+      setNewUserId("");
+      setNewDisplayName("");
+      setNewPassword("");
+      setNewRole("viewer");
+      setNewModules(defaultModulesForRole("viewer"));
+      await loadUsers();
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEdit = (u: AuthUser) => {
+    setEditing(u);
+    setEditDisplayName(u.display_name);
+    setEditRole(u.role);
+    setEditModules(u.effective_modules ?? u.allowed_modules);
+    setEditActive(u.active);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await api.updateUser(editing.user_id, {
+        display_name: editDisplayName.trim() || editing.user_id,
+        role: editRole,
+        allowed_modules: editModules,
+        active: editActive,
+      });
+      onNotify(`Updated user '${editing.user_id}'.`, "success");
+      const editedSelf = editing.user_id.toLowerCase() === currentUser.user_id.toLowerCase();
+      setEditing(null);
+      await loadUsers();
+      if (editedSelf) {
+        await onCurrentUserChanged();
+      }
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    if (!pwdTarget) return;
+    if (pwdValue.length < 6) {
+      onNotify("New password must be at least 6 characters.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.changeUserPassword(pwdTarget.user_id, pwdValue);
+      onNotify(`Password updated for '${pwdTarget.user_id}'. Existing sessions were signed out.`, "success");
+      setPwdTarget(null);
+      setPwdValue("");
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (u: AuthUser) => {
+    if (
+      !window.confirm(
+        `Delete user '${u.user_id}' (${ROLE_META[u.role].label})?\n\nThey will be signed out immediately.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.deleteUser(u.user_id);
+      onNotify(`Deleted user '${u.user_id}'.`, "info");
+      await loadUsers();
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderModuleCheckboxes = (
+    role: UserRole,
+    selected: ModuleCode[],
+    setter: (next: ModuleCode[]) => void
+  ) => (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-slate-700">
+          Allowed Modules (F1–F10)
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setter(
+                role === "viewer"
+                  ? defaultModulesForRole("viewer")
+                  : [...ALL_MODULE_CODES]
+              )
+            }
+            className="compact-control px-2 py-0.5 text-[10px] font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            {role === "viewer" ? "All Viewer Allowed" : "Grant All"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setter(defaultModulesForRole(role))}
+            className="compact-control px-2 py-0.5 text-[10px] font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            Role Default
+          </button>
+          <button
+            type="button"
+            onClick={() => setter([])}
+            className="compact-control px-2 py-0.5 text-[10px] font-semibold rounded border border-slate-300 bg-white text-red-700 hover:bg-red-50"
+          >
+            Clear All
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-1.5">
+        {MODULE_DEFINITIONS.map((m) => {
+          const lockedOut = role === "viewer" && VIEWER_FORBIDDEN_MODULES.includes(m.code);
+          const checked = !lockedOut && selected.includes(m.code);
+          return (
+            <label
+              key={m.code}
+              className={`flex items-start gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
+                lockedOut
+                  ? "bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed"
+                  : checked
+                  ? "bg-teal-50 border-teal-400 text-teal-950 font-medium cursor-pointer"
+                  : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              }`}
+              title={
+                lockedOut
+                  ? `${m.code} (${m.label}) is always hidden & blocked for Viewer logins`
+                  : `${m.code}: ${m.label}`
+              }
+            >
+              <input
+                type="checkbox"
+                disabled={lockedOut}
+                checked={checked}
+                onChange={() => toggleModule(selected, setter, m.code, role)}
+                className="mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
+              />
+              <span className="min-w-0 leading-tight">
+                <strong className="font-mono">{m.code}</strong> {m.shortLabel}
+                {lockedOut && (
+                  <span className="block text-[9px] text-rose-500 font-semibold">
+                    Blocked for Viewer
+                  </span>
+                )}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <Users className="w-5 h-5 text-indigo-700" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Users, Roles &amp; F1–F10 Module Access (Admin Only)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Create accounts, change passwords, switch roles, delete users, and grant or revoke any module from F1 to F10. Syncs automatically inside Google Drive backups.
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-900 border border-indigo-200">
+          <Shield className="w-3.5 h-3.5" />
+          {users.length} Account{users.length === 1 ? "" : "s"}
+        </span>
+      </div>
+
+      {/* Create New User Form */}
+      <form
+        onSubmit={handleCreate}
+        className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3"
+      >
+        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+          <Plus className="w-4 h-4 text-teal-700" />
+          Add New User
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+              User ID *
+            </label>
+            <input
+              value={newUserId}
+              onChange={(e) => setNewUserId(e.target.value)}
+              placeholder="e.g., viewer1"
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+              Display Name
+            </label>
+            <input
+              value={newDisplayName}
+              onChange={(e) => setNewDisplayName(e.target.value)}
+              placeholder="e.g., Accounts Viewer"
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+              Password (min 6 chars) *
+            </label>
+            <input
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Set password"
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+              Role *
+            </label>
+            <select
+              value={newRole}
+              onChange={(e) => handleNewRoleChange(e.target.value as UserRole)}
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+            >
+              <option value="viewer">Viewer (Read-Only, Download Allowed)</option>
+              <option value="operator">Operator (Full Data &amp; Drive Power)</option>
+              <option value="admin">Admin (Full Power + Manage Users)</option>
+            </select>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-600">{ROLE_META[newRole].desc}</p>
+
+        {renderModuleCheckboxes(newRole, newModules, setNewModules)}
+
+        <button
+          type="submit"
+          disabled={busy}
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60"
+        >
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+          Create User
+        </button>
+      </form>
+
+      {/* Existing Users List */}
+      <div className="space-y-2">
+        {loading ? (
+          <div className="text-xs text-slate-500 py-4 text-center">Loading users...</div>
+        ) : (
+          users.map((u) => {
+            const isSelf = u.user_id.toLowerCase() === currentUser.user_id.toLowerCase();
+            const meta = ROLE_META[u.role] ?? ROLE_META.viewer;
+            return (
+              <div
+                key={u.user_id}
+                className={`rounded-xl border p-3.5 flex flex-col gap-2.5 ${
+                  u.active ? "bg-white border-slate-200" : "bg-slate-50 border-slate-200 opacity-75"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-mono text-xs font-bold text-slate-900">
+                      {u.user_id}
+                    </span>
+                    {u.display_name && u.display_name !== u.user_id && (
+                      <span className="text-xs text-slate-600">({u.display_name})</span>
+                    )}
+                    <span
+                      className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${meta.badge}`}
+                    >
+                      {meta.label}
+                    </span>
+                    {isSelf && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                        You
+                      </span>
+                    )}
+                    {!u.active && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200">
+                        <UserX className="w-3 h-3" />
+                        Disabled
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(u)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      Role / Modules
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPwdTarget(u);
+                        setPwdValue("");
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-300 bg-white text-slate-800 hover:bg-amber-50 hover:border-amber-300"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      Password
+                    </button>
+                    {!isSelf && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(u)}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border border-red-200 bg-white text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {ALL_MODULE_CODES.map((code) => {
+                    const granted = (u.effective_modules ?? []).includes(code);
+                    const def = MODULE_DEFINITIONS.find((d) => d.code === code);
+                    return (
+                      <span
+                        key={code}
+                        title={`${code}: ${def?.label || code}`}
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                          granted
+                            ? "bg-teal-50 text-teal-900 border-teal-200 font-semibold"
+                            : "bg-slate-100 text-slate-400 border-slate-200 line-through"
+                        }`}
+                      >
+                        {code}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Edit User Modal */}
+      {editing && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[92dvh] overflow-y-auto p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Edit User: <span className="font-mono text-indigo-800">{editing.user_id}</span>
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Changes take effect immediately on this user&apos;s next action.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Display Name
+                </label>
+                <input
+                  value={editDisplayName}
+                  onChange={(e) => setEditDisplayName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Role
+                </label>
+                <select
+                  value={editRole}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as UserRole;
+                    setEditRole(nextRole);
+                    if (nextRole === "viewer") {
+                      setEditModules((prev) =>
+                        prev.filter((m) => !VIEWER_FORBIDDEN_MODULES.includes(m))
+                      );
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+                >
+                  <option value="viewer">Viewer (Read-Only, Download Allowed)</option>
+                  <option value="operator">Operator (Full Data &amp; Drive Power)</option>
+                  <option value="admin">Admin (Full Power + Manage Users)</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editActive}
+                onChange={(e) => setEditActive(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700"
+              />
+              <UserCheck className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Account Active (unchecking disables login and signs user out immediately)</span>
+            </label>
+
+            {renderModuleCheckboxes(editRole, editModules, setEditModules)}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveEdit()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {pwdTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-amber-700" />
+                Change Password: <span className="font-mono">{pwdTarget.user_id}</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setPwdTarget(null)}
+                className="p-1 rounded hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                New Password (min 6 characters)
+              </label>
+              <input
+                type="password"
+                autoFocus
+                value={pwdValue}
+                onChange={(e) => setPwdValue(e.target.value)}
+                placeholder="Enter new password"
+                className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPwdTarget(null)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || pwdValue.length < 6}
+                onClick={() => void handleResetPassword()}
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-700 hover:bg-amber-800 text-white disabled:opacity-50"
+              >
+                Update Password
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

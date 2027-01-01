@@ -20,9 +20,12 @@ import {
   ExternalLink,
   PanelLeftClose,
   Store,
+  LogOut,
+  Shield,
 } from "lucide-react";
-import type { NavTab } from "../types/wbifms";
+import type { AuthUser, NavTab } from "../types/wbifms";
 import { buildAppTabUrl } from "../App";
+import { canAccessTab } from "../utils/modules";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -36,6 +39,8 @@ interface SidebarProps {
   backedUpToday?: boolean;
   onQuickBackup?: () => void;
   onHideSidebar?: () => void;
+  currentUser: AuthUser;
+  onLogout: () => void;
 }
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ReactNode; shortcut: string }[] = [
@@ -63,7 +68,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   backedUpToday,
   onQuickBackup,
   onHideSidebar,
+  currentUser,
+  onLogout,
 }) => {
+  const isViewer = currentUser.role === "viewer";
+  const visibleNavItems = NAV_ITEMS.filter((item) => canAccessTab(currentUser, item.id));
   const [addingFy, setAddingFy] = useState(false);
   const [newFyInput, setNewFyInput] = useState("");
   const [creatingFy, setCreatingFy] = useState(false);
@@ -146,6 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <label className="block text-[11px] uppercase tracking-wider text-indigo-200/75">
             Financial Year
           </label>
+          {!isViewer && (
           <div className="flex items-center gap-1">
             {financialYear !== "ALL" && (
               <>
@@ -186,6 +196,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               New FY
             </button>
           </div>
+          )}
         </div>
         <select
           value={financialYear}
@@ -239,7 +250,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const active = activeTab === item.id;
           return (
             <div key={item.id} className="group flex items-center gap-1">
@@ -278,7 +289,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       <div className="px-4 py-3 border-t border-white/10 space-y-2.5 text-[11px] text-slate-400">
-        {onQuickBackup && (
+        <div className="rounded-lg bg-white/5 border border-white/10 px-2.5 py-2 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-white truncate">
+              {currentUser.display_name || currentUser.user_id}
+            </div>
+            <div className="flex items-center gap-1 text-[10px] text-emerald-300/90 uppercase font-semibold">
+              <Shield className="w-3 h-3 shrink-0" />
+              <span>{currentUser.role}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Sign out"
+            className="compact-control inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-400/30 text-[10px] font-semibold shrink-0"
+          >
+            <LogOut className="w-3 h-3" />
+            Out
+          </button>
+        </div>
+
+        {!isViewer && onQuickBackup && (
           <button
             type="button"
             onClick={onQuickBackup}

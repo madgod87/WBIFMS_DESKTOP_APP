@@ -15,25 +15,35 @@ import {
   History,
   Copy,
   Check,
+  Shield,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { GdrivePublicStatus, GdriveSnapshotInfo } from "../types/wbifms";
+import type { GdrivePublicStatus, GdriveSnapshotInfo, UserRole } from "../types/wbifms";
 
 interface GoogleDriveSyncCardProps {
   onNotify: (msg: string, type?: "success" | "error" | "info") => void;
   onDataChanged: () => void;
+  currentUserRole?: UserRole | null;
 }
+
+type DriveScope = "drive.appdata" | "drive.file" | "drive.readonly";
 
 export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   onNotify,
   onDataChanged,
+  currentUserRole,
 }) => {
+  const isViewer = currentUserRole === "viewer";
   const [status, setStatus] = useState<GdrivePublicStatus | null>(null);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
-  const [scope, setScope] = useState<"drive.appdata" | "drive.file">("drive.appdata");
+  const [scope, setScope] = useState<DriveScope>(isViewer ? "drive.readonly" : "drive.file");
+  const [sharedFolderId, setSharedFolderId] = useState("");
   const [autoFetch, setAutoFetch] = useState(true);
-  const [autoBackup, setAutoBackup] = useState(true);
+  const [autoBackup, setAutoBackup] = useState(!isViewer);
   const [encryptBackup, setEncryptBackup] = useState(false);
   const [keepSnapshots, setKeepSnapshots] = useState(5);
   const [backupPassword, setBackupPassword] = useState("");
@@ -44,15 +54,22 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   const [busy, setBusy] = useState<string | null>(null);
   const [lastAuthUrl, setLastAuthUrl] = useState("");
   const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
+  const [copiedFolderId, setCopiedFolderId] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [guideTab, setGuideTab] = useState<"full" | "viewer" | "encryption">(
+    isViewer ? "viewer" : "full"
+  );
 
-  const handleCopyAuthUrl = async () => {
-    if (!lastAuthUrl) return;
+  const isReadOnlyMode = isViewer || scope === "drive.readonly";
+
+  const copyText = async (text: string, label: string, onDone: (v: boolean) => void) => {
+    if (!text) return;
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(lastAuthUrl);
+        await navigator.clipboard.writeText(text);
       } else {
         const ta = document.createElement("textarea");
-        ta.value = lastAuthUrl;
+        ta.value = text;
         ta.style.position = "fixed";
         ta.style.opacity = "0";
         document.body.appendChild(ta);
@@ -61,23 +78,33 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      setCopiedAuthUrl(true);
-      onNotify("Google sign-in link copied. Paste it into Chrome to sign in.", "success");
-      setTimeout(() => setCopiedAuthUrl(false), 3000);
+      onDone(true);
+      onNotify(`${label} copied.`, "success");
+      setTimeout(() => onDone(false), 3000);
     } catch {
-      onNotify("Could not copy automatically. Long-press the link to copy or open in Chrome.", "info");
+      onNotify(`Could not copy automatically. Long-press to copy ${label}.`, "info");
     }
   };
 
-  const applyStatus = useCallback((st: GdrivePublicStatus) => {
-    setStatus(st);
-    setClientId(st.client_id || "");
-    setScope(st.scope === "drive.file" ? "drive.file" : "drive.appdata");
-    setAutoFetch(st.auto_fetch_on_open);
-    setAutoBackup(st.auto_backup_on_change);
-    setEncryptBackup(st.encrypt_cloud_backup);
-    setKeepSnapshots(st.keep_snapshots || 5);
-  }, []);
+  const applyStatus = useCallback(
+    (st: GdrivePublicStatus) => {
+      setStatus(st);
+      setClientId(st.client_id || "");
+      const normScope: DriveScope =
+        isViewer || st.scope === "drive.readonly"
+          ? "drive.readonly"
+          : st.scope === "drive.file"
+          ? "drive.file"
+          : "drive.appdata";
+      setScope(normScope);
+      setSharedFolderId(st.shared_folder_id || "");
+      setAutoFetch(st.auto_fetch_on_open);
+      setAutoBackup(normScope === "drive.readonly" ? false : st.auto_backup_on_change);
+      setEncryptBackup(st.encrypt_cloud_backup);
+      setKeepSnapshots(st.keep_snapshots || 5);
+    },
+    [isViewer]
+  );
 
   const loadStatus = useCallback(async () => {
     try {
@@ -97,20 +124,25 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
     loadStatus();
   }, [loadStatus]);
 
+  const buildPayload = () => {
+    const effectiveScope: DriveScope = isViewer ? "drive.readonly" : scope;
+    return {
+      client_id: clientId.trim(),
+      client_secret: clientSecret.trim() ? clientSecret.trim() : undefined,
+      scope: effectiveScope,
+      auto_fetch_on_open: autoFetch,
+      auto_backup_on_change: effectiveScope === "drive.readonly" ? false : autoBackup,
+      encrypt_cloud_backup: encryptBackup,
+      keep_snapshots: keepSnapshots,
+      shared_folder_id: sharedFolderId.trim(),
+    };
+  };
+
   const handleSaveConfig = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setSaving(true);
     try {
-      const payload = {
-        client_id: clientId.trim(),
-        client_secret: clientSecret.trim() ? clientSecret.trim() : undefined,
-        scope,
-        auto_fetch_on_open: autoFetch,
-        auto_backup_on_change: autoBackup,
-        encrypt_cloud_backup: encryptBackup,
-        keep_snapshots: keepSnapshots,
-      };
-      const st = await api.gdriveSaveConfig(payload);
+      const st = await api.gdriveSaveConfig(buildPayload());
       applyStatus(st);
       setClientSecret("");
       onNotify("Google Drive sync settings saved.", "success");
@@ -128,16 +160,11 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
         onNotify("Enter and save your Google OAuth Client ID first.", "error");
         return;
       }
-      // Save current form fields before initiating OAuth
-      const saved = await api.gdriveSaveConfig({
-        client_id: clientId.trim(),
-        client_secret: clientSecret.trim() ? clientSecret.trim() : undefined,
-        scope,
-        auto_fetch_on_open: autoFetch,
-        auto_backup_on_change: autoBackup,
-        encrypt_cloud_backup: encryptBackup,
-        keep_snapshots: keepSnapshots,
-      });
+      if (isReadOnlyMode && !sharedFolderId.trim()) {
+        onNotify("Enter the Shared Folder ID (or Google Drive folder link) for Read-Only Viewer Mode.", "error");
+        return;
+      }
+      const saved = await api.gdriveSaveConfig(buildPayload());
       applyStatus(saved);
       setClientSecret("");
 
@@ -146,10 +173,9 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
       setLastAuthUrl(started.auth_url);
       setShowManualAuth(true);
       onNotify(
-        "Browser opened for Google sign-in. After approving, click Refresh Status (or paste the callback URL below if redirected manually).",
+        "Browser opened for Google sign-in. On Android, copy the sign-in link and open it in Chrome, then paste the callback URL or code below.",
         "info"
       );
-      // Poll status briefly so desktop loopback auto-updates the card
       let attempts = 0;
       const timer = setInterval(async () => {
         attempts += 1;
@@ -194,7 +220,11 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   };
 
   const handleDisconnect = async () => {
-    if (!window.confirm("Disconnect Google Drive from this device? (Your existing backups on Google Drive are NOT deleted.)")) {
+    if (
+      !window.confirm(
+        "Disconnect Google Drive from this device? (Your existing backups on Google Drive are NOT deleted.)"
+      )
+    ) {
       return;
     }
     setBusy("disconnect");
@@ -211,8 +241,15 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   };
 
   const handleBackupNow = async () => {
+    if (isReadOnlyMode) {
+      onNotify("Upload is disabled in Read-Only Viewer Mode.", "error");
+      return;
+    }
     if (encryptBackup && backupPassword.trim().length < 6) {
-      onNotify("Enter your backup password (min 6 characters) before uploading an encrypted cloud backup.", "error");
+      onNotify(
+        "Enter your backup password (min 6 characters) before uploading an encrypted cloud backup.",
+        "error"
+      );
       return;
     }
     setBusy("backup");
@@ -296,26 +333,36 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
               Google Drive Auto-Backup &amp; Cross-OS Sync
             </h3>
             <p className="text-[11px] text-slate-500">
-              Free offline-first backup using your own Google Drive (works across Windows, Linux &amp; Android).
+              {isReadOnlyMode
+                ? "Read-Only Viewer Mode: download latest backups from a shared Drive folder (uploads strictly blocked)."
+                : "Free offline-first backup across Windows, Linux, Browser & Android with optional WBENC2 encryption."}
             </p>
           </div>
         </div>
-        <span
-          className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
-            connected
-              ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-              : "bg-slate-100 text-slate-600 border-slate-200"
-          }`}
-        >
-          {connected ? (
-            <>
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Connected{status?.account_email ? ` (${status.account_email})` : ""}
-            </>
-          ) : (
-            "Not connected"
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isReadOnlyMode && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full border bg-amber-50 text-amber-900 border-amber-300">
+              <Shield className="w-3.5 h-3.5" />
+              View-Only (Download Only)
+            </span>
           )}
-        </span>
+          <span
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+              connected
+                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                : "bg-slate-100 text-slate-600 border-slate-200"
+            }`}
+          >
+            {connected ? (
+              <>
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Connected{status?.account_email ? ` (${status.account_email})` : ""}
+              </>
+            ) : (
+              "Not connected"
+            )}
+          </span>
+        </div>
       </div>
 
       <form onSubmit={handleSaveConfig} className="space-y-3">
@@ -328,7 +375,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
               placeholder="xxxxxxxxxxxx-xxxxxxxx.apps.googleusercontent.com"
-              className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
             />
           </div>
           <div>
@@ -344,7 +391,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
                   ? "Stored securely (leave blank to keep)"
                   : "Leave blank for PKCE-only / Android clients"
               }
-              className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
             />
           </div>
         </div>
@@ -352,33 +399,93 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Drive Storage Scope
+              Drive Storage Mode / Scope
             </label>
             <select
-              value={scope}
-              onChange={(e) =>
-                setScope(e.target.value === "drive.file" ? "drive.file" : "drive.appdata")
-              }
-              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+              value={isViewer ? "drive.readonly" : scope}
+              disabled={isViewer}
+              onChange={(e) => {
+                const next = e.target.value as DriveScope;
+                setScope(next);
+                if (next === "drive.readonly") setAutoBackup(false);
+              }}
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg disabled:bg-slate-100"
             >
-              <option value="drive.appdata">App Data Folder (Hidden &amp; Private — Recommended)</option>
-              <option value="drive.file">Visible &quot;WBIFMS Backups&quot; Folder in Google Drive</option>
+              <option value="drive.file">
+                Visible &quot;WBIFMS Backups&quot; Folder (Full Power + Shareable)
+              </option>
+              <option value="drive.appdata">
+                App Data Folder (Hidden &amp; Private — Single Owner Only)
+              </option>
+              <option value="drive.readonly">
+                Read-Only Viewer Mode (drive.readonly — Download Only)
+              </option>
             </select>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Keep Latest Cloud Snapshots
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={keepSnapshots}
-              onChange={(e) => setKeepSnapshots(Math.max(1, Math.min(20, Number(e.target.value) || 5)))}
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            />
-          </div>
+
+          {isReadOnlyMode ? (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Shared Folder ID (or Google Drive Folder Link) *
+              </label>
+              <input
+                value={sharedFolderId}
+                onChange={(e) => setSharedFolderId(e.target.value)}
+                placeholder="Paste Folder ID or https://drive.google.com/drive/folders/..."
+                className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Keep Latest Cloud Snapshots
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={keepSnapshots}
+                onChange={(e) =>
+                  setKeepSnapshots(Math.max(1, Math.min(20, Number(e.target.value) || 5)))
+                }
+                className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+              />
+            </div>
+          )}
         </div>
+
+        {/* Admin/Operator: Show Copyable Folder ID when using drive.file */}
+        {!isReadOnlyMode && scope === "drive.file" && status?.drive_folder_id && (
+          <div className="rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <span className="font-semibold text-teal-950">
+                Your Shareable &quot;WBIFMS Backups&quot; Folder ID:
+              </span>{" "}
+              <code className="font-mono text-[11px] text-teal-900 break-all select-all">
+                {status.drive_folder_id}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void copyText(status.drive_folder_id, "Folder ID", setCopiedFolderId)
+              }
+              className="compact-control inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-teal-300 text-teal-900 hover:bg-teal-100 text-[11px] font-semibold shrink-0"
+            >
+              {copiedFolderId ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Folder ID
+                </>
+              )}
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-x-5 gap-y-2 pt-1 text-xs text-slate-700">
           <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -390,15 +497,17 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
             />
             <span>Auto-fetch latest backup when app opens (offline safe)</span>
           </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoBackup}
-              onChange={(e) => setAutoBackup(e.target.checked)}
-              className="rounded border-slate-300 text-teal-700"
-            />
-            <span>Auto-backup 45s after changes</span>
-          </label>
+          {!isReadOnlyMode && (
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoBackup}
+                onChange={(e) => setAutoBackup(e.target.checked)}
+                className="rounded border-slate-300 text-teal-700"
+              />
+              <span>Auto-backup 45s after changes (unencrypted mode)</span>
+            </label>
+          )}
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -406,24 +515,24 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
               onChange={(e) => setEncryptBackup(e.target.checked)}
               className="rounded border-slate-300 text-teal-700"
             />
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 font-medium text-slate-900">
               <Lock className="w-3 h-3 text-teal-700" />
-              Encrypt cloud backups (.wbenc)
+              Encrypt cloud backups (WBENC2 · AES-256-GCM)
             </span>
           </label>
         </div>
 
-        {(encryptBackup || snapshots.some((s) => s.encrypted)) && (
-          <div className="max-w-sm">
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Backup Password (used for encrypted upload/restore only, not stored on disk)
+        {(encryptBackup || snapshots.some((s) => s.encrypted) || isReadOnlyMode) && (
+          <div className="max-w-md space-y-1">
+            <label className="block text-xs font-medium text-slate-700">
+              Backup Encryption Password (used for .wbenc upload/restore, never stored on disk)
             </label>
             <input
               type="password"
               value={backupPassword}
               onChange={(e) => setBackupPassword(e.target.value)}
-              placeholder="Min 6 characters"
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              placeholder="Min 6 characters (required if backup is encrypted)"
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
             />
           </div>
         )}
@@ -446,19 +555,21 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60"
             >
               {busy === "connect" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
-              Connect Google Drive
+              {isReadOnlyMode ? "Connect Read-Only Drive" : "Connect Google Drive"}
             </button>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={handleBackupNow}
-                disabled={busy !== null}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60"
-              >
-                {busy === "backup" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                Backup Now
-              </button>
+              {!isReadOnlyMode && (
+                <button
+                  type="button"
+                  onClick={handleBackupNow}
+                  disabled={busy !== null}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-60"
+                >
+                  {busy === "backup" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                  Backup Now
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleRestore()}
@@ -466,7 +577,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 disabled:opacity-60"
               >
                 {busy === "restore" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                Fetch Latest
+                Fetch Latest Backup
               </button>
               <button
                 type="button"
@@ -503,7 +614,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleCopyAuthUrl}
+                onClick={() => void copyText(lastAuthUrl, "Google sign-in link", setCopiedAuthUrl)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-medium text-[11px]"
               >
                 {copiedAuthUrl ? (
@@ -533,7 +644,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
               value={manualCode}
               onChange={(e) => setManualCode(e.target.value)}
               placeholder="Paste full callback URL or authorization code..."
-              className="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-amber-300 rounded-md font-mono text-[11px]"
+              className="flex-1 min-w-0 px-2.5 py-1.5 bg-white text-slate-900 border border-amber-300 rounded-md font-mono text-[11px]"
             />
             <button
               type="button"
@@ -565,7 +676,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
             <div className="rounded-lg border border-slate-200 overflow-hidden">
               <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
                 <History className="w-3.5 h-3.5 text-teal-700" />
-                Recent Cloud Snapshots ({snapshots.length})
+                Available Cloud Snapshots ({snapshots.length})
               </div>
               <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
                 {snapshots.map((snap) => (
@@ -599,11 +710,138 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
         </div>
       )}
 
-      <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-        <strong>Redirect URI for Google Cloud Console (Desktop OAuth):</strong>{" "}
-        <code className="font-mono text-slate-800 select-all">
-          {`${window.location.origin}/api/gdrive/oauth/callback`}
-        </code>
+      {/* Built-in Setup & Sharing Guide */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowGuide((v) => !v)}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <BookOpen className="w-4 h-4 text-teal-700" />
+            Google Drive Setup &amp; Share Guide (Full Power, View-Only &amp; Encryption)
+          </span>
+          {showGuide ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+
+        {showGuide && (
+          <div className="px-3.5 pb-3.5 pt-1 border-t border-slate-200 space-y-3 text-xs text-slate-700">
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setGuideTab("full")}
+                className={`compact-control px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                  guideTab === "full"
+                    ? "bg-teal-700 text-white border-teal-700"
+                    : "bg-white text-slate-700 border-slate-300"
+                }`}
+              >
+                Full Power (Admin / Operator)
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideTab("viewer")}
+                className={`compact-control px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                  guideTab === "viewer"
+                    ? "bg-amber-700 text-white border-amber-700"
+                    : "bg-white text-slate-700 border-slate-300"
+                }`}
+              >
+                View-Only (Viewer Devices)
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideTab("encryption")}
+                className={`compact-control px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                  guideTab === "encryption"
+                    ? "bg-indigo-700 text-white border-indigo-700"
+                    : "bg-white text-slate-700 border-slate-300"
+                }`}
+              >
+                WBENC2 Encryption
+              </button>
+            </div>
+
+            {guideTab === "full" && (
+              <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+                <li>
+                  Open <strong>Google Cloud Console</strong> (free) → create a project → enable <strong>Google Drive API</strong>.
+                </li>
+                <li>
+                  Go to <strong>Google Auth Platform → Audience</strong> → keep status <strong>Testing</strong> → add your Admin/Operator Gmail addresses under <strong>Test Users</strong>.
+                </li>
+                <li>
+                  Go to <strong>Data Access → Add or remove scopes</strong> → add{" "}
+                  <code className="font-mono text-[10px] bg-white px-1 py-0.5 rounded border">
+                    https://www.googleapis.com/auth/drive.file
+                  </code>{" "}
+                  (and{" "}
+                  <code className="font-mono text-[10px] bg-white px-1 py-0.5 rounded border">
+                    drive.readonly
+                  </code>{" "}
+                  if you will also share with Viewer accounts).
+                </li>
+                <li>
+                  Under <strong>Clients</strong>, create an <strong>OAuth Client ID (Desktop app)</strong>. Copy the Client ID (and Client Secret if shown).
+                </li>
+                <li>
+                  Here in WBIFMS, select <strong>Visible &quot;WBIFMS Backups&quot; Folder</strong> (<code>drive.file</code>), paste the Client ID/Secret, save, and click <strong>Connect Google Drive</strong>.
+                </li>
+                <li>
+                  Click <strong>Backup Now</strong> once. The app creates <code>WBIFMS Backups</code> in your Drive and displays its <strong>Folder ID</strong> above with a <strong>Copy Folder ID</strong> button.
+                </li>
+              </ol>
+            )}
+
+            {guideTab === "viewer" && (
+              <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+                <li>
+                  <strong>On Owner&apos;s Google Drive:</strong> right-click the <code>WBIFMS Backups</code> folder → <strong>Share</strong> → add each Viewer&apos;s Gmail address with role <strong>Viewer</strong> (NOT Editor!).
+                </li>
+                <li>
+                  <strong>On Google Cloud Console (same project):</strong> add each Viewer&apos;s Gmail under <strong>Audience → Test Users</strong> (up to 100 free users in Testing mode) and ensure{" "}
+                  <code className="font-mono text-[10px] bg-white px-1 py-0.5 rounded border">
+                    https://www.googleapis.com/auth/drive.readonly
+                  </code>{" "}
+                  is enabled in <strong>Data Access</strong>.
+                </li>
+                <li>
+                  <strong>On the Viewer&apos;s device (Windows / Linux / Android):</strong> select <strong>Read-Only Viewer Mode (drive.readonly)</strong>, paste the same OAuth Client ID, and paste the Owner&apos;s <strong>Folder ID</strong> (or full Google Drive folder URL).
+                </li>
+                <li>
+                  Click <strong>Connect Read-Only Drive</strong>. On Android, tap <strong>Copy Sign-In Link</strong> → open in Chrome → approve → paste the redirected URL/code back.
+                </li>
+                <li>
+                  <strong>Double protection:</strong> both WBIFMS (Viewer role + disabled Backup button) and Google Drive itself (<code>Viewer</code> share + <code>drive.readonly</code> OAuth scope) block any upload, overwrite, or deletion.
+                </li>
+                <li>
+                  On a brand-new Viewer device with no users yet, use <strong>Fetch Team Backup from Google Drive First</strong> on the Setup screen to pull the Admin&apos;s database (including user accounts), then sign in with the Viewer User ID &amp; password.
+                </li>
+              </ol>
+            )}
+
+            {guideTab === "encryption" && (
+              <div className="space-y-1.5 leading-relaxed">
+                <p>
+                  Turn on <strong>Encrypt cloud backups (WBENC2 · AES-256-GCM)</strong> before uploading so Google Drive only stores an encrypted <code>.wbenc</code> file.
+                </p>
+                <ul className="list-disc list-inside space-y-1">
+                  <li>Uses <strong>PBKDF2-HMAC-SHA256 (600,000 rounds)</strong> + <strong>AES-256-GCM</strong> authentication tag.</li>
+                  <li>Even if someone downloads the raw file from Google Drive, they <strong>cannot</strong> open <code>wbifms.db</code> in any SQLite tool without the backup password.</li>
+                  <li>Your backup password is <strong>never stored on disk</strong> — share it separately with trusted Operators/Viewers who need to decrypt backups.</li>
+                  <li><strong>Important:</strong> If you forget the backup password, encrypted <code>.wbenc</code> files cannot be recovered. Keep it written down safely offline.</li>
+                </ul>
+              </div>
+            )}
+
+            <div className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2 break-all">
+              <strong>Redirect URI (if requested):</strong>{" "}
+              <code className="font-mono text-slate-900 select-all">
+                {`${window.location.origin}/api/gdrive/oauth/callback`}
+              </code>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

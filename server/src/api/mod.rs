@@ -181,6 +181,20 @@ async fn local_origin_guard(req: Request, next: Next) -> Result<Response, (Statu
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health_check))
+        .route("/api/auth/status", get(auth_status_handler))
+        .route("/api/auth/setup", post(auth_setup_handler))
+        .route("/api/auth/login", post(auth_login_handler))
+        .route("/api/auth/logout", post(auth_logout_handler))
+        .route("/api/auth/me", get(auth_me_handler))
+        .route("/api/users", get(list_users_handler).post(create_user_handler))
+        .route(
+            "/api/users/{id}",
+            axum::routing::put(update_user_handler).delete(delete_user_handler),
+        )
+        .route(
+            "/api/users/{id}/password",
+            post(change_user_password_handler),
+        )
         .route("/api/dashboard", get(get_dashboard_stats))
         .route("/api/dashboard/insights", get(get_dashboard_insights_handler))
         .route("/api/search", get(global_search_handler))
@@ -414,6 +428,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(import_access_file_handler).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
         )
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_rbac_middleware,
+        ))
         .layer(middleware::from_fn(local_origin_guard))
         .with_state(state)
         .fallback(serve_frontend)
@@ -477,11 +495,13 @@ async fn serve_frontend(uri: Uri) -> impl IntoResponse {
 
 
 mod allotments;
+mod auth_api;
 mod bills;
 mod reports;
 mod system;
 
 use allotments::*;
+use auth_api::*;
 use bills::*;
 use reports::*;
 use system::*;
