@@ -11,6 +11,9 @@ interface WorkspaceTab {
 function makeEmbeddedUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl, window.location.origin);
+    if (parsed.pathname.startsWith("/api/")) {
+      return parsed.pathname + parsed.search;
+    }
     parsed.searchParams.delete("shell");
     parsed.searchParams.set("embedded", "1");
     return parsed.pathname + parsed.search;
@@ -22,6 +25,15 @@ function makeEmbeddedUrl(rawUrl: string): string {
 function labelFromUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl, window.location.origin);
+    if (parsed.pathname.startsWith("/api/allotments/pdf")) {
+      return "Allotment PDF";
+    }
+    if (parsed.pathname.startsWith("/api/bills/sanction-pdf")) {
+      return "Sanction Order PDF";
+    }
+    if (parsed.pathname.startsWith("/api/")) {
+      return "Document Preview";
+    }
     const tab = parsed.searchParams.get("tab") || "overview";
     const fy = parsed.searchParams.get("fy");
     const report = parsed.searchParams.get("report");
@@ -109,7 +121,7 @@ export const TabShell: React.FC = () => {
     }
   }, []);
 
-  // Listen to messages from embedded tab iframes
+  // Listen to messages from embedded tab iframes & Tauri on_new_window redirects
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -139,8 +151,18 @@ export const TabShell: React.FC = () => {
         }
       }
     };
+    const customHandler = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string; title?: string }>).detail;
+      if (detail?.url) {
+        addTab(detail.url, detail.title);
+      }
+    };
     window.addEventListener("message", handler);
-    return () => window.removeEventListener("message", handler);
+    window.addEventListener("wbifms:open-tab", customHandler);
+    return () => {
+      window.removeEventListener("message", handler);
+      window.removeEventListener("wbifms:open-tab", customHandler);
+    };
   }, [addTab]);
 
   // Tab keyboard shortcuts: Ctrl+T (new), Ctrl+W (close), Ctrl+Tab (cycle), Ctrl+1..9

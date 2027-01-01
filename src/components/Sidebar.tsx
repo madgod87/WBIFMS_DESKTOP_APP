@@ -278,7 +278,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 href={buildAppTabUrl(item.id, financialYear)}
                 target="_blank"
                 rel="noreferrer"
-                title={`Open ${item.label} in new browser tab`}
+                title={`Open ${item.label} in new tab`}
                 className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 opacity-60 group-hover:opacity-100 transition-opacity shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

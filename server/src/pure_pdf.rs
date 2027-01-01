@@ -874,8 +874,8 @@ pub fn render_report_pdf(req: &ReportPdfRequest, settings: &AppSettings) -> Vec<
     if modern {
         doc.draw_modern_hero(&office_header, &req.title, &req.subtitle);
     } else {
-        if !settings.office_name.trim().is_empty() {
-            doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
+        if !office_header.is_empty() {
+            doc.draw_paragraph(&office_header, 10.0, Font::Bold, Align::Center, 2.5);
         }
         doc.draw_paragraph(&req.title, 11.5, Font::Bold, Align::Center, 2.5);
         if !req.subtitle.trim().is_empty() {
@@ -902,8 +902,8 @@ pub fn render_multi_section_pdf(req: &MultiSectionReportRequest, settings: &AppS
     if modern {
         doc.draw_modern_hero(&office_header, &req.title, &req.subtitle);
     } else {
-        if !settings.office_name.trim().is_empty() {
-            doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
+        if !office_header.is_empty() {
+            doc.draw_paragraph(&office_header, 10.0, Font::Bold, Align::Center, 2.5);
         }
         doc.draw_paragraph(&req.title, 11.5, Font::Bold, Align::Center, 2.5);
         if !req.subtitle.trim().is_empty() {

@@ -698,7 +698,9 @@ pub(super) fn bill_template_sources(
 
 pub(super) async fn get_office_name(state: Arc<AppState>) -> Result<String, (StatusCode, String)> {
     run_db(state, |conn, _| {
-        db::get_settings(conn).map(|s| s.office_name).map_err(db_err)
+        db::get_settings(conn)
+            .map(|s| crate::report_pdf::format_office_header_line(&s))
+            .map_err(db_err)
     })
     .await
 }

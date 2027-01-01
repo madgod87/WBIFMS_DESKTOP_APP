@@ -5015,7 +5015,7 @@ dependencies = [
 
 [[package]]
 name = "wbifms-desktop"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -5046,7 +5046,7 @@ dependencies = [
 
 [[package]]
 name = "wbifms-tauri"
-version = "1.7.2"
+version = "1.7.3"
 dependencies = [
  "directories",
  "open",

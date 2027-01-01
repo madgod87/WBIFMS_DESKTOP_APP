@@ -203,6 +203,7 @@ pub fn run() {
                 open_new_window
             ])
             .setup(move |app| {
+                let app_handle = app.handle().clone();
                 let parsed = tauri::Url::parse(&shell_url_str)
                     .map_err(|e| format!("Invalid startup URL: {}", e))?;
                 let _win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
@@ -214,7 +215,16 @@ pub fn run() {
                     .on_new_window(move |url, _features| {
                         let s = url.to_string();
                         if is_allowed_local_url(&s, server_port) {
-                            tauri::webview::NewWindowResponse::Allow
+                            if let Some(main_win) = app_handle.get_webview_window("main") {
+                                if let Ok(url_json) = serde_json::to_string(&s) {
+                                    let js = format!(
+                                        "window.dispatchEvent(new CustomEvent('wbifms:open-tab', {{ detail: {{ url: {} }} }}));",
+                                        url_json
+                                    );
+                                    let _ = main_win.eval(&js);
+                                }
+                            }
+                            tauri::webview::NewWindowResponse::Deny
                         } else {
                             let _ = open::that_detached(&s);
                             tauri::webview::NewWindowResponse::Deny

@@ -270,7 +270,7 @@ pub(super) async fn export_closing_balance(
         let stats = db::get_dashboard_stats(conn, &fy_for_db).map_err(db_err)?;
         let allotments = db::list_allotments(conn, Some(&fy_for_db), None).map_err(db_err)?;
         export_closing_balance_bytes(
-            &settings.office_name,
+            &crate::report_pdf::format_office_header_line(&settings),
             &fy_for_db,
             &stats.hoa_balances,
             &allotments,
@@ -325,7 +325,7 @@ pub(super) async fn export_bill_register(
     let bytes = run_db(state, move |conn, _| {
         let settings = db::get_settings(conn).map_err(db_err)?;
         let bills = db::list_bills(conn, Some(&fy_for_db)).map_err(db_err)?;
-        export_bill_register_bytes(&settings.office_name, &fy_for_db, &bills).map_err(internal_err)
+        export_bill_register_bytes(&crate::report_pdf::format_office_header_line(&settings), &fy_for_db, &bills).map_err(internal_err)
     })
     .await?;
     let safe_fy = sanitize_windows_name(&fy);
@@ -586,7 +586,7 @@ pub(super) async fn export_emd_beneficiaries_excel(
     let bytes = run_db(state, move |conn, _| {
         let settings = db::get_settings(conn).map_err(db_err)?;
         let rows = db::report_emd_beneficiaries(conn, &fy_for_db).map_err(db_err)?;
-        export_emd_beneficiaries_bytes(&settings.office_name, &fy_for_db, &rows)
+        export_emd_beneficiaries_bytes(&crate::report_pdf::format_office_header_line(&settings), &fy_for_db, &rows)
             .map_err(internal_err)
     })
     .await?;
@@ -635,7 +635,7 @@ pub(super) async fn export_pba_beneficiaries_excel(
     let bytes = run_db(state, move |conn, _| {
         let settings = db::get_settings(conn).map_err(db_err)?;
         let rows = db::report_pba_beneficiaries(conn, &fy_for_db).map_err(db_err)?;
-        export_pba_beneficiaries_bytes(&settings.office_name, &fy_for_db, &rows)
+        export_pba_beneficiaries_bytes(&crate::report_pdf::format_office_header_line(&settings), &fy_for_db, &rows)
             .map_err(internal_err)
     })
     .await?;
@@ -684,7 +684,7 @@ pub(super) async fn export_bill_deductions_excel(
     let bytes = run_db(state, move |conn, _| {
         let settings = db::get_settings(conn).map_err(db_err)?;
         let rows = db::report_bill_deductions(conn, &fy_for_db).map_err(db_err)?;
-        export_bill_deductions_bytes(&settings.office_name, &fy_for_db, &rows)
+        export_bill_deductions_bytes(&crate::report_pdf::format_office_header_line(&settings), &fy_for_db, &rows)
             .map_err(internal_err)
     })
     .await?;
@@ -733,7 +733,7 @@ pub(super) async fn export_wbjit_mgnrega_excel(
     let bytes = run_db(state, move |conn, _| {
         let settings = db::get_settings(conn).map_err(db_err)?;
         let report = db::report_wbjit_mgnrega(conn, &fy_for_db).map_err(db_err)?;
-        export_wbjit_mgnrega_bytes(&settings.office_name, &report).map_err(internal_err)
+        export_wbjit_mgnrega_bytes(&crate::report_pdf::format_office_header_line(&settings), &report).map_err(internal_err)
     })
     .await?;
     let safe_fy = sanitize_windows_name(&fy);

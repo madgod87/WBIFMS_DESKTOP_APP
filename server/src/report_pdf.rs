@@ -22,9 +22,11 @@ const REPORT_TYPST_TEMPLATE: &str = r#"#let data = json("report_data.json")
     #line(length: 100%, stroke: 0.45pt + black)
     #v(2pt)
     #grid(
-      columns: (1fr, 1fr),
-      align: (left + horizon, right + horizon),
+      columns: (auto, 1fr, auto),
+      gutter: 8pt,
+      align: (left + horizon, left + horizon, right + horizon),
       [#image("madgod_logo.png", height: 11pt)],
+      [#text(size: 7pt)[#data.footer_text]],
       [Page #counter(page).display() of #counter(page).final().first()],
     )
   ],
@@ -39,8 +41,8 @@ const REPORT_TYPST_TEMPLATE: &str = r#"#let data = json("report_data.json")
 #show table: set par(justify: false, leading: 0.45em)
 
 #align(center)[
-  #if data.office_name != "" [
-    *#data.office_name* \
+  #if data.office_header != "" [
+    *#data.office_header* \
   ]
   #text(size: 10.5pt, weight: "bold")[#data.title] \
   #if data.subtitle != "" [
@@ -655,9 +657,11 @@ const MULTI_SECTION_CLASSIC_TEMPLATE: &str = r#"#let data = json("report_data.js
     #line(length: 100%, stroke: 0.45pt + black)
     #v(2pt)
     #grid(
-      columns: (1fr, 1fr),
-      align: (left + horizon, right + horizon),
+      columns: (auto, 1fr, auto),
+      gutter: 8pt,
+      align: (left + horizon, left + horizon, right + horizon),
       [#image("madgod_logo.png", height: 11pt)],
+      [#text(size: 7pt)[#data.footer_text]],
       [Page #counter(page).display() of #counter(page).final().first()],
     )
   ],
@@ -672,8 +676,8 @@ const MULTI_SECTION_CLASSIC_TEMPLATE: &str = r#"#let data = json("report_data.js
 #show table: set par(justify: false, leading: 0.45em)
 
 #align(center)[
-  #if data.office_name != "" [
-    *#data.office_name* \
+  #if data.office_header != "" [
+    *#data.office_header* \
   ]
   #text(size: 11pt, weight: "bold")[#data.title] \
   #if data.subtitle != "" [

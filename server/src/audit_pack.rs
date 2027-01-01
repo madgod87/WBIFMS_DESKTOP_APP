@@ -45,10 +45,10 @@ pub fn build_fy_audit_pack_zip(conn: &Connection, fy: &str) -> Result<(String, V
     let allotments = db::list_allotments(conn, fy_opt, None)?;
 
     let closing_xlsx =
-        export_closing_balance_bytes(&settings.office_name, fy_label_arg, &closing, &allotments)?;
-    let bills_xlsx = export_bill_register_bytes(&settings.office_name, fy_label_arg, &bills)?;
+        export_closing_balance_bytes(&crate::report_pdf::format_office_header_line(&settings), fy_label_arg, &closing, &allotments)?;
+    let bills_xlsx = export_bill_register_bytes(&crate::report_pdf::format_office_header_line(&settings), fy_label_arg, &bills)?;
     let deductions_xlsx =
-        export_bill_deductions_bytes(&settings.office_name, fy_label_arg, &deductions)?;
+        export_bill_deductions_bytes(&crate::report_pdf::format_office_header_line(&settings), fy_label_arg, &deductions)?;
 
     // Allotment register CSV
     let mut allot_csv = String::from(
