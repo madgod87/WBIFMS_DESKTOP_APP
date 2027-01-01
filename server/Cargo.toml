@@ -1,6 +1,6 @@
 [package]
 name = "wbifms-desktop"
-version = "1.7.0"
+version = "1.7.1"
 description = "WBIFMS Allotment, Bill & Sanction Order Management System (Offline Local Server)"
 authors = ["WBIFMS Office Automation"]
 edition = "2021"

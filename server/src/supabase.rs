@@ -317,10 +317,17 @@ async fn auth_signup(
     let val: Value = serde_json::from_str(&text)
         .map_err(|e| SupabaseError::Api(format!("Invalid signup JSON: {}", e)))?;
 
-    let uid = val
-        .get("user")
-        .and_then(|u| u.get("id"))
-        .or_else(|| val.get("id"))
+    let user_obj = val.get("user").unwrap_or(&val);
+    if let Some(identities) = user_obj.get("identities").and_then(|v| v.as_array()) {
+        if identities.is_empty() {
+            return Err(SupabaseError::Api(
+                "This Email ID is already registered in Supabase Auth. Use a different email or delete the old entry in Supabase Authentication -> Users.".into(),
+            ));
+        }
+    }
+
+    let uid = user_obj
+        .get("id")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();

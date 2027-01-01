@@ -518,12 +518,32 @@ pub(super) async fn auth_me_handler(Extension(mut user): Extension<AuthUser>) ->
 
 pub(super) async fn list_users_handler(
     State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<AuthUser>,
 ) -> ApiResult<Vec<AuthUser>> {
     if crate::supabase::is_enabled() {
         if let Ok(remote_rows) = crate::supabase::list_users(&state.base_data_dir).await {
+            let actor_lower = actor.user_id.to_ascii_lowercase();
             let synced = run_db(state.clone(), move |conn, _| {
+                let remote_ids: std::collections::HashSet<String> = remote_rows
+                    .iter()
+                    .map(|ru| ru.user_id.to_ascii_lowercase())
+                    .collect();
                 for ru in &remote_rows {
                     let _ = crate::auth::upsert_cached_user_from_remote(conn, ru, None);
+                }
+                if !remote_ids.is_empty() {
+                    if let Ok(local_rows) = list_users(conn) {
+                        for lu in local_rows {
+                            let lower = lu.user_id.to_ascii_lowercase();
+                            if lower != actor_lower && !remote_ids.contains(&lower) {
+                                let _ = conn.execute(
+                                    "DELETE FROM users WHERE LOWER(user_id) = LOWER(?1)",
+                                    rusqlite::params![lu.user_id],
+                                );
+                                crate::auth::invalidate_user_sessions(&lu.user_id);
+                            }
+                        }
+                    }
                 }
                 list_users(conn).map_err(internal_err)
             })
@@ -632,7 +652,14 @@ pub(super) async fn update_user_handler(
             req.active,
         )
         .await
-        .map_err(|e| db_err(e.message().to_string()))?;
+        .map_err(|e| {
+            let msg = e.message();
+            if msg.to_ascii_lowercase().contains("auth_user_id is required") {
+                db_err("This user only existed locally (created before Supabase sync). Delete it and re-create it under 'Add New User' with a password to sync it to Supabase.".to_string())
+            } else {
+                db_err(msg.to_string())
+            }
+        })?;
 
         let user = run_db(state, move |conn, _| {
             let cached = crate::auth::upsert_cached_user_from_remote(conn, &remote_u, None)
@@ -679,7 +706,14 @@ pub(super) async fn change_user_password_handler(
     if crate::supabase::is_enabled() {
         crate::supabase::change_password(&state.base_data_dir, &target_id, &req.new_password)
             .await
-            .map_err(|e| db_err(e.message().to_string()))?;
+            .map_err(|e| {
+                let msg = e.message();
+                if msg.to_ascii_lowercase().contains("user not found") {
+                    db_err("This user only existed locally (created before Supabase sync). Delete it and re-create it under 'Add New User' to enable cloud login.".to_string())
+                } else {
+                    db_err(msg.to_string())
+                }
+            })?;
     }
     run_db(state, move |conn, _| {
         if get_user(conn, &target_id).ok().flatten().is_some() {
@@ -700,9 +734,11 @@ pub(super) async fn delete_user_handler(
 ) -> Result<StatusCode, (StatusCode, String)> {
     let actor_id = actor.user_id.clone();
     if crate::supabase::is_enabled() {
-        crate::supabase::delete_user(&state.base_data_dir, &target_id)
-            .await
-            .map_err(|e| db_err(e.message().to_string()))?;
+        if let Err(e) = crate::supabase::delete_user(&state.base_data_dir, &target_id).await {
+            if !e.message().to_ascii_lowercase().contains("user not found") {
+                return Err(db_err(e.message().to_string()));
+            }
+        }
     }
     run_db(state, move |conn, _| {
         if get_user(conn, &target_id).ok().flatten().is_some() {

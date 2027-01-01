@@ -695,7 +695,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <div className="flex items-center gap-1.5 text-[11px] text-slate-500 pt-0.5">
               <Lock className="w-3 h-3 shrink-0 text-teal-700" />
               <span>
-                Offline-first PBKDF2-SHA256 login. User accounts sync automatically via Google Drive backups.
+                Cloud login via Supabase with automatic local offline cache.
               </span>
             </div>
           </form>
