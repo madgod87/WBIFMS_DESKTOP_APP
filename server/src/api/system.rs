@@ -1041,8 +1041,20 @@ pub(super) struct GdriveRestoreReq {
     password: Option<String>,
 }
 
+fn redact_gdrive_status_for_user(
+    mut status: crate::gdrive::GdrivePublicStatus,
+    user: Option<&axum::Extension<crate::auth::AuthUser>>,
+) -> crate::gdrive::GdrivePublicStatus {
+    let is_admin = user.map(|u| u.is_admin()).unwrap_or(false);
+    if !is_admin {
+        status.client_id.clear();
+    }
+    status
+}
+
 pub(super) async fn gdrive_status_handler(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
 ) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
     let base = state.base_data_dir.clone();
     let status = run_blocking(move || {
@@ -1050,7 +1062,7 @@ pub(super) async fn gdrive_status_handler(
         Ok(crate::gdrive::public_status(&cfg))
     })
     .await?;
-    Ok(Json(status))
+    Ok(Json(redact_gdrive_status_for_user(status, user.as_ref())))
 }
 
 pub(super) async fn gdrive_save_config_handler(
@@ -1058,16 +1070,43 @@ pub(super) async fn gdrive_save_config_handler(
     user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(mut req): Json<crate::gdrive::SaveGdriveConfigRequest>,
 ) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
-    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false) {
+    let is_admin = user.as_ref().map(|u| u.is_admin()).unwrap_or(false);
+    let is_viewer = user.as_ref().map(|u| u.is_viewer()).unwrap_or(false);
+    if is_viewer {
         req.scope = "drive.readonly".to_string();
         req.auto_backup_on_change = false;
     }
     let base = state.base_data_dir.clone();
     let status = run_blocking(move || {
+        if !is_admin {
+            let existing = crate::gdrive::load_config(&base);
+            let req_cid = req.client_id.trim();
+            if !req_cid.is_empty() && req_cid != existing.client_id.trim() {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "Only Admin accounts can view or edit Google OAuth Client ID or Client Secret."
+                        .to_string(),
+                ));
+            }
+            if req
+                .client_secret
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "Only Admin accounts can view or edit Google OAuth Client ID or Client Secret."
+                        .to_string(),
+                ));
+            }
+            req.client_id = existing.client_id;
+            req.client_secret = None;
+        }
         crate::gdrive::update_settings(&base, &req).map_err(db_err)
     })
     .await?;
-    Ok(Json(status))
+    Ok(Json(redact_gdrive_status_for_user(status, user.as_ref())))
 }
 
 pub(super) async fn gdrive_auth_start_handler(
@@ -1144,21 +1183,23 @@ pub(super) async fn gdrive_oauth_callback_handler(
 
 pub(super) async fn gdrive_auth_complete_handler(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<GdriveAuthCompleteReq>,
 ) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
     let (code, st) = crate::gdrive::parse_code_and_state(&req.code_or_url).map_err(db_err)?;
     let status = crate::gdrive::complete_oauth_flow(&state.base_data_dir, &code, st.as_deref())
         .await
         .map_err(db_err)?;
-    Ok(Json(status))
+    Ok(Json(redact_gdrive_status_for_user(status, user.as_ref())))
 }
 
 pub(super) async fn gdrive_disconnect_handler(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
 ) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
     let base = state.base_data_dir.clone();
     let status = run_blocking(move || crate::gdrive::disconnect(&base).map_err(db_err)).await?;
-    Ok(Json(status))
+    Ok(Json(redact_gdrive_status_for_user(status, user.as_ref())))
 }
 
 pub(super) async fn gdrive_snapshots_handler(

@@ -35,6 +35,8 @@ pub const VIEWER_DEFAULT_MODULES: &[&str] = &["F1", "F2", "F3", "F6", "F9"];
 pub struct AuthUser {
     pub user_id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub email: String,
     pub role: String,
     /// Modules stored by Admin for this user (F1–F10).
     pub allowed_modules: Vec<String>,
@@ -57,6 +59,7 @@ impl AuthUser {
         Self {
             user_id: "bootstrap".to_string(),
             display_name: "Setup Mode".to_string(),
+            email: String::new(),
             role: "admin".to_string(),
             allowed_modules: all.clone(),
             effective_modules: all,
@@ -101,6 +104,8 @@ pub struct SetupAdminRequest {
     pub user_id: String,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub email: String,
     pub password: String,
 }
 
@@ -115,6 +120,8 @@ pub struct CreateUserRequest {
     pub user_id: String,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub email: Option<String>,
     pub password: String,
     pub role: String,
     #[serde(default)]
@@ -131,6 +138,8 @@ pub struct CreateUserRequest {
 pub struct UpdateUserRequest {
     #[serde(default)]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
     #[serde(default)]
@@ -168,6 +177,7 @@ pub fn ensure_users_schema(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS users (
             user_id TEXT PRIMARY KEY COLLATE NOCASE,
             display_name TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer')),
             allowed_modules TEXT NOT NULL DEFAULT '[\"F1\",\"F2\",\"F3\",\"F4\",\"F5\",\"F6\",\"F7\",\"F8\",\"F9\",\"F10\"]',
@@ -182,7 +192,7 @@ pub fn ensure_users_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("Failed creating users table: {}", e))?;
 
-    // Safe migration for databases created on v1.6.0 before per-user OAuth columns existed.
+    // Safe migration for databases created on v1.6.0 / v1.6.1 before newer columns existed.
     let mut existing_cols = HashSet::new();
     if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(users)") {
         if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
@@ -192,6 +202,7 @@ pub fn ensure_users_schema(conn: &Connection) -> Result<(), String> {
         }
     }
     for (col, ddl) in [
+        ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
         ("gdrive_client_id", "ALTER TABLE users ADD COLUMN gdrive_client_id TEXT NOT NULL DEFAULT ''"),
         ("gdrive_client_secret", "ALTER TABLE users ADD COLUMN gdrive_client_secret TEXT NOT NULL DEFAULT ''"),
         ("gdrive_shared_folder_id", "ALTER TABLE users ADD COLUMN gdrive_shared_folder_id TEXT NOT NULL DEFAULT ''"),
@@ -201,6 +212,23 @@ pub fn ensure_users_schema(conn: &Connection) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn sanitize_email(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 120 {
+        return Err("Email ID is too long.".into());
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return Err("Please enter a valid Email ID (e.g., name@gmail.com).".into());
+    };
+    if local.is_empty() || domain.is_empty() || !domain.contains('.') || trimmed.contains(' ') || domain.contains('@') {
+        return Err("Please enter a valid Email ID (e.g., name@gmail.com).".into());
+    }
+    Ok(trimmed)
 }
 
 pub fn normalize_role(raw: &str) -> Result<&'static str, String> {
@@ -309,14 +337,15 @@ pub fn verify_password(password: &str, encoded: &str) -> bool {
 fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuthUser> {
     let user_id: String = row.get(0)?;
     let display_name: String = row.get(1)?;
-    let role: String = row.get(2)?;
-    let mods_json: String = row.get(3)?;
-    let active_i: i64 = row.get(4)?;
-    let created_at: String = row.get(5)?;
-    let updated_at: String = row.get(6)?;
-    let gdrive_client_id: String = row.get(7).unwrap_or_default();
-    let gdrive_client_secret: String = row.get(8).unwrap_or_default();
-    let gdrive_shared_folder_id: String = row.get(9).unwrap_or_default();
+    let email: String = row.get(2).unwrap_or_default();
+    let role: String = row.get(3)?;
+    let mods_json: String = row.get(4)?;
+    let active_i: i64 = row.get(5)?;
+    let created_at: String = row.get(6)?;
+    let updated_at: String = row.get(7)?;
+    let gdrive_client_id: String = row.get(8).unwrap_or_default();
+    let gdrive_client_secret: String = row.get(9).unwrap_or_default();
+    let gdrive_shared_folder_id: String = row.get(10).unwrap_or_default();
     let parsed_mods: Vec<String> = serde_json::from_str(&mods_json).unwrap_or_else(|_| {
         default_modules_for_role(&role)
     });
@@ -325,6 +354,7 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuthUser> {
     Ok(AuthUser {
         user_id,
         display_name,
+        email,
         role,
         allowed_modules,
         effective_modules,
@@ -425,6 +455,32 @@ fn count_active_admins(conn: &Connection) -> Result<usize, String> {
     Ok(c.max(0) as usize)
 }
 
+fn email_in_use(conn: &Connection, email: &str, exclude_user_id: Option<&str>) -> Result<bool, String> {
+    let cleaned = email.trim();
+    if cleaned.is_empty() {
+        return Ok(false);
+    }
+    let found: Option<String> = match exclude_user_id {
+        Some(uid) => conn
+            .query_row(
+                "SELECT user_id FROM users WHERE email != '' AND LOWER(email) = LOWER(?1) AND LOWER(user_id) != LOWER(?2) LIMIT 1",
+                params![cleaned, uid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed checking email uniqueness: {}", e))?,
+        None => conn
+            .query_row(
+                "SELECT user_id FROM users WHERE email != '' AND LOWER(email) = LOWER(?1) LIMIT 1",
+                params![cleaned],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed checking email uniqueness: {}", e))?,
+    };
+    Ok(found.is_some())
+}
+
 pub fn record_auth_audit(conn: &Connection, event_type: &str, entity_key: &str, details: &str) {
     let _ = conn.execute(
         "INSERT INTO audit_events (event_type, entity_key, details) VALUES (?1, ?2, ?3)",
@@ -434,7 +490,7 @@ pub fn record_auth_audit(conn: &Connection, event_type: &str, entity_key: &str, 
 
 pub fn get_user(conn: &Connection, user_id: &str) -> Result<Option<AuthUser>, String> {
     conn.query_row(
-        "SELECT user_id, display_name, role, allowed_modules, active, created_at, updated_at,
+        "SELECT user_id, display_name, email, role, allowed_modules, active, created_at, updated_at,
                 gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id
          FROM users WHERE user_id = ?1",
         params![user_id.trim()],
@@ -447,7 +503,7 @@ pub fn get_user(conn: &Connection, user_id: &str) -> Result<Option<AuthUser>, St
 pub fn list_users(conn: &Connection) -> Result<Vec<AuthUser>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT user_id, display_name, role, allowed_modules, active, created_at, updated_at,
+            "SELECT user_id, display_name, email, role, allowed_modules, active, created_at, updated_at,
                     gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id
              FROM users
              ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END, LOWER(user_id) ASC",
@@ -466,6 +522,7 @@ pub fn setup_initial_admin(conn: &Connection, req: &SetupAdminRequest) -> Result
         return Err("Initial admin setup has already been completed.".into());
     }
     let user_id = sanitize_user_id(&req.user_id)?;
+    let email = sanitize_email(&req.email)?;
     let display_name = if req.display_name.trim().is_empty() {
         user_id.clone()
     } else {
@@ -475,9 +532,9 @@ pub fn setup_initial_admin(conn: &Connection, req: &SetupAdminRequest) -> Result
     let all_mods = default_modules_for_role("admin");
     let mods_json = serde_json::to_string(&all_mods).map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT INTO users (user_id, display_name, password_hash, role, allowed_modules, active)
-         VALUES (?1, ?2, ?3, 'admin', ?4, 1)",
-        params![user_id, display_name, hash, mods_json],
+        "INSERT INTO users (user_id, display_name, email, password_hash, role, allowed_modules, active)
+         VALUES (?1, ?2, ?3, ?4, 'admin', ?5, 1)",
+        params![user_id, display_name, email, hash, mods_json],
     )
     .map_err(|e| format!("Failed creating initial admin: {}", e))?;
     record_auth_audit(conn, "AUTH_SETUP", &user_id, "Initial admin account created");
@@ -493,6 +550,10 @@ pub fn create_user(
     let user_id = sanitize_user_id(&req.user_id)?;
     if get_user(conn, &user_id)?.is_some() {
         return Err(format!("User ID '{}' already exists.", user_id));
+    }
+    let email = sanitize_email(req.email.as_deref().unwrap_or(""))?;
+    if email_in_use(conn, &email, None)? {
+        return Err(format!("Email ID '{}' is already assigned to another user.", email));
     }
     let role = normalize_role(&req.role)?;
     let display_name = if req.display_name.trim().is_empty() {
@@ -513,10 +574,10 @@ pub fn create_user(
         req.gdrive_shared_folder_id.as_deref().unwrap_or(""),
     );
     conn.execute(
-        "INSERT INTO users (user_id, display_name, password_hash, role, allowed_modules, active,
+        "INSERT INTO users (user_id, display_name, email, password_hash, role, allowed_modules, active,
                             gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8)",
-        params![user_id, display_name, hash, role, mods_json, gd_cid, gd_sec, gd_folder],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9)",
+        params![user_id, display_name, email, hash, role, mods_json, gd_cid, gd_sec, gd_folder],
     )
     .map_err(|e| format!("Failed creating user: {}", e))?;
     record_auth_audit(
@@ -548,6 +609,13 @@ pub fn update_user(
         Some(_) => existing.user_id.clone(),
         None => existing.display_name.clone(),
     };
+    let new_email = match req.email.as_deref() {
+        Some(v) => sanitize_email(v)?,
+        None => existing.email.clone(),
+    };
+    if email_in_use(conn, &new_email, Some(&existing.user_id))? {
+        return Err(format!("Email ID '{}' is already assigned to another user.", new_email));
+    }
     let raw_mods = req
         .allowed_modules
         .clone()
@@ -582,16 +650,18 @@ pub fn update_user(
     conn.execute(
         "UPDATE users
          SET display_name = ?1,
-             role = ?2,
-             allowed_modules = ?3,
-             active = ?4,
-             gdrive_client_id = ?5,
-             gdrive_client_secret = ?6,
-             gdrive_shared_folder_id = ?7,
+             email = ?2,
+             role = ?3,
+             allowed_modules = ?4,
+             active = ?5,
+             gdrive_client_id = ?6,
+             gdrive_client_secret = ?7,
+             gdrive_shared_folder_id = ?8,
              updated_at = datetime('now', 'localtime')
-         WHERE user_id = ?8",
+         WHERE user_id = ?9",
         params![
             new_display_name,
+            new_email,
             new_role,
             mods_json,
             if new_active { 1 } else { 0 },
@@ -670,27 +740,31 @@ pub fn delete_user(conn: &Connection, target_id: &str, actor_id: &str) -> Result
     Ok(())
 }
 
-pub fn authenticate(conn: &Connection, user_id: &str, password: &str) -> Result<AuthUser, String> {
+pub fn authenticate(conn: &Connection, identifier: &str, password: &str) -> Result<AuthUser, String> {
+    let trimmed = identifier.trim();
     let row: Option<(String, String, bool)> = conn
         .query_row(
-            "SELECT user_id, password_hash, active FROM users WHERE user_id = ?1",
-            params![user_id.trim()],
+            "SELECT user_id, password_hash, active
+             FROM users
+             WHERE LOWER(user_id) = LOWER(?1) OR (email != '' AND LOWER(email) = LOWER(?1))
+             LIMIT 1",
+            params![trimmed],
             |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
         )
         .optional()
         .map_err(|e| format!("Login lookup failed: {}", e))?;
 
     let Some((canonical_id, stored_hash, active)) = row else {
-        return Err("Invalid User ID or password.".into());
+        return Err("Invalid User ID/Email or password.".into());
     };
     if !active {
         return Err("This account has been disabled by the administrator.".into());
     }
     if !verify_password(password, &stored_hash) {
-        return Err("Invalid User ID or password.".into());
+        return Err("Invalid User ID/Email or password.".into());
     }
     let user = get_user(conn, &canonical_id)?
-        .ok_or_else(|| "Invalid User ID or password.".to_string())?;
+        .ok_or_else(|| "Invalid User ID/Email or password.".to_string())?;
     record_auth_audit(conn, "USER_LOGIN", &canonical_id, &format!("Signed in ({})", user.role));
     Ok(user)
 }
@@ -816,11 +890,13 @@ mod tests {
             &SetupAdminRequest {
                 user_id: "admin1".into(),
                 display_name: "Head Clerk".into(),
+                email: "admin@gmail.com".into(),
                 password: "password123".into(),
             },
         )
         .unwrap();
         assert_eq!(admin.role, "admin");
+        assert_eq!(admin.email, "admin@gmail.com");
         assert_eq!(admin.effective_modules.len(), 10);
 
         // Setup cannot run twice
@@ -829,6 +905,7 @@ mod tests {
             &SetupAdminRequest {
                 user_id: "admin2".into(),
                 display_name: "Other".into(),
+                email: "other@gmail.com".into(),
                 password: "password123".into(),
             }
         )
@@ -840,6 +917,7 @@ mod tests {
             &CreateUserRequest {
                 user_id: "view1".into(),
                 display_name: "Viewer".into(),
+                email: Some("Viewer@Gmail.com".into()),
                 password: "viewerpass".into(),
                 role: "viewer".into(),
                 allowed_modules: None,
@@ -850,6 +928,7 @@ mod tests {
             "admin1",
         )
         .unwrap();
+        assert_eq!(viewer.email, "viewer@gmail.com");
         assert_eq!(viewer.effective_modules, vec!["F1", "F2", "F3", "F6", "F9"]);
         assert!(!viewer.has_module("F5"));
         assert_eq!(viewer.gdrive_client_id, "123.apps.googleusercontent.com");
@@ -858,12 +937,31 @@ mod tests {
         let v_json = serde_json::to_string(&viewer).unwrap();
         assert!(!v_json.contains("MY_SECRET"));
 
+        // Duplicate email must be rejected
+        assert!(create_user(
+            &conn,
+            &CreateUserRequest {
+                user_id: "dupemail".into(),
+                display_name: "Dup".into(),
+                email: Some("viewer@gmail.com".into()),
+                password: "password123".into(),
+                role: "operator".into(),
+                allowed_modules: None,
+                gdrive_client_id: None,
+                gdrive_client_secret: None,
+                gdrive_shared_folder_id: None,
+            },
+            "admin1",
+        )
+        .is_err());
+
         // Admin can explicitly grant F5 (Bill Register) to viewer or revoke F2
         let viewer_granted = update_user(
             &conn,
             "view1",
             &UpdateUserRequest {
                 display_name: None,
+                email: None,
                 role: None,
                 allowed_modules: Some(vec!["F1".into(), "F5".into(), "F6".into()]),
                 active: None,
@@ -885,6 +983,7 @@ mod tests {
             &CreateUserRequest {
                 user_id: "op1".into(),
                 display_name: "Operator".into(),
+                email: None,
                 password: "oppassword".into(),
                 role: "operator".into(),
                 allowed_modules: Some(vec!["F1".into(), "F4".into(), "F5".into()]),
@@ -904,6 +1003,7 @@ mod tests {
             "admin1",
             &UpdateUserRequest {
                 display_name: None,
+                email: None,
                 role: Some("operator".into()),
                 allowed_modules: None,
                 active: None,
@@ -915,13 +1015,15 @@ mod tests {
         )
         .is_err());
 
-        // Authenticate works case-insensitively and password change invalidates sessions
+        // Authenticate works case-insensitively by User ID OR Email ID and password change invalidates sessions
         assert!(authenticate(&conn, "VIEW1", "viewerpass").is_ok());
+        assert!(authenticate(&conn, "viewer@gmail.com", "viewerpass").is_ok());
+        assert!(authenticate(&conn, "VIEWER@GMAIL.COM", "viewerpass").is_ok());
         assert!(authenticate(&conn, "view1", "wrongpass").is_err());
         let tok = create_session("view1");
         assert!(resolve_session_user_id(&tok).is_some());
         change_password(&conn, "view1", "newpass99", "admin1").unwrap();
         assert!(resolve_session_user_id(&tok).is_none());
-        assert!(authenticate(&conn, "view1", "newpass99").is_ok());
+        assert!(authenticate(&conn, "viewer@gmail.com", "newpass99").is_ok());
     }
 }

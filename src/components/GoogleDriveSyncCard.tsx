@@ -37,6 +37,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   currentUserRole,
 }) => {
   const isViewer = currentUserRole === "viewer";
+  const canManageOAuth = currentUserRole === "admin" || currentUserRole === null;
   const [status, setStatus] = useState<GdrivePublicStatus | null>(null);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -89,7 +90,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   const applyStatus = useCallback(
     (st: GdrivePublicStatus) => {
       setStatus(st);
-      setClientId(st.client_id || "");
+      setClientId(canManageOAuth ? st.client_id || "" : "");
       const normScope: DriveScope =
         isViewer || st.scope === "drive.readonly"
           ? "drive.readonly"
@@ -103,7 +104,7 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
       setEncryptBackup(st.encrypt_cloud_backup);
       setKeepSnapshots(st.keep_snapshots || 5);
     },
-    [isViewer]
+    [isViewer, canManageOAuth]
   );
 
   const loadStatus = useCallback(async () => {
@@ -127,8 +128,9 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   const buildPayload = () => {
     const effectiveScope: DriveScope = isViewer ? "drive.readonly" : scope;
     return {
-      client_id: clientId.trim(),
-      client_secret: clientSecret.trim() ? clientSecret.trim() : undefined,
+      client_id: canManageOAuth ? clientId.trim() : "",
+      client_secret:
+        canManageOAuth && clientSecret.trim() ? clientSecret.trim() : undefined,
       scope: effectiveScope,
       auto_fetch_on_open: autoFetch,
       auto_backup_on_change: effectiveScope === "drive.readonly" ? false : autoBackup,
@@ -156,8 +158,15 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
   const handleConnect = async () => {
     setBusy("connect");
     try {
-      if (!clientId.trim()) {
+      if (canManageOAuth && !clientId.trim()) {
         onNotify("Enter and save your Google OAuth Client ID first.", "error");
+        return;
+      }
+      if (!canManageOAuth && !status?.configured) {
+        onNotify(
+          "Google OAuth credentials have not been configured yet. Please contact your Administrator.",
+          "error"
+        );
         return;
       }
       if (isReadOnlyMode && !sharedFolderId.trim()) {
@@ -366,35 +375,55 @@ export const GoogleDriveSyncCard: React.FC<GoogleDriveSyncCardProps> = ({
       </div>
 
       <form onSubmit={handleSaveConfig} className="space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Google OAuth Client ID
-            </label>
-            <input
-              value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-              placeholder="xxxxxxxxxxxx-xxxxxxxx.apps.googleusercontent.com"
-              className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
-            />
+        {canManageOAuth ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Google OAuth Client ID
+              </label>
+              <input
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                placeholder="xxxxxxxxxxxx-xxxxxxxx.apps.googleusercontent.com"
+                className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Client Secret (optional — for Desktop OAuth credentials)
+              </label>
+              <input
+                type="password"
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
+                placeholder={
+                  status?.has_client_secret
+                    ? "Stored securely (leave blank to keep)"
+                    : "Leave blank for PKCE-only / Android clients"
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Client Secret (optional — for Desktop OAuth credentials)
-            </label>
-            <input
-              type="password"
-              value={clientSecret}
-              onChange={(e) => setClientSecret(e.target.value)}
-              placeholder={
-                status?.has_client_secret
-                  ? "Stored securely (leave blank to keep)"
-                  : "Leave blank for PKCE-only / Android clients"
-              }
-              className="w-full px-3 py-2 text-xs font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
-            />
+        ) : (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-slate-700">
+              <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span>
+                Google OAuth <strong>Client ID &amp; Client Secret</strong> are managed by the Administrator and hidden for {currentUserRole === "operator" ? "Operators" : "Viewers"}.
+              </span>
+            </div>
+            <span
+              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border shrink-0 ${
+                status?.configured
+                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                  : "bg-amber-50 text-amber-800 border-amber-200"
+              }`}
+            >
+              {status?.configured ? "Configured" : "Not configured"}
+            </span>
           </div>
-        </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>

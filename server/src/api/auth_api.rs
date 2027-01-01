@@ -385,8 +385,20 @@ pub(super) async fn auth_login_handler(
     if let Some(ref s) = seed {
         crate::auth::apply_user_gdrive_seed(&base_dir, &user.role, s);
     }
+    if user.is_viewer() {
+        let mut cfg = crate::gdrive::load_config(&base_dir);
+        if cfg.scope != "drive.readonly" || cfg.auto_backup_on_change {
+            cfg.scope = "drive.readonly".to_string();
+            cfg.auto_backup_on_change = false;
+            let _ = crate::gdrive::save_config(&base_dir, &cfg);
+        }
+    }
+    let mut public_user = user.clone();
+    if !public_user.is_admin() {
+        public_user.gdrive_client_id.clear();
+    }
     let token = create_session(&user.user_id);
-    let body = serde_json::to_vec(&serde_json::json!({ "user": user }))
+    let body = serde_json::to_vec(&serde_json::json!({ "user": public_user }))
         .map_err(|e| internal_err(e.to_string()))?;
     Response::builder()
         .status(StatusCode::OK)
@@ -412,7 +424,10 @@ pub(super) async fn auth_logout_handler(req: Request) -> Response {
         .unwrap()
 }
 
-pub(super) async fn auth_me_handler(Extension(user): Extension<AuthUser>) -> ApiResult<AuthUser> {
+pub(super) async fn auth_me_handler(Extension(mut user): Extension<AuthUser>) -> ApiResult<AuthUser> {
+    if !user.is_admin() {
+        user.gdrive_client_id.clear();
+    }
     Ok(Json(user))
 }
 
@@ -741,6 +756,132 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v_still_no_upload.status(), StatusCode::FORBIDDEN);
+
+        // Admin configures Google OAuth Client ID & Secret
+        let a_gd_save = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/gdrive/config")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::COOKIE, &admin_cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"client_id":"TEST-CLIENT-ID.apps.googleusercontent.com","client_secret":"TOP-SECRET","scope":"drive.file","auto_fetch_on_open":true,"auto_backup_on_change":true,"encrypt_cloud_backup":false,"keep_snapshots":5,"shared_folder_id":"FOLD123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(a_gd_save.status(), StatusCode::OK);
+        let a_gd_body = axum::body::to_bytes(a_gd_save.into_body(), usize::MAX).await.unwrap();
+        let a_gd_json: serde_json::Value = serde_json::from_slice(&a_gd_body).unwrap();
+        assert_eq!(a_gd_json["client_id"], "TEST-CLIENT-ID.apps.googleusercontent.com");
+        assert_eq!(a_gd_json["has_client_secret"], true);
+
+        // Viewer & Operator cannot see client_id in /api/gdrive/status
+        for cookie in [&viewer_cookie, &op_cookie] {
+            let st_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/gdrive/status")
+                        .header(header::HOST, "127.0.0.1:18475")
+                        .header(header::COOKIE, cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(st_res.status(), StatusCode::OK);
+            let st_body = axum::body::to_bytes(st_res.into_body(), usize::MAX).await.unwrap();
+            let st_json: serde_json::Value = serde_json::from_slice(&st_body).unwrap();
+            assert_eq!(st_json["configured"], true);
+            assert_eq!(st_json["client_id"], "");
+
+            // Cannot overwrite Client ID
+            let bad_cid = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri("/api/gdrive/config")
+                        .header(header::HOST, "127.0.0.1:18475")
+                        .header(header::COOKIE, cookie)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            r#"{"client_id":"EVIL.apps.googleusercontent.com","scope":"drive.readonly","auto_fetch_on_open":true,"auto_backup_on_change":false,"encrypt_cloud_backup":false,"keep_snapshots":5}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad_cid.status(), StatusCode::FORBIDDEN);
+
+            // Cannot overwrite Client Secret
+            let bad_sec = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri("/api/gdrive/config")
+                        .header(header::HOST, "127.0.0.1:18475")
+                        .header(header::COOKIE, cookie)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            r#"{"client_id":"","client_secret":"NEW-SECRET","scope":"drive.readonly","auto_fetch_on_open":true,"auto_backup_on_change":false,"encrypt_cloud_backup":false,"keep_snapshots":5}"#,
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad_sec.status(), StatusCode::FORBIDDEN);
+        }
+
+        // Viewer saving non-OAuth flags with blank client_id preserves Admin's OAuth credentials
+        let v_save_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/gdrive/config")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::COOKIE, &viewer_cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"client_id":"","scope":"drive.file","auto_fetch_on_open":true,"auto_backup_on_change":true,"encrypt_cloud_backup":false,"keep_snapshots":5,"shared_folder_id":"FOLD123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v_save_ok.status(), StatusCode::OK);
+        let v_save_body = axum::body::to_bytes(v_save_ok.into_body(), usize::MAX).await.unwrap();
+        let v_save_json: serde_json::Value = serde_json::from_slice(&v_save_body).unwrap();
+        assert_eq!(v_save_json["client_id"], "");
+        assert_eq!(v_save_json["scope"], "drive.readonly");
+        assert_eq!(v_save_json["auto_backup_on_change"], false);
+
+        // Verify Admin still sees original Client ID & Secret preserved
+        let a_gd_check = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/gdrive/status")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::COOKIE, &admin_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let a_chk_body = axum::body::to_bytes(a_gd_check.into_body(), usize::MAX).await.unwrap();
+        let a_chk_json: serde_json::Value = serde_json::from_slice(&a_chk_body).unwrap();
+        assert_eq!(a_chk_json["client_id"], "TEST-CLIENT-ID.apps.googleusercontent.com");
+        assert_eq!(a_chk_json["has_client_secret"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

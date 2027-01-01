@@ -992,7 +992,12 @@ export const api = {
   // Authentication & User Management (Admin only for /api/users*)
   authStatus: () => requestJson<AuthStatusResponse>("/api/auth/status"),
 
-  authSetup: (payload: { user_id: string; display_name: string; password: string }) =>
+  authSetup: (payload: {
+    user_id: string;
+    display_name: string;
+    email?: string;
+    password: string;
+  }) =>
     requestJson<{ user: AuthUser }>("/api/auth/setup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1016,6 +1021,7 @@ export const api = {
   createUser: (payload: {
     user_id: string;
     display_name: string;
+    email?: string;
     password: string;
     role: UserRole;
     allowed_modules: ModuleCode[];
@@ -1033,6 +1039,7 @@ export const api = {
     userId: string,
     payload: {
       display_name?: string;
+      email?: string;
       role?: UserRole;
       allowed_modules?: ModuleCode[];
       active?: boolean;

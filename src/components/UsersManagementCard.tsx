@@ -59,6 +59,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
   // Create form state
   const [newUserId, setNewUserId] = useState("");
   const [newDisplayName, setNewDisplayName] = useState("");
+  const [newEmail, setNewEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("viewer");
   const [newModules, setNewModules] = useState<ModuleCode[]>(defaultModulesForRole("viewer"));
@@ -69,6 +70,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
   // Edit modal state
   const [editing, setEditing] = useState<AuthUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
   const [editRole, setEditRole] = useState<UserRole>("viewer");
   const [editModules, setEditModules] = useState<ModuleCode[]>([]);
   const [editActive, setEditActive] = useState(true);
@@ -147,6 +149,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
       await api.createUser({
         user_id: newUserId.trim(),
         display_name: newDisplayName.trim() || newUserId.trim(),
+        email: newEmail.trim() || undefined,
         password: newPassword,
         role: newRole,
         allowed_modules: newModules,
@@ -157,6 +160,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
       onNotify(`Created user '${newUserId.trim()}' (${ROLE_META[newRole].label}).`, "success");
       setNewUserId("");
       setNewDisplayName("");
+      setNewEmail("");
       setNewPassword("");
       setNewRole("viewer");
       setNewModules(defaultModulesForRole("viewer"));
@@ -174,6 +178,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
   const openEdit = (u: AuthUser) => {
     setEditing(u);
     setEditDisplayName(u.display_name);
+    setEditEmail(u.email || "");
     setEditRole(u.role);
     setEditModules(u.effective_modules ?? u.allowed_modules);
     setEditActive(u.active);
@@ -188,6 +193,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
     try {
       await api.updateUser(editing.user_id, {
         display_name: editDisplayName.trim() || editing.user_id,
+        email: editEmail.trim(),
         role: editRole,
         allowed_modules: editModules,
         active: editActive,
@@ -349,7 +355,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
           <Plus className="w-4 h-4 text-teal-700" />
           Add New User
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label className="block text-[11px] font-medium text-slate-700 mb-1">
               User ID *
@@ -369,6 +375,18 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
               value={newDisplayName}
               onChange={(e) => setNewDisplayName(e.target.value)}
               placeholder="e.g., Accounts Viewer"
+              className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+              Email ID (for sign-in &amp; Drive)
+            </label>
+            <input
+              type="email"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              placeholder="e.g., name@gmail.com"
               className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
             />
           </div>
@@ -399,7 +417,10 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
             </select>
           </div>
         </div>
-        <p className="text-[11px] text-slate-600">{ROLE_META[newRole].desc}</p>
+        <p className="text-[11px] text-slate-600">
+          {ROLE_META[newRole].desc} Remember to also add the user&apos;s Gmail to Google Cloud{" "}
+          <strong>Test Users</strong> and share your <strong>WBIFMS Backups</strong> folder with them.
+        </p>
 
         {renderModuleCheckboxes(newRole, newModules, setNewModules)}
 
@@ -473,6 +494,11 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
                     </span>
                     {u.display_name && u.display_name !== u.user_id && (
                       <span className="text-xs text-slate-600">({u.display_name})</span>
+                    )}
+                    {u.email && (
+                      <span className="text-[11px] font-mono text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                        {u.email}
+                      </span>
                     )}
                     <span
                       className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${meta.badge}`}
@@ -577,7 +603,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">
                   Display Name
@@ -585,6 +611,18 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
                 <input
                   value={editDisplayName}
                   onChange={(e) => setEditDisplayName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Email ID (for sign-in &amp; Drive)
+                </label>
+                <input
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="name@gmail.com"
                   className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
                 />
               </div>
