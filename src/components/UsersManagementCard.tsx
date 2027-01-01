@@ -336,7 +336,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
               Users, Roles &amp; F1–F10 Module Access (Admin Only)
             </h3>
             <p className="text-[11px] text-slate-500">
-              Create accounts, change passwords, switch roles, delete users, override any F1–F10 module, and pre-fill Google Drive OAuth credentials. Syncs inside Google Drive backups.
+              Create accounts, change passwords, switch roles, delete users, and override any F1–F10 module. Synced live via Supabase with offline local cache.
             </p>
           </div>
         </div>

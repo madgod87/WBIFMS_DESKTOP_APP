@@ -1057,6 +1057,16 @@ pub(super) async fn gdrive_status_handler(
     user: Option<axum::Extension<crate::auth::AuthUser>>,
 ) -> ApiResult<crate::gdrive::GdrivePublicStatus> {
     let base = state.base_data_dir.clone();
+    if crate::supabase::is_enabled() {
+        if let Some(axum::Extension(ref u)) = user {
+            let local_cfg = crate::gdrive::load_config(&base);
+            if local_cfg.client_id.trim().is_empty() || local_cfg.shared_folder_id.trim().is_empty() {
+                if let Ok(remote) = crate::supabase::get_drive_config(&base).await {
+                    crate::supabase::apply_remote_drive_config(&base, &u.role, &remote);
+                }
+            }
+        }
+    }
     let status = run_blocking(move || {
         let cfg = crate::gdrive::load_config(&base);
         Ok(crate::gdrive::public_status(&cfg))
@@ -1077,6 +1087,11 @@ pub(super) async fn gdrive_save_config_handler(
         req.auto_backup_on_change = false;
     }
     let base = state.base_data_dir.clone();
+    let sync_cid = req.client_id.clone();
+    let sync_sec = req.client_secret.clone();
+    let sync_folder = req.shared_folder_id.clone();
+    let sync_enc = req.encrypt_cloud_backup;
+
     let status = run_blocking(move || {
         if !is_admin {
             let existing = crate::gdrive::load_config(&base);
@@ -1106,6 +1121,29 @@ pub(super) async fn gdrive_save_config_handler(
         crate::gdrive::update_settings(&base, &req).map_err(db_err)
     })
     .await?;
+
+    // Push Admin's Drive OAuth config to Supabase so all Viewers/Operators receive it automatically
+    if is_admin && crate::supabase::is_enabled() {
+        let folder_to_push = sync_folder
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if !status.drive_folder_id.trim().is_empty() {
+                    Some(status.drive_folder_id.as_str())
+                } else {
+                    None
+                }
+            });
+        let _ = crate::supabase::set_drive_config(
+            &state.base_data_dir,
+            &sync_cid,
+            sync_sec.as_deref(),
+            folder_to_push,
+            sync_enc,
+        )
+        .await;
+    }
+
     Ok(Json(redact_gdrive_status_for_user(status, user.as_ref())))
 }
 
@@ -1213,6 +1251,7 @@ pub(super) async fn gdrive_snapshots_handler(
 
 pub(super) async fn gdrive_backup_handler(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<GdriveBackupReq>,
 ) -> ApiResult<crate::gdrive::BackupUploadResponse> {
     let (db_bytes, db_path) = run_db(state.clone(), |conn, p| {
@@ -1228,6 +1267,20 @@ pub(super) async fn gdrive_backup_handler(
     )
     .await
     .map_err(db_err)?;
+    let is_admin = user.as_ref().map(|u| u.is_admin()).unwrap_or(false);
+    if is_admin && crate::supabase::is_enabled() {
+        let cfg = crate::gdrive::load_config(&state.base_data_dir);
+        if !cfg.drive_folder_id.trim().is_empty() {
+            let _ = crate::supabase::set_drive_config(
+                &state.base_data_dir,
+                &cfg.client_id,
+                None,
+                Some(&cfg.drive_folder_id),
+                cfg.encrypt_cloud_backup,
+            )
+            .await;
+        }
+    }
     Ok(Json(res))
 }
 

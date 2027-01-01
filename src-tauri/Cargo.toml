@@ -1,6 +1,6 @@
 [package]
 name = "wbifms-tauri"
-version = "1.6.2"
+version = "1.7.0"
 description = "WBIFMS Bill & Allotment Manager (Tauri Desktop & Android)"
 authors = ["WBIFMS Office Automation"]
 edition = "2021"

@@ -326,22 +326,31 @@ pub(super) async fn auth_status_handler(
             .get(header::COOKIE)
             .and_then(|v| v.to_str().ok()),
     );
+    let base_dir = state.base_data_dir.clone();
+    let remote_needs_setup = if crate::supabase::is_enabled() {
+        crate::supabase::needs_setup(&base_dir).await.ok()
+    } else {
+        None
+    };
+
     let resp = run_read_db(state, move |conn| {
         let user_count = count_users(conn).map_err(internal_err)?;
-        if user_count == 0 {
-            return Ok(AuthStatusResponse {
-                needs_setup: true,
-                authenticated: false,
-                user: None,
-                user_count: 0,
-            });
-        }
+        let effective_needs_setup = match remote_needs_setup {
+            Some(v) => v,
+            None => user_count == 0,
+        };
         let user = cookie_token
             .and_then(|t| resolve_session_user_id(&t))
             .and_then(|uid| get_user(conn, &uid).ok().flatten())
-            .filter(|u| u.active);
+            .filter(|u| u.active)
+            .map(|mut u| {
+                if !u.is_admin() {
+                    u.gdrive_client_id.clear();
+                }
+                u
+            });
         Ok(AuthStatusResponse {
-            needs_setup: false,
+            needs_setup: effective_needs_setup,
             authenticated: user.is_some(),
             user,
             user_count,
@@ -355,10 +364,43 @@ pub(super) async fn auth_setup_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SetupAdminRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    let user = run_db(state, move |conn, _| {
-        setup_initial_admin(conn, &req).map_err(db_err)
-    })
-    .await?;
+    let base_dir = state.base_data_dir.clone();
+    let user = if crate::supabase::is_enabled() {
+        match crate::supabase::setup_initial_admin(
+            &base_dir,
+            &req.user_id,
+            &req.display_name,
+            &req.email,
+            &req.password,
+        )
+        .await
+        {
+            Ok(remote_admin) => {
+                let pw = req.password.clone();
+                run_db(state.clone(), move |conn, _| {
+                    crate::auth::upsert_cached_user_from_remote(conn, &remote_admin, Some(&pw))
+                        .map_err(db_err)
+                })
+                .await?
+            }
+            Err(e) if !e.is_network() => {
+                return Err(db_err(e.message().to_string()));
+            }
+            Err(_) => {
+                // Offline fallback
+                run_db(state.clone(), move |conn, _| {
+                    setup_initial_admin(conn, &req).map_err(db_err)
+                })
+                .await?
+            }
+        }
+    } else {
+        run_db(state, move |conn, _| {
+            setup_initial_admin(conn, &req).map_err(db_err)
+        })
+        .await?
+    };
+
     let token = create_session(&user.user_id);
     let body = serde_json::to_vec(&serde_json::json!({ "user": user }))
         .map_err(|e| internal_err(e.to_string()))?;
@@ -375,13 +417,50 @@ pub(super) async fn auth_login_handler(
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, (StatusCode, String)> {
     let base_dir = state.base_data_dir.clone();
-    let (user, seed) = run_db(state, move |conn, _| {
-        let u = authenticate(conn, &req.user_id, &req.password)
-            .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
-        let s = crate::auth::get_user_gdrive_seed(conn, &u.user_id);
-        Ok((u, s))
-    })
-    .await?;
+    let (user, seed) = if crate::supabase::is_enabled() {
+        match crate::supabase::sign_in(&base_dir, &req.user_id, &req.password).await {
+            Ok((remote_user, remote_drive_opt)) => {
+                if let Some(ref rd) = remote_drive_opt {
+                    crate::supabase::apply_remote_drive_config(&base_dir, &remote_user.role, rd);
+                }
+                let pw = req.password.clone();
+                let u = run_db(state.clone(), move |conn, _| {
+                    let cached = crate::auth::upsert_cached_user_from_remote(
+                        conn,
+                        &remote_user,
+                        Some(&pw),
+                    )
+                    .map_err(db_err)?;
+                    let s = crate::auth::get_user_gdrive_seed(conn, &cached.user_id);
+                    Ok((cached, s))
+                })
+                .await?;
+                u
+            }
+            Err(e) if !e.is_network() => {
+                return Err((StatusCode::UNAUTHORIZED, e.message().to_string()));
+            }
+            Err(_) => {
+                // Offline fallback to cached local SQLite credentials
+                run_db(state.clone(), move |conn, _| {
+                    let u = authenticate(conn, &req.user_id, &req.password)
+                        .map_err(|err| (StatusCode::UNAUTHORIZED, err))?;
+                    let s = crate::auth::get_user_gdrive_seed(conn, &u.user_id);
+                    Ok((u, s))
+                })
+                .await?
+            }
+        }
+    } else {
+        run_db(state, move |conn, _| {
+            let u = authenticate(conn, &req.user_id, &req.password)
+                .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
+            let s = crate::auth::get_user_gdrive_seed(conn, &u.user_id);
+            Ok((u, s))
+        })
+        .await?
+    };
+
     if let Some(ref s) = seed {
         crate::auth::apply_user_gdrive_seed(&base_dir, &user.role, s);
     }
@@ -408,13 +487,19 @@ pub(super) async fn auth_login_handler(
         .map_err(|e| internal_err(e.to_string()))
 }
 
-pub(super) async fn auth_logout_handler(req: Request) -> Response {
+pub(super) async fn auth_logout_handler(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+) -> Response {
     if let Some(tok) = extract_cookie_token(
         req.headers()
             .get(header::COOKIE)
             .and_then(|v| v.to_str().ok()),
     ) {
         remove_session(&tok);
+    }
+    if crate::supabase::is_enabled() {
+        crate::supabase::clear_session(&state.base_data_dir);
     }
     Response::builder()
         .status(StatusCode::OK)
@@ -434,6 +519,18 @@ pub(super) async fn auth_me_handler(Extension(mut user): Extension<AuthUser>) ->
 pub(super) async fn list_users_handler(
     State(state): State<Arc<AppState>>,
 ) -> ApiResult<Vec<AuthUser>> {
+    if crate::supabase::is_enabled() {
+        if let Ok(remote_rows) = crate::supabase::list_users(&state.base_data_dir).await {
+            let synced = run_db(state.clone(), move |conn, _| {
+                for ru in &remote_rows {
+                    let _ = crate::auth::upsert_cached_user_from_remote(conn, ru, None);
+                }
+                list_users(conn).map_err(internal_err)
+            })
+            .await?;
+            return Ok(Json(synced));
+        }
+    }
     let rows = run_read_db(state, |conn| list_users(conn).map_err(internal_err)).await?;
     Ok(Json(rows))
 }
@@ -444,6 +541,60 @@ pub(super) async fn create_user_handler(
     Json(req): Json<CreateUserRequest>,
 ) -> ApiResult<AuthUser> {
     let actor_id = actor.user_id.clone();
+    if crate::supabase::is_enabled() {
+        let user_id = crate::auth::sanitize_user_id(&req.user_id).map_err(db_err)?;
+        let role = crate::auth::normalize_role(&req.role).map_err(db_err)?;
+        let raw_mods = req
+            .allowed_modules
+            .clone()
+            .unwrap_or_else(|| crate::auth::default_modules_for_role(role));
+        let mods = crate::auth::compute_effective_modules(role, &raw_mods);
+        let email = crate::auth::sanitize_email(req.email.as_deref().unwrap_or(""))
+            .map_err(db_err)?;
+        let display_name = if req.display_name.trim().is_empty() {
+            user_id.clone()
+        } else {
+            req.display_name.trim().to_string()
+        };
+        let remote_u = crate::supabase::create_user(
+            &state.base_data_dir,
+            &user_id,
+            &display_name,
+            &email,
+            &req.password,
+            role,
+            &mods,
+        )
+        .await
+        .map_err(|e| db_err(e.message().to_string()))?;
+
+        let pw = req.password.clone();
+        let user = run_db(state, move |conn, _| {
+            let cached = crate::auth::upsert_cached_user_from_remote(conn, &remote_u, Some(&pw))
+                .map_err(db_err)?;
+            // Preserve optional per-user Drive seed locally if Admin provided any
+            if req.gdrive_client_id.is_some()
+                || req.gdrive_client_secret.is_some()
+                || req.gdrive_shared_folder_id.is_some()
+            {
+                let patch = UpdateUserRequest {
+                    display_name: None,
+                    email: None,
+                    role: None,
+                    allowed_modules: None,
+                    active: None,
+                    gdrive_client_id: req.gdrive_client_id.clone(),
+                    gdrive_client_secret: req.gdrive_client_secret.clone(),
+                    gdrive_shared_folder_id: req.gdrive_shared_folder_id.clone(),
+                };
+                return update_user(conn, &cached.user_id, &patch, &actor_id).map_err(db_err);
+            }
+            Ok(cached)
+        })
+        .await?;
+        return Ok(Json(user));
+    }
+
     let user = run_db(state, move |conn, _| {
         create_user(conn, &req, &actor_id).map_err(db_err)
     })
@@ -458,6 +609,59 @@ pub(super) async fn update_user_handler(
     Json(req): Json<UpdateUserRequest>,
 ) -> ApiResult<AuthUser> {
     let actor_id = actor.user_id.clone();
+    if crate::supabase::is_enabled() {
+        let email_opt = match req.email.as_deref() {
+            Some(e) => Some(crate::auth::sanitize_email(e).map_err(db_err)?),
+            None => None,
+        };
+        let role_opt = match req.role.as_deref() {
+            Some(r) => Some(crate::auth::normalize_role(r).map_err(db_err)?.to_string()),
+            None => None,
+        };
+        let mods_opt = req
+            .allowed_modules
+            .as_ref()
+            .map(|m| crate::auth::sanitize_modules(m));
+        let remote_u = crate::supabase::update_user(
+            &state.base_data_dir,
+            &target_id,
+            req.display_name.as_deref(),
+            email_opt.as_deref(),
+            role_opt.as_deref(),
+            mods_opt.as_deref(),
+            req.active,
+        )
+        .await
+        .map_err(|e| db_err(e.message().to_string()))?;
+
+        let user = run_db(state, move |conn, _| {
+            let cached = crate::auth::upsert_cached_user_from_remote(conn, &remote_u, None)
+                .map_err(db_err)?;
+            if !cached.active {
+                crate::auth::invalidate_user_sessions(&cached.user_id);
+            }
+            if req.gdrive_client_id.is_some()
+                || req.gdrive_client_secret.is_some()
+                || req.gdrive_shared_folder_id.is_some()
+            {
+                let patch = UpdateUserRequest {
+                    display_name: None,
+                    email: None,
+                    role: None,
+                    allowed_modules: None,
+                    active: None,
+                    gdrive_client_id: req.gdrive_client_id.clone(),
+                    gdrive_client_secret: req.gdrive_client_secret.clone(),
+                    gdrive_shared_folder_id: req.gdrive_shared_folder_id.clone(),
+                };
+                return update_user(conn, &cached.user_id, &patch, &actor_id).map_err(db_err);
+            }
+            Ok(cached)
+        })
+        .await?;
+        return Ok(Json(user));
+    }
+
     let user = run_db(state, move |conn, _| {
         update_user(conn, &target_id, &req, &actor_id).map_err(db_err)
     })
@@ -472,8 +676,18 @@ pub(super) async fn change_user_password_handler(
     Json(req): Json<ChangePasswordRequest>,
 ) -> ApiResult<serde_json::Value> {
     let actor_id = actor.user_id.clone();
+    if crate::supabase::is_enabled() {
+        crate::supabase::change_password(&state.base_data_dir, &target_id, &req.new_password)
+            .await
+            .map_err(|e| db_err(e.message().to_string()))?;
+    }
     run_db(state, move |conn, _| {
-        change_password(conn, &target_id, &req.new_password, &actor_id).map_err(db_err)
+        if get_user(conn, &target_id).ok().flatten().is_some() {
+            change_password(conn, &target_id, &req.new_password, &actor_id).map_err(db_err)?;
+        } else {
+            crate::auth::invalidate_user_sessions(&target_id);
+        }
+        Ok(())
     })
     .await?;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -485,8 +699,18 @@ pub(super) async fn delete_user_handler(
     Path(target_id): Path<String>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let actor_id = actor.user_id.clone();
+    if crate::supabase::is_enabled() {
+        crate::supabase::delete_user(&state.base_data_dir, &target_id)
+            .await
+            .map_err(|e| db_err(e.message().to_string()))?;
+    }
     run_db(state, move |conn, _| {
-        delete_user(conn, &target_id, &actor_id).map_err(db_err)
+        if get_user(conn, &target_id).ok().flatten().is_some() {
+            delete_user(conn, &target_id, &actor_id).map_err(db_err)?;
+        } else {
+            crate::auth::invalidate_user_sessions(&target_id);
+        }
+        Ok(())
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

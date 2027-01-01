@@ -437,6 +437,75 @@ pub fn apply_user_gdrive_seed(
     }
 }
 
+/// Caches a Supabase-verified user profile (and optionally their password hash) in local
+/// `wbifms.db` so the app keeps working seamlessly when offline.
+pub fn upsert_cached_user_from_remote(
+    conn: &Connection,
+    remote: &crate::supabase::RemoteUser,
+    password_plain: Option<&str>,
+) -> Result<AuthUser, String> {
+    let role = normalize_role(&remote.role)?.to_string();
+    let mods = compute_effective_modules(&role, &remote.allowed_modules);
+    let mods_json = serde_json::to_string(&mods).map_err(|e| e.to_string())?;
+    let active_i = if remote.active { 1 } else { 0 };
+    let display_name = if remote.display_name.trim().is_empty() {
+        remote.user_id.trim().to_string()
+    } else {
+        remote.display_name.trim().to_string()
+    };
+    let email = remote.email.trim().to_ascii_lowercase();
+
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT user_id FROM users WHERE LOWER(user_id) = LOWER(?1) LIMIT 1",
+            params![remote.user_id.trim()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed checking cached user: {}", e))?;
+
+    if let Some(existing_id) = exists {
+        if let Some(pw) = password_plain.filter(|p| !p.is_empty()) {
+            let hash = hash_password(pw)?;
+            conn.execute(
+                "UPDATE users
+                 SET display_name = ?1, email = ?2, password_hash = ?3, role = ?4,
+                     allowed_modules = ?5, active = ?6, updated_at = datetime('now', 'localtime')
+                 WHERE user_id = ?7",
+                params![display_name, email, hash, role, mods_json, active_i, existing_id],
+            )
+            .map_err(|e| format!("Failed updating cached user: {}", e))?;
+        } else {
+            conn.execute(
+                "UPDATE users
+                 SET display_name = ?1, email = ?2, role = ?3,
+                     allowed_modules = ?4, active = ?5, updated_at = datetime('now', 'localtime')
+                 WHERE user_id = ?6",
+                params![display_name, email, role, mods_json, active_i, existing_id],
+            )
+            .map_err(|e| format!("Failed updating cached user: {}", e))?;
+        }
+        get_user(conn, &existing_id)?.ok_or_else(|| "Failed reading cached user.".to_string())
+    } else {
+        let hash = if let Some(pw) = password_plain.filter(|p| p.chars().count() >= 6) {
+            hash_password(pw)?
+        } else {
+            // Unusable placeholder hash for synced rows whose password isn't known locally yet
+            let mut rnd = [0u8; 24];
+            let _ = getrandom::getrandom(&mut rnd);
+            format!("supabase-only${}", URL_SAFE_NO_PAD.encode(rnd))
+        };
+        conn.execute(
+            "INSERT INTO users (user_id, display_name, email, password_hash, role, allowed_modules, active)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![remote.user_id.trim(), display_name, email, hash, role, mods_json, active_i],
+        )
+        .map_err(|e| format!("Failed caching remote user: {}", e))?;
+        get_user(conn, remote.user_id.trim())?
+            .ok_or_else(|| "Failed reading newly cached user.".to_string())
+    }
+}
+
 pub fn count_users(conn: &Connection) -> Result<usize, String> {
     let c: i64 = conn
         .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))

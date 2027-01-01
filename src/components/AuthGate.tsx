@@ -64,6 +64,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [waitingOAuth, setWaitingOAuth] = useState(false);
   const pollTimerRef = useRef<number | null>(null);
 
+  // Post-login 1-click Drive connect (when Supabase auto-configured Drive on a new device)
+  const [pendingUser, setPendingUser] = useState<AuthUser | null>(null);
+  const [postLoginStatus, setPostLoginStatus] = useState<GdrivePublicStatus | null>(null);
+
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
       window.clearInterval(pollTimerRef.current);
@@ -116,6 +120,89 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
+  const finishPostLoginRestore = async (userObj: AuthUser) => {
+    setDeviceBusy(true);
+    setDeviceError("");
+    setDeviceInfo("Downloading latest backup from Google Drive...");
+    try {
+      await api.gdriveRestore({
+        password: backupPassword.trim() || undefined,
+      });
+      stopPolling();
+      setBackupPassword("");
+      onAuthenticated(userObj);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setDeviceInfo("");
+      setDeviceError(
+        msg.toLowerCase().includes("password") || msg.toLowerCase().includes("decrypt") || msg.toLowerCase().includes("encrypted")
+          ? `${msg} — Enter the .wbenc Backup Password and click "Download Backup & Enter App".`
+          : `Could not download backup: ${msg} — You can also click "Skip & Enter Offline".`
+      );
+    } finally {
+      setDeviceBusy(false);
+    }
+  };
+
+  const handleStartPostLoginOAuth = async () => {
+    if (!pendingUser) return;
+    setDeviceBusy(true);
+    setDeviceError("");
+    setDeviceInfo("");
+    try {
+      if (postLoginStatus?.connected) {
+        await finishPostLoginRestore(pendingUser);
+        return;
+      }
+      const redirectUri = `${window.location.origin}/api/gdrive/oauth/callback`;
+      const started = await api.gdriveAuthStart(redirectUri);
+      setAuthUrl(started.auth_url);
+      setWaitingOAuth(true);
+      setDeviceInfo(
+        "Browser opened for Google Sign-In. On Android, copy the link, open it in Chrome, then paste the callback URL or code below."
+      );
+      stopPolling();
+      setWaitingOAuth(true);
+      let attempts = 0;
+      pollTimerRef.current = window.setInterval(async () => {
+        attempts += 1;
+        try {
+          const cur = await api.gdriveStatus();
+          if (cur.connected) {
+            stopPolling();
+            setPostLoginStatus(cur);
+            await finishPostLoginRestore(pendingUser);
+          }
+        } catch {
+          // ignore
+        }
+        if (attempts >= 60) stopPolling();
+      }, 2000);
+    } catch (err) {
+      setDeviceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeviceBusy(false);
+    }
+  };
+
+  const handleCompletePostLoginManual = async () => {
+    if (!pendingUser || !manualCode.trim()) return;
+    setDeviceBusy(true);
+    setDeviceError("");
+    setDeviceInfo("Connecting to Google Drive...");
+    try {
+      const st = await api.gdriveAuthComplete(manualCode.trim());
+      stopPolling();
+      setPostLoginStatus(st);
+      setManualCode("");
+      await finishPostLoginRestore(pendingUser);
+    } catch (err) {
+      setDeviceError(err instanceof Error ? err.message : String(err));
+      setDeviceInfo("");
+      setDeviceBusy(false);
+    }
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -127,6 +214,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setBusy(true);
     try {
       const res = await api.authLogin({ user_id: userId.trim(), password });
+      const gd = await api.gdriveStatus().catch(() => null);
+      if (gd && gd.configured && !gd.connected) {
+        setPostLoginStatus(gd);
+        setPendingUser(res.user);
+        setDeviceError("");
+        setDeviceInfo("Account verified! Connect Google Drive once on this device to fetch the latest team backup.");
+        return;
+      }
       onAuthenticated(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -328,6 +423,130 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setDeviceBusy(false);
     }
   };
+
+  if (pendingUser) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-gradient-to-br from-[#07171F] via-[#0B222D] to-[#11424F] flex items-center justify-center p-4 safe-top safe-bottom">
+        <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-white/20 overflow-hidden text-slate-900">
+          <div className="bg-gradient-to-r from-[#0B3B48] to-[#0F766E] px-6 py-5 text-white flex items-center gap-3">
+            <Cloud className="w-8 h-8 text-emerald-200 shrink-0" />
+            <div className="min-w-0">
+              <h1 className="text-base font-bold leading-tight">
+                Connect Google Drive
+              </h1>
+              <p className="text-xs text-emerald-100/90 mt-0.5 truncate">
+                Welcome, <strong>{pendingUser.display_name || pendingUser.user_id}</strong> ({pendingUser.role.toUpperCase()})
+              </p>
+            </div>
+          </div>
+          <div className="p-5 sm:p-6 space-y-3.5">
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2.5 text-xs text-emerald-950 leading-relaxed flex items-start gap-2">
+              <Lock className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+              <span>
+                Your Google Drive settings were synced automatically from Supabase (credentials hidden for security). Connect once to download the latest team backup.
+              </span>
+            </div>
+
+            {deviceError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-900 font-medium">
+                {deviceError}
+              </div>
+            )}
+            {deviceInfo && (
+              <div className="rounded-lg bg-sky-50 border border-sky-200 px-3 py-2 text-xs text-sky-950 font-medium">
+                {deviceInfo}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Backup Password (only if cloud backup is encrypted)
+              </label>
+              <input
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder="Leave blank if backup is unencrypted"
+                className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={deviceBusy}
+              onClick={() => void handleStartPostLoginOAuth()}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-60"
+            >
+              {deviceBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : postLoginStatus?.connected ? (
+                <Download className="w-4 h-4" />
+              ) : (
+                <Cloud className="w-4 h-4" />
+              )}
+              {postLoginStatus?.connected
+                ? "Download Backup & Enter App"
+                : waitingOAuth
+                ? "Waiting for Google Sign-In..."
+                : "Connect Google Drive & Download Backup"}
+            </button>
+
+            {authUrl && !postLoginStatus?.connected && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => void copyAuthLink()}
+                  className="compact-control inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white border border-amber-300 text-amber-950 font-semibold hover:bg-amber-100"
+                >
+                  {copiedUrl ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      Copied Link
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy Sign-In Link (Android)
+                    </>
+                  )}
+                </button>
+                <p className="text-amber-900 leading-relaxed">
+                  On Android, open the copied link in Chrome, allow Drive access, then paste the callback URL or code here:
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    value={manualCode}
+                    onChange={(e) => setManualCode(e.target.value)}
+                    placeholder="Paste callback URL or code..."
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-white text-slate-900 border border-amber-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={deviceBusy || !manualCode.trim()}
+                    onClick={() => void handleCompletePostLoginManual()}
+                    className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+                  >
+                    Verify &amp; Sync
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                stopPolling();
+                onAuthenticated(pendingUser);
+              }}
+              className="w-full py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
+            >
+              Skip for now &amp; enter app offline
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-[100dvh] w-full bg-gradient-to-br from-[#07171F] via-[#0B222D] to-[#11424F] flex items-center justify-center p-4 safe-top safe-bottom">
