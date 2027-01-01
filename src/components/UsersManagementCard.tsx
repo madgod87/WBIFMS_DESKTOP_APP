@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Cloud,
   KeyRound,
   Loader2,
   Lock,
@@ -32,17 +33,17 @@ const ROLE_META: Record<UserRole, { label: string; badge: string; desc: string }
   admin: {
     label: "Admin",
     badge: "bg-indigo-100 text-indigo-900 border-indigo-300",
-    desc: "Full access + manage users, passwords, roles & F1–F10 module permissions.",
+    desc: "Full access + manage users, passwords, roles, Drive OAuth seeds & F1–F10 modules.",
   },
   operator: {
     label: "Operator",
     badge: "bg-teal-100 text-teal-900 border-teal-300",
-    desc: "Full app data & Google Drive backup power (no user management).",
+    desc: "Full app data & Google Drive backup power for assigned F1–F10 modules (no user management).",
   },
   viewer: {
     label: "Viewer",
     badge: "bg-amber-100 text-amber-900 border-amber-300",
-    desc: "Read-only view & Excel/PDF download. Bill Register, New Bill Entry, HOA Master, EB-02 Scanner & Vendors are always hidden/blocked. Drive is download-only.",
+    desc: "Read-only view & PDF/Excel download. F4/F5/F7/F8/F10 are OFF by default, but Admin can grant or revoke ANY F1–F10 module (edits & Drive uploads stay blocked).",
   },
 };
 
@@ -61,13 +62,19 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("viewer");
   const [newModules, setNewModules] = useState<ModuleCode[]>(defaultModulesForRole("viewer"));
+  const [newGdClientId, setNewGdClientId] = useState("");
+  const [newGdSecret, setNewGdSecret] = useState("");
+  const [newGdFolder, setNewGdFolder] = useState("");
 
-  // Edit modal / inline state
+  // Edit modal state
   const [editing, setEditing] = useState<AuthUser | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editRole, setEditRole] = useState<UserRole>("viewer");
   const [editModules, setEditModules] = useState<ModuleCode[]>([]);
   const [editActive, setEditActive] = useState(true);
+  const [editGdClientId, setEditGdClientId] = useState("");
+  const [editGdSecret, setEditGdSecret] = useState("");
+  const [editGdFolder, setEditGdFolder] = useState("");
 
   // Password reset modal state
   const [pwdTarget, setPwdTarget] = useState<AuthUser | null>(null);
@@ -89,13 +96,29 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
     void loadUsers();
   }, [loadUsers]);
 
+  const copyFromCurrentDriveSettings = async (
+    setCid: (v: string) => void,
+    setFolder: (v: string) => void
+  ) => {
+    try {
+      const st = await api.gdriveStatus();
+      if (st.client_id) setCid(st.client_id);
+      const fid = st.drive_folder_id || st.shared_folder_id;
+      if (fid) setFolder(fid);
+      onNotify(
+        "Copied Client ID & Folder ID from current Drive settings (re-enter Client Secret only if needed).",
+        "info"
+      );
+    } catch (err) {
+      onNotify(`Could not read Drive settings: ${String(err)}`, "error");
+    }
+  };
+
   const toggleModule = (
     list: ModuleCode[],
     setter: (next: ModuleCode[]) => void,
-    code: ModuleCode,
-    role: UserRole
+    code: ModuleCode
   ) => {
-    if (role === "viewer" && VIEWER_FORBIDDEN_MODULES.includes(code)) return;
     if (list.includes(code)) {
       setter(list.filter((c) => c !== code));
     } else {
@@ -127,6 +150,9 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
         password: newPassword,
         role: newRole,
         allowed_modules: newModules,
+        gdrive_client_id: newGdClientId.trim() || undefined,
+        gdrive_client_secret: newGdSecret.trim() || undefined,
+        gdrive_shared_folder_id: newGdFolder.trim() || undefined,
       });
       onNotify(`Created user '${newUserId.trim()}' (${ROLE_META[newRole].label}).`, "success");
       setNewUserId("");
@@ -134,6 +160,9 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
       setNewPassword("");
       setNewRole("viewer");
       setNewModules(defaultModulesForRole("viewer"));
+      setNewGdClientId("");
+      setNewGdSecret("");
+      setNewGdFolder("");
       await loadUsers();
     } catch (err) {
       onNotify(String(err), "error");
@@ -148,6 +177,9 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
     setEditRole(u.role);
     setEditModules(u.effective_modules ?? u.allowed_modules);
     setEditActive(u.active);
+    setEditGdClientId(u.gdrive_client_id || "");
+    setEditGdSecret("");
+    setEditGdFolder(u.gdrive_shared_folder_id || "");
   };
 
   const handleSaveEdit = async () => {
@@ -159,6 +191,9 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
         role: editRole,
         allowed_modules: editModules,
         active: editActive,
+        gdrive_client_id: editGdClientId.trim(),
+        gdrive_client_secret: editGdSecret.trim() ? editGdSecret.trim() : undefined,
+        gdrive_shared_folder_id: editGdFolder.trim(),
       });
       onNotify(`Updated user '${editing.user_id}'.`, "success");
       const editedSelf = editing.user_id.toLowerCase() === currentUser.user_id.toLowerCase();
@@ -221,21 +256,15 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] font-semibold text-slate-700">
-          Allowed Modules (F1–F10)
+          Allowed Modules (F1–F10) — Admin can override any module
         </span>
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
-            onClick={() =>
-              setter(
-                role === "viewer"
-                  ? defaultModulesForRole("viewer")
-                  : [...ALL_MODULE_CODES]
-              )
-            }
+            onClick={() => setter([...ALL_MODULE_CODES])}
             className="compact-control px-2 py-0.5 text-[10px] font-semibold rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            {role === "viewer" ? "All Viewer Allowed" : "Grant All"}
+            Grant All
           </button>
           <button
             type="button"
@@ -255,36 +284,32 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-1.5">
         {MODULE_DEFINITIONS.map((m) => {
-          const lockedOut = role === "viewer" && VIEWER_FORBIDDEN_MODULES.includes(m.code);
-          const checked = !lockedOut && selected.includes(m.code);
+          const defaultOffForViewer =
+            role === "viewer" && VIEWER_FORBIDDEN_MODULES.includes(m.code);
+          const checked = selected.includes(m.code);
           return (
             <label
               key={m.code}
-              className={`flex items-start gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
-                lockedOut
-                  ? "bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed"
-                  : checked
-                  ? "bg-teal-50 border-teal-400 text-teal-950 font-medium cursor-pointer"
-                  : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className={`flex items-start gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors cursor-pointer ${
+                checked
+                  ? defaultOffForViewer
+                    ? "bg-amber-50 border-amber-400 text-amber-950 font-medium"
+                    : "bg-teal-50 border-teal-400 text-teal-950 font-medium"
+                  : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
-              title={
-                lockedOut
-                  ? `${m.code} (${m.label}) is always hidden & blocked for Viewer logins`
-                  : `${m.code}: ${m.label}`
-              }
+              title={`${m.code}: ${m.label}`}
             >
               <input
                 type="checkbox"
-                disabled={lockedOut}
                 checked={checked}
-                onChange={() => toggleModule(selected, setter, m.code, role)}
+                onChange={() => toggleModule(selected, setter, m.code)}
                 className="mt-0.5 rounded border-slate-300 text-teal-700 shrink-0"
               />
               <span className="min-w-0 leading-tight">
                 <strong className="font-mono">{m.code}</strong> {m.shortLabel}
-                {lockedOut && (
-                  <span className="block text-[9px] text-rose-500 font-semibold">
-                    Blocked for Viewer
+                {defaultOffForViewer && (
+                  <span className="block text-[9px] text-amber-700 font-semibold">
+                    {checked ? "Admin override (RO)" : "Off by default"}
                   </span>
                 )}
               </span>
@@ -305,7 +330,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
               Users, Roles &amp; F1–F10 Module Access (Admin Only)
             </h3>
             <p className="text-[11px] text-slate-500">
-              Create accounts, change passwords, switch roles, delete users, and grant or revoke any module from F1 to F10. Syncs automatically inside Google Drive backups.
+              Create accounts, change passwords, switch roles, delete users, override any F1–F10 module, and pre-fill Google Drive OAuth credentials. Syncs inside Google Drive backups.
             </p>
           </div>
         </div>
@@ -378,6 +403,44 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
 
         {renderModuleCheckboxes(newRole, newModules, setNewModules)}
 
+        {/* Optional Google Drive OAuth pre-fill */}
+        <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+              <Cloud className="w-3.5 h-3.5 text-teal-700" />
+              Optional: Pre-fill Google Drive OAuth for this User (auto-applied on sign-in)
+            </span>
+            <button
+              type="button"
+              onClick={() => void copyFromCurrentDriveSettings(setNewGdClientId, setNewGdFolder)}
+              className="compact-control px-2 py-0.5 text-[10px] font-semibold rounded border border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100"
+            >
+              Copy from current Drive Settings
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <input
+              value={newGdClientId}
+              onChange={(e) => setNewGdClientId(e.target.value)}
+              placeholder="Google OAuth Client ID (optional)"
+              className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+            <input
+              type="password"
+              value={newGdSecret}
+              onChange={(e) => setNewGdSecret(e.target.value)}
+              placeholder="Client Secret (optional)"
+              className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+            <input
+              value={newGdFolder}
+              onChange={(e) => setNewGdFolder(e.target.value)}
+              placeholder="Shared Folder ID / Drive URL (optional)"
+              className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+            />
+          </div>
+        </div>
+
         <button
           type="submit"
           disabled={busy}
@@ -416,6 +479,12 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
                     >
                       {meta.label}
                     </span>
+                    {u.gdrive_client_id && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 text-sky-900 border border-sky-200">
+                        <Cloud className="w-3 h-3" />
+                        OAuth Pre-filled
+                      </span>
+                    )}
                     {isSelf && (
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
                         You
@@ -525,15 +594,7 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
                 </label>
                 <select
                   value={editRole}
-                  onChange={(e) => {
-                    const nextRole = e.target.value as UserRole;
-                    setEditRole(nextRole);
-                    if (nextRole === "viewer") {
-                      setEditModules((prev) =>
-                        prev.filter((m) => !VIEWER_FORBIDDEN_MODULES.includes(m))
-                      );
-                    }
-                  }}
+                  onChange={(e) => setEditRole(e.target.value as UserRole)}
                   className="w-full px-3 py-2 text-xs bg-white text-slate-900 border border-slate-300 rounded-lg"
                 >
                   <option value="viewer">Viewer (Read-Only, Download Allowed)</option>
@@ -555,6 +616,47 @@ export const UsersManagementCard: React.FC<UsersManagementCardProps> = ({
             </label>
 
             {renderModuleCheckboxes(editRole, editModules, setEditModules)}
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                  <Cloud className="w-3.5 h-3.5 text-teal-700" />
+                  Pre-filled Google Drive OAuth (auto-applied on sign-in)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyFromCurrentDriveSettings(setEditGdClientId, setEditGdFolder)}
+                  className="compact-control px-2 py-0.5 text-[10px] font-semibold rounded border border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100"
+                >
+                  Copy from current Drive Settings
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <input
+                  value={editGdClientId}
+                  onChange={(e) => setEditGdClientId(e.target.value)}
+                  placeholder="Google OAuth Client ID"
+                  className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="password"
+                  value={editGdSecret}
+                  onChange={(e) => setEditGdSecret(e.target.value)}
+                  placeholder={
+                    editing.has_gdrive_client_secret
+                      ? "Stored (leave blank to keep)"
+                      : "Client Secret (optional)"
+                  }
+                  className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+                />
+                <input
+                  value={editGdFolder}
+                  onChange={(e) => setEditGdFolder(e.target.value)}
+                  placeholder="Shared Folder ID / Drive URL"
+                  className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button

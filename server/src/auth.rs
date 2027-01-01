@@ -19,19 +19,16 @@ pub const ALL_MODULES: &[&str] = &[
     "F1", // overview     — Dashboard
     "F2", // dashboard    — Closing Balance
     "F3", // allotments   — Allotment Importer
-    "F4", // bill-entry   — New Bill Entry (always forbidden for viewer)
-    "F5", // bills        — Bills Register (always forbidden for viewer)
+    "F4", // bill-entry   — New Bill Entry (off by default for viewer; Admin can override)
+    "F5", // bills        — Bills Register (off by default for viewer; Admin can override)
     "F6", // reports      — Reports Center
-    "F7", // hoa-master   — HOA Master (always forbidden for viewer)
-    "F8", // eb02-scanner — EB-02 Bill Scanner (always forbidden for viewer)
+    "F7", // hoa-master   — HOA Master (off by default for viewer; Admin can override)
+    "F8", // eb02-scanner — EB-02 Bill Scanner (off by default for viewer; Admin can override)
     "F9", // settings     — Settings & Backup (viewer gets Drive Read-Only + Account only)
-    "F10", // vendors     — Vendors Directory (always forbidden for viewer)
+    "F10", // vendors     — Vendors Directory (off by default for viewer; Admin can override)
 ];
 
-/// Modules that can never be granted to `viewer` logins.
-pub const VIEWER_FORBIDDEN_MODULES: &[&str] = &["F4", "F5", "F7", "F8", "F10"];
-
-/// Default modules granted when creating a new `viewer`.
+/// Default modules granted when creating a new `viewer` (Admin can grant or revoke any F1–F10).
 pub const VIEWER_DEFAULT_MODULES: &[&str] = &["F1", "F2", "F3", "F6", "F9"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,13 +36,19 @@ pub struct AuthUser {
     pub user_id: String,
     pub display_name: String,
     pub role: String,
-    /// Raw modules stored by Admin for this user.
+    /// Modules stored by Admin for this user (F1–F10).
     pub allowed_modules: Vec<String>,
-    /// Effective modules after applying hard role restrictions (e.g., viewer blocks F4/F5/F7/F8/F10).
+    /// Effective modules (matches Admin-assigned `allowed_modules` for all roles).
     pub effective_modules: Vec<String>,
     pub active: bool,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub gdrive_client_id: String,
+    #[serde(default)]
+    pub has_gdrive_client_secret: bool,
+    #[serde(default)]
+    pub gdrive_shared_folder_id: String,
 }
 
 impl AuthUser {
@@ -60,6 +63,9 @@ impl AuthUser {
             active: true,
             created_at: String::new(),
             updated_at: String::new(),
+            gdrive_client_id: String::new(),
+            has_gdrive_client_secret: false,
+            gdrive_shared_folder_id: String::new(),
         }
     }
 
@@ -113,6 +119,12 @@ pub struct CreateUserRequest {
     pub role: String,
     #[serde(default)]
     pub allowed_modules: Option<Vec<String>>,
+    #[serde(default)]
+    pub gdrive_client_id: Option<String>,
+    #[serde(default)]
+    pub gdrive_client_secret: Option<String>,
+    #[serde(default)]
+    pub gdrive_shared_folder_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -125,6 +137,13 @@ pub struct UpdateUserRequest {
     pub allowed_modules: Option<Vec<String>>,
     #[serde(default)]
     pub active: Option<bool>,
+    #[serde(default)]
+    pub gdrive_client_id: Option<String>,
+    /// None keeps existing secret; Some("") clears it; Some(val) replaces it.
+    #[serde(default)]
+    pub gdrive_client_secret: Option<String>,
+    #[serde(default)]
+    pub gdrive_shared_folder_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -154,11 +173,33 @@ pub fn ensure_users_schema(conn: &Connection) -> Result<(), String> {
             allowed_modules TEXT NOT NULL DEFAULT '[\"F1\",\"F2\",\"F3\",\"F4\",\"F5\",\"F6\",\"F7\",\"F8\",\"F9\",\"F10\"]',
             active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            gdrive_client_id TEXT NOT NULL DEFAULT '',
+            gdrive_client_secret TEXT NOT NULL DEFAULT '',
+            gdrive_shared_folder_id TEXT NOT NULL DEFAULT ''
         );
         ",
     )
     .map_err(|e| format!("Failed creating users table: {}", e))?;
+
+    // Safe migration for databases created on v1.6.0 before per-user OAuth columns existed.
+    let mut existing_cols = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(users)") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                existing_cols.insert(col);
+            }
+        }
+    }
+    for (col, ddl) in [
+        ("gdrive_client_id", "ALTER TABLE users ADD COLUMN gdrive_client_id TEXT NOT NULL DEFAULT ''"),
+        ("gdrive_client_secret", "ALTER TABLE users ADD COLUMN gdrive_client_secret TEXT NOT NULL DEFAULT ''"),
+        ("gdrive_shared_folder_id", "ALTER TABLE users ADD COLUMN gdrive_shared_folder_id TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !existing_cols.contains(col) {
+            let _ = conn.execute(ddl, []);
+        }
+    }
     Ok(())
 }
 
@@ -211,17 +252,10 @@ pub fn default_modules_for_role(role: &str) -> Vec<String> {
     }
 }
 
-pub fn compute_effective_modules(role: &str, allowed_modules: &[String]) -> Vec<String> {
-    let clean = sanitize_modules(allowed_modules);
-    if role == "viewer" {
-        let forbidden: HashSet<&str> = VIEWER_FORBIDDEN_MODULES.iter().copied().collect();
-        clean
-            .into_iter()
-            .filter(|m| !forbidden.contains(m.as_str()))
-            .collect()
-    } else {
-        clean
-    }
+/// Returns the sanitized F1–F10 module list exactly as granted by the Admin
+/// (defaults restrict Viewers to F1/F2/F3/F6/F9, but Admin can override any module).
+pub fn compute_effective_modules(_role: &str, allowed_modules: &[String]) -> Vec<String> {
+    sanitize_modules(allowed_modules)
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -280,6 +314,9 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuthUser> {
     let active_i: i64 = row.get(4)?;
     let created_at: String = row.get(5)?;
     let updated_at: String = row.get(6)?;
+    let gdrive_client_id: String = row.get(7).unwrap_or_default();
+    let gdrive_client_secret: String = row.get(8).unwrap_or_default();
+    let gdrive_shared_folder_id: String = row.get(9).unwrap_or_default();
     let parsed_mods: Vec<String> = serde_json::from_str(&mods_json).unwrap_or_else(|_| {
         default_modules_for_role(&role)
     });
@@ -294,7 +331,80 @@ fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuthUser> {
         active: active_i != 0,
         created_at,
         updated_at,
+        gdrive_client_id,
+        has_gdrive_client_secret: !gdrive_client_secret.trim().is_empty(),
+        gdrive_shared_folder_id,
     })
+}
+
+pub fn get_user_gdrive_seed(
+    conn: &Connection,
+    user_id: &str,
+) -> Option<(String, String, String)> {
+    conn.query_row(
+        "SELECT gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id
+         FROM users WHERE user_id = ?1",
+        params![user_id.trim()],
+        |r| {
+            Ok((
+                r.get::<_, String>(0).unwrap_or_default(),
+                r.get::<_, String>(1).unwrap_or_default(),
+                r.get::<_, String>(2).unwrap_or_default(),
+            ))
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Applies optional OAuth credentials stored on the user row into local `gdrive_config.json`
+/// so users don't have to manually type Client ID / Secret / Shared Folder ID on every device.
+pub fn apply_user_gdrive_seed(
+    base_data_dir: &std::path::Path,
+    role: &str,
+    seed: &(String, String, String),
+) {
+    let cid = seed.0.trim();
+    let csec = seed.1.trim();
+    let shared = crate::gdrive::extract_folder_id(&seed.2);
+    if cid.is_empty() && csec.is_empty() && shared.is_empty() {
+        return;
+    }
+    let mut cfg = crate::gdrive::load_config(base_data_dir);
+    let mut changed = false;
+
+    if !cid.is_empty() && cfg.client_id.trim() != cid {
+        cfg.client_id = cid.to_string();
+        cfg.access_token.clear();
+        cfg.refresh_token.clear();
+        cfg.token_expires_at = 0;
+        changed = true;
+    }
+    if !csec.is_empty() && cfg.client_secret.trim() != csec {
+        cfg.client_secret = csec.to_string();
+        changed = true;
+    }
+    if !shared.is_empty() && cfg.shared_folder_id.trim() != shared {
+        cfg.shared_folder_id = shared;
+        changed = true;
+    }
+    if role == "viewer" {
+        if cfg.scope != "drive.readonly" {
+            cfg.scope = "drive.readonly".to_string();
+            cfg.access_token.clear();
+            cfg.refresh_token.clear();
+            cfg.token_expires_at = 0;
+            changed = true;
+        }
+        if cfg.auto_backup_on_change {
+            cfg.auto_backup_on_change = false;
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = crate::gdrive::save_config(base_data_dir, &cfg);
+    }
 }
 
 pub fn count_users(conn: &Connection) -> Result<usize, String> {
@@ -324,7 +434,8 @@ pub fn record_auth_audit(conn: &Connection, event_type: &str, entity_key: &str, 
 
 pub fn get_user(conn: &Connection, user_id: &str) -> Result<Option<AuthUser>, String> {
     conn.query_row(
-        "SELECT user_id, display_name, role, allowed_modules, active, created_at, updated_at
+        "SELECT user_id, display_name, role, allowed_modules, active, created_at, updated_at,
+                gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id
          FROM users WHERE user_id = ?1",
         params![user_id.trim()],
         row_to_user,
@@ -336,7 +447,8 @@ pub fn get_user(conn: &Connection, user_id: &str) -> Result<Option<AuthUser>, St
 pub fn list_users(conn: &Connection) -> Result<Vec<AuthUser>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT user_id, display_name, role, allowed_modules, active, created_at, updated_at
+            "SELECT user_id, display_name, role, allowed_modules, active, created_at, updated_at,
+                    gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id
              FROM users
              ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END, LOWER(user_id) ASC",
         )
@@ -395,10 +507,16 @@ pub fn create_user(
         .unwrap_or_else(|| default_modules_for_role(role));
     let mods = compute_effective_modules(role, &raw_mods);
     let mods_json = serde_json::to_string(&mods).map_err(|e| e.to_string())?;
+    let gd_cid = req.gdrive_client_id.as_deref().unwrap_or("").trim().to_string();
+    let gd_sec = req.gdrive_client_secret.as_deref().unwrap_or("").trim().to_string();
+    let gd_folder = crate::gdrive::extract_folder_id(
+        req.gdrive_shared_folder_id.as_deref().unwrap_or(""),
+    );
     conn.execute(
-        "INSERT INTO users (user_id, display_name, password_hash, role, allowed_modules, active)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1)",
-        params![user_id, display_name, hash, role, mods_json],
+        "INSERT INTO users (user_id, display_name, password_hash, role, allowed_modules, active,
+                            gdrive_client_id, gdrive_client_secret, gdrive_shared_folder_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8)",
+        params![user_id, display_name, hash, role, mods_json, gd_cid, gd_sec, gd_folder],
     )
     .map_err(|e| format!("Failed creating user: {}", e))?;
     record_auth_audit(
@@ -418,6 +536,7 @@ pub fn update_user(
 ) -> Result<AuthUser, String> {
     let existing = get_user(conn, target_id)?
         .ok_or_else(|| format!("User '{}' not found.", target_id))?;
+    let existing_seed = get_user_gdrive_seed(conn, &existing.user_id).unwrap_or_default();
 
     let new_role = match req.role.as_deref() {
         Some(r) => normalize_role(r)?.to_string(),
@@ -434,6 +553,18 @@ pub fn update_user(
         .clone()
         .unwrap_or_else(|| existing.allowed_modules.clone());
     let new_mods = compute_effective_modules(&new_role, &raw_mods);
+    let new_gd_cid = match req.gdrive_client_id.as_deref() {
+        Some(v) => v.trim().to_string(),
+        None => existing_seed.0,
+    };
+    let new_gd_sec = match req.gdrive_client_secret.as_deref() {
+        Some(v) => v.trim().to_string(),
+        None => existing_seed.1,
+    };
+    let new_gd_folder = match req.gdrive_shared_folder_id.as_deref() {
+        Some(v) => crate::gdrive::extract_folder_id(v),
+        None => existing_seed.2,
+    };
 
     // Guard against removing the last active admin or locking out admin settings (F9).
     let was_active_admin = existing.role == "admin" && existing.active;
@@ -454,13 +585,19 @@ pub fn update_user(
              role = ?2,
              allowed_modules = ?3,
              active = ?4,
+             gdrive_client_id = ?5,
+             gdrive_client_secret = ?6,
+             gdrive_shared_folder_id = ?7,
              updated_at = datetime('now', 'localtime')
-         WHERE user_id = ?5",
+         WHERE user_id = ?8",
         params![
             new_display_name,
             new_role,
             mods_json,
             if new_active { 1 } else { 0 },
+            new_gd_cid,
+            new_gd_sec,
+            new_gd_folder,
             existing.user_id
         ],
     )
@@ -697,7 +834,7 @@ mod tests {
         )
         .is_err());
 
-        // Creating viewer with forbidden modules F4/F5/F7/F8/F10 strips them automatically
+        // Default viewer (no explicit allowed_modules) restricts F4/F5/F7/F8/F10
         let viewer = create_user(
             &conn,
             &CreateUserRequest {
@@ -705,17 +842,42 @@ mod tests {
                 display_name: "Viewer".into(),
                 password: "viewerpass".into(),
                 role: "viewer".into(),
-                allowed_modules: Some(ALL_MODULES.iter().map(|s| s.to_string()).collect()),
+                allowed_modules: None,
+                gdrive_client_id: Some("123.apps.googleusercontent.com".into()),
+                gdrive_client_secret: Some("MY_SECRET".into()),
+                gdrive_shared_folder_id: Some("https://drive.google.com/drive/folders/FOLDER99?usp=sharing".into()),
             },
             "admin1",
         )
         .unwrap();
         assert_eq!(viewer.effective_modules, vec!["F1", "F2", "F3", "F6", "F9"]);
-        assert!(!viewer.has_module("F4"));
         assert!(!viewer.has_module("F5"));
-        assert!(!viewer.has_module("F7"));
-        assert!(!viewer.has_module("F8"));
-        assert!(!viewer.has_module("F10"));
+        assert_eq!(viewer.gdrive_client_id, "123.apps.googleusercontent.com");
+        assert!(viewer.has_gdrive_client_secret);
+        assert_eq!(viewer.gdrive_shared_folder_id, "FOLDER99");
+        let v_json = serde_json::to_string(&viewer).unwrap();
+        assert!(!v_json.contains("MY_SECRET"));
+
+        // Admin can explicitly grant F5 (Bill Register) to viewer or revoke F2
+        let viewer_granted = update_user(
+            &conn,
+            "view1",
+            &UpdateUserRequest {
+                display_name: None,
+                role: None,
+                allowed_modules: Some(vec!["F1".into(), "F5".into(), "F6".into()]),
+                active: None,
+                gdrive_client_id: None,
+                gdrive_client_secret: None,
+                gdrive_shared_folder_id: None,
+            },
+            "admin1",
+        )
+        .unwrap();
+        assert_eq!(viewer_granted.effective_modules, vec!["F1", "F5", "F6"]);
+        assert!(viewer_granted.has_module("F5"));
+        assert!(!viewer_granted.has_module("F2"));
+        assert!(viewer_granted.has_gdrive_client_secret);
 
         // Operator can have custom subset of modules
         let op = create_user(
@@ -726,6 +888,9 @@ mod tests {
                 password: "oppassword".into(),
                 role: "operator".into(),
                 allowed_modules: Some(vec!["F1".into(), "F4".into(), "F5".into()]),
+                gdrive_client_id: None,
+                gdrive_client_secret: None,
+                gdrive_shared_folder_id: None,
             },
             "admin1",
         )
@@ -742,6 +907,9 @@ mod tests {
                 role: Some("operator".into()),
                 allowed_modules: None,
                 active: None,
+                gdrive_client_id: None,
+                gdrive_client_secret: None,
+                gdrive_shared_folder_id: None,
             },
             "admin1"
         )

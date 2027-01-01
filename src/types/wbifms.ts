@@ -418,6 +418,9 @@ export interface AuthUser {
   active: boolean;
   created_at: string;
   updated_at: string;
+  gdrive_client_id?: string;
+  has_gdrive_client_secret?: boolean;
+  gdrive_shared_folder_id?: string;
 }
 
 export interface AuthStatusResponse {

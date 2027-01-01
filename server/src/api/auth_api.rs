@@ -81,10 +81,10 @@ fn check_permission(user: &AuthUser, method: &Method, path: &str) -> Result<(), 
         Method::POST | Method::PUT | Method::DELETE | Method::PATCH
     );
 
-    // Explicit Viewer hard locks (Bill Register + hidden modules + no uploads/edits)
+    // Viewer hard locks: NO edits/deletes/uploads, but view/export modules follow Admin-assigned F1-F10!
     if user.is_viewer() {
-        // Never allow Bill Register or its exports/details/history/sanction downloads for Viewers
-        if path == "/api/export/bill-register"
+        // Bill Register (F5) exports/details: allowed only if Admin explicitly granted F5
+        if (path == "/api/export/bill-register"
             || path == "/api/export/filtered/bill-register"
             || path == "/api/export/vbgramg-bills"
             || path == "/api/bills/file-movement-zip"
@@ -92,23 +92,26 @@ fn check_permission(user: &AuthUser, method: &Method, path: &str) -> Result<(), 
             || path == "/api/bills/detail"
             || path == "/api/bills/sanction-pdf"
             || path == "/api/bills/sanction-pdf/batch"
-            || (path.starts_with("/api/bills/") && path.contains("/history"))
+            || (path.starts_with("/api/bills/") && path.contains("/history")))
+            && !user.has_module("F5")
         {
             return Err(forbidden(
-                "Viewers are not permitted to open or download the Bill Register.",
+                "Viewers are not permitted to open or download the Bill Register unless granted F5 by Admin.",
             ));
         }
 
-        // Hidden modules for Viewers (F4 New Bill Entry, F5 Bill Register, F7 HOA Master, F8 EB-02, F10 Vendors)
-        if path == "/api/hoas"
-            || path == "/api/vendors"
-            || path.starts_with("/api/vendors/")
-            || path.starts_with("/api/bills/eb02/")
-            || path.starts_with("/api/templates/excel/")
-        {
-            return Err(forbidden(
-                "This module is restricted for Viewer accounts.",
-            ));
+        // Hidden-by-default modules: allowed read-only only if Admin explicitly granted them
+        if path == "/api/hoas" && !user.has_module("F7") {
+            return Err(forbidden("Module F7 (HOA Master) is not enabled for your account."));
+        }
+        if (path == "/api/vendors" || path.starts_with("/api/vendors/")) && !user.has_module("F10") {
+            return Err(forbidden("Module F10 (Vendors Directory) is not enabled for your account."));
+        }
+        if path.starts_with("/api/bills/eb02/") && !user.has_module("F8") {
+            return Err(forbidden("Module F8 (EB-02 Scanner) is not enabled for your account."));
+        }
+        if path.starts_with("/api/templates/excel/") && !user.has_module("F4") {
+            return Err(forbidden("Module F4 (New Bill Entry) is not enabled for your account."));
         }
 
         // Never allow Google Drive backup upload for Viewers
@@ -128,6 +131,19 @@ fn check_permission(user: &AuthUser, method: &Method, path: &str) -> Result<(), 
 
         // Allow Viewer to connect/fetch/restore/disconnect Drive in Read-Only mode or export permitted reports
         if is_mutation {
+            let is_f5_readonly_post = *method == Method::POST
+                && user.has_module("F5")
+                && matches!(
+                    path,
+                    "/api/export/filtered/bill-register"
+                        | "/api/export/vbgramg-bills"
+                        | "/api/bills/file-movement-zip"
+                        | "/api/bills/sanction-pdf"
+                        | "/api/bills/sanction-pdf/batch"
+                );
+            if is_f5_readonly_post {
+                return Ok(());
+            }
             if *method == Method::POST && is_viewer_allowed_post(path) {
                 if path.starts_with("/api/gdrive/") && !user.has_module("F9") {
                     return Err(forbidden("Module F9 (Settings) is not granted for your account."));
@@ -358,11 +374,17 @@ pub(super) async fn auth_login_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    let user = run_db(state, move |conn, _| {
-        authenticate(conn, &req.user_id, &req.password)
-            .map_err(|e| (StatusCode::UNAUTHORIZED, e))
+    let base_dir = state.base_data_dir.clone();
+    let (user, seed) = run_db(state, move |conn, _| {
+        let u = authenticate(conn, &req.user_id, &req.password)
+            .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
+        let s = crate::auth::get_user_gdrive_seed(conn, &u.user_id);
+        Ok((u, s))
     })
     .await?;
+    if let Some(ref s) = seed {
+        crate::auth::apply_user_gdrive_seed(&base_dir, &user.role, s);
+    }
     let token = create_session(&user.user_id);
     let body = serde_json::to_vec(&serde_json::json!({ "user": user }))
         .map_err(|e| internal_err(e.to_string()))?;
@@ -671,6 +693,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(o_vendors.status(), StatusCode::FORBIDDEN);
+
+        // Admin grants F5 (Bill Register) to viewer_t -> viewer can now export Bill Register read-only!
+        let grant_f5 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/users/viewer_t")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::COOKIE, &admin_cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"allowed_modules":["F1","F2","F3","F5","F6","F9"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grant_f5.status(), StatusCode::OK);
+
+        let v_bill_reg_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/export/bill-register")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::COOKIE, &viewer_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v_bill_reg_ok.status(), StatusCode::OK);
+
+        let v_still_no_upload = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/gdrive/backup")
+                    .header(header::HOST, "127.0.0.1:18475")
+                    .header(header::COOKIE, &viewer_cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v_still_no_upload.status(), StatusCode::FORBIDDEN);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

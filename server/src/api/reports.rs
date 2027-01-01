@@ -456,12 +456,12 @@ pub(super) async fn export_dynamic_report_pdf(
     user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<ReportPdfRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+    if user.as_ref().map(|u| u.is_viewer() && !u.has_module("F5")).unwrap_or(false)
         && is_bill_register_export(&req.filename_prefix, &req.title)
     {
         return Err((
             StatusCode::FORBIDDEN,
-            "Viewers are not permitted to download the Bill Register.".into(),
+            "Viewers are not permitted to download the Bill Register unless granted F5 by Admin.".into(),
         ));
     }
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
@@ -481,12 +481,12 @@ pub(super) async fn export_dynamic_report_excel(
     user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<ReportExcelRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+    if user.as_ref().map(|u| u.is_viewer() && !u.has_module("F5")).unwrap_or(false)
         && is_bill_register_export(&req.filename_prefix, &req.title)
     {
         return Err((
             StatusCode::FORBIDDEN,
-            "Viewers are not permitted to download the Bill Register.".into(),
+            "Viewers are not permitted to download the Bill Register unless granted F5 by Admin.".into(),
         ));
     }
     let office_name = get_office_name(state).await?;
@@ -508,12 +508,12 @@ pub(super) async fn export_multi_section_pdf_handler(
     user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<MultiSectionReportRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+    if user.as_ref().map(|u| u.is_viewer() && !u.has_module("F5")).unwrap_or(false)
         && is_bill_register_export(&req.filename_prefix, &req.title)
     {
         return Err((
             StatusCode::FORBIDDEN,
-            "Viewers are not permitted to download the Bill Register.".into(),
+            "Viewers are not permitted to download the Bill Register unless granted F5 by Admin.".into(),
         ));
     }
     let settings = run_db(state, |conn, _| db::get_settings(conn).map_err(db_err)).await?;
@@ -533,12 +533,12 @@ pub(super) async fn export_multi_sheet_excel_handler(
     user: Option<axum::Extension<crate::auth::AuthUser>>,
     Json(req): Json<MultiSectionReportRequest>,
 ) -> Result<Response, (StatusCode, String)> {
-    if user.as_ref().map(|u| u.is_viewer()).unwrap_or(false)
+    if user.as_ref().map(|u| u.is_viewer() && !u.has_module("F5")).unwrap_or(false)
         && is_bill_register_export(&req.filename_prefix, &req.title)
     {
         return Err((
             StatusCode::FORBIDDEN,
-            "Viewers are not permitted to download the Bill Register.".into(),
+            "Viewers are not permitted to download the Bill Register unless granted F5 by Admin.".into(),
         ));
     }
     let office_name = get_office_name(state).await?;

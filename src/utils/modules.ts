@@ -36,7 +36,6 @@ export function tabToModuleCode(tab: NavTab): ModuleCode | null {
 
 export function canAccessModule(user: AuthUser | null | undefined, code: ModuleCode): boolean {
   if (!user) return false;
-  if (user.role === "viewer" && VIEWER_FORBIDDEN_MODULES.includes(code)) return false;
   const eff = user.effective_modules ?? user.allowed_modules ?? [];
   return eff.includes(code);
 }

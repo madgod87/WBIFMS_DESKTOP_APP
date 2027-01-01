@@ -210,6 +210,26 @@ fn wrap_text(text: &str, max_width: f64, font_size: f64, font: Font) -> Vec<Stri
     lines
 }
 
+#[derive(Clone, Copy)]
+struct Rgb(f64, f64, f64);
+
+const COL_INK_DARK: Rgb = Rgb(0.059, 0.090, 0.165);      // #0F172A
+const COL_ROYAL_NAVY: Rgb = Rgb(0.118, 0.227, 0.541);    // #1E3A8A
+const COL_INDIGO: Rgb = Rgb(0.263, 0.220, 0.792);        // #4338CA
+const COL_VIOLET: Rgb = Rgb(0.486, 0.227, 0.929);        // #7C3AED
+const COL_TEAL_DARK: Rgb = Rgb(0.059, 0.463, 0.431);     // #0F766E
+const COL_CYAN: Rgb = Rgb(0.024, 0.714, 0.831);          // #06B6D4
+const COL_CYAN_LIGHT: Rgb = Rgb(0.647, 0.953, 0.988);    // #A5F3FC
+const COL_EMERALD: Rgb = Rgb(0.016, 0.471, 0.341);       // #047857
+const COL_AMBER: Rgb = Rgb(0.706, 0.325, 0.035);         // #B45309
+const COL_ROSE: Rgb = Rgb(0.745, 0.071, 0.235);          // #BE123C
+const COL_SLATE_MUTED: Rgb = Rgb(0.278, 0.333, 0.412);   // #475569
+const COL_SLATE_LIGHT: Rgb = Rgb(0.886, 0.910, 0.941);   // #E2E8F0
+const COL_BORDER_SOFT: Rgb = Rgb(0.796, 0.835, 0.882);   // #CBD5E1
+const COL_ZEBRA_TINT: Rgb = Rgb(0.973, 0.980, 0.988);    // #F8FAFC
+const COL_TOTAL_TINT: Rgb = Rgb(0.933, 0.949, 1.000);    // #EEF2FF
+const COL_WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
+
 struct PdfDoc {
     page_w: f64,
     page_h: f64,
@@ -220,18 +240,19 @@ struct PdfDoc {
     pages: Vec<String>,
     current: String,
     footer_left: String,
+    modern: bool,
 }
 
 impl PdfDoc {
-    fn new(landscape: bool, footer_left: String) -> Self {
+    fn new(landscape: bool, footer_left: String, modern: bool) -> Self {
         let (page_w, page_h) = if landscape {
             (A4_PORTRAIT_H, A4_PORTRAIT_W)
         } else {
             (A4_PORTRAIT_W, A4_PORTRAIT_H)
         };
         let margin_x = 24.0;
-        let margin_top = 28.0;
-        let margin_bottom = 34.0;
+        let margin_top = 26.0;
+        let margin_bottom = 36.0;
         Self {
             page_w,
             page_h,
@@ -242,6 +263,7 @@ impl PdfDoc {
             pages: Vec::new(),
             current: String::new(),
             footer_left,
+            modern,
         }
     }
 
@@ -265,6 +287,21 @@ impl PdfDoc {
         }
     }
 
+    fn draw_text_rgb(&mut self, x: f64, y: f64, size: f64, font: Font, color: Rgb, text: &str) {
+        let escaped = sanitize_pdf_text(text).replace('\n', " ");
+        self.current.push_str(&format!(
+            "q {:.3} {:.3} {:.3} rg BT {} {:.2} Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+            color.0,
+            color.1,
+            color.2,
+            font.key(),
+            size,
+            x,
+            y,
+            escaped
+        ));
+    }
+
     fn draw_text(&mut self, x: f64, y: f64, size: f64, font: Font, text: &str) {
         let escaped = sanitize_pdf_text(text).replace('\n', " ");
         self.current.push_str(&format!(
@@ -275,6 +312,26 @@ impl PdfDoc {
             y,
             escaped
         ));
+    }
+
+    fn draw_text_aligned_rgb(
+        &mut self,
+        x: f64,
+        w: f64,
+        y: f64,
+        size: f64,
+        font: Font,
+        align: Align,
+        color: Rgb,
+        text: &str,
+    ) {
+        let tw = measure_text(text, size, font);
+        let draw_x = match align {
+            Align::Left => x,
+            Align::Center => x + ((w - tw) / 2.0).max(0.0),
+            Align::Right => x + (w - tw).max(0.0),
+        };
+        self.draw_text_rgb(draw_x, y, size, font, color, text);
     }
 
     fn draw_text_aligned(
@@ -318,6 +375,151 @@ impl PdfDoc {
         }
     }
 
+    fn draw_rect_rgb(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        stroke_w: f64,
+        stroke_col: Option<Rgb>,
+        fill_col: Option<Rgb>,
+    ) {
+        if let Some(f) = fill_col {
+            self.current.push_str(&format!(
+                "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                f.0, f.1, f.2, x, y, w, h
+            ));
+        }
+        if stroke_w > 0.0 {
+            let s = stroke_col.unwrap_or(Rgb(0.0, 0.0, 0.0));
+            self.current.push_str(&format!(
+                "q {:.3} {:.3} {:.3} RG {:.2} w {:.2} {:.2} {:.2} {:.2} re S Q\n",
+                s.0, s.1, s.2, stroke_w, x, y, w, h
+            ));
+        }
+    }
+
+    fn draw_modern_hero(&mut self, office_name: &str, title: &str, subtitle: &str) {
+        let cw = self.content_w();
+        let x0 = self.margin_x;
+        let has_office = !office_name.trim().is_empty();
+        let has_sub = !subtitle.trim().is_empty();
+        let sub_lines = if has_sub {
+            wrap_text(subtitle.trim(), cw - 135.0, 7.6, Font::Regular)
+        } else {
+            Vec::new()
+        };
+        let banner_h = 26.0
+            + if has_office { 12.0 } else { 0.0 }
+            + if has_sub { (sub_lines.len() as f64) * 10.0 + 4.0 } else { 0.0 };
+        let top_y = self.y;
+        let bot_y = top_y - banner_h;
+
+        // Multi-band gradient-like backdrop (#0F172A -> #1E3A8A -> #0F766E)
+        let bands = 10;
+        let bw = cw / bands as f64;
+        for b in 0..bands {
+            let t = b as f64 / (bands - 1) as f64;
+            let (r, g, bl) = if t < 0.55 {
+                let u = t / 0.55;
+                (
+                    COL_INK_DARK.0 + (COL_ROYAL_NAVY.0 - COL_INK_DARK.0) * u,
+                    COL_INK_DARK.1 + (COL_ROYAL_NAVY.1 - COL_INK_DARK.1) * u,
+                    COL_INK_DARK.2 + (COL_ROYAL_NAVY.2 - COL_INK_DARK.2) * u,
+                )
+            } else {
+                let u = (t - 0.55) / 0.45;
+                (
+                    COL_ROYAL_NAVY.0 + (COL_TEAL_DARK.0 - COL_ROYAL_NAVY.0) * u,
+                    COL_ROYAL_NAVY.1 + (COL_TEAL_DARK.1 - COL_ROYAL_NAVY.1) * u,
+                    COL_ROYAL_NAVY.2 + (COL_TEAL_DARK.2 - COL_ROYAL_NAVY.2) * u,
+                )
+            };
+            self.draw_rect_rgb(x0 + b as f64 * bw, bot_y, bw + 0.5, banner_h, 0.0, None, Some(Rgb(r, g, bl)));
+        }
+
+        // Bottom rainbow accent stripe
+        let s_w = cw / 3.0;
+        self.draw_rect_rgb(x0, bot_y, s_w + 0.3, 2.8, 0.0, None, Some(COL_CYAN));
+        self.draw_rect_rgb(x0 + s_w, bot_y, s_w + 0.3, 2.8, 0.0, None, Some(COL_VIOLET));
+        self.draw_rect_rgb(x0 + 2.0 * s_w, bot_y, s_w, 2.8, 0.0, None, Some(COL_AMBER));
+
+        // Right-side snapshot badge
+        let badge_w = 104.0;
+        let badge_h = 26.0;
+        let bx = x0 + cw - badge_w - 10.0;
+        let by = bot_y + (banner_h - badge_h) / 2.0;
+        self.draw_rect_rgb(bx, by, badge_w, badge_h, 0.6, Some(COL_CYAN), Some(COL_INK_DARK));
+        self.draw_text_aligned_rgb(bx, badge_w, by + 15.5, 5.8, Font::Bold, Align::Center, COL_CYAN_LIGHT, "DESIGNER REPORT");
+        let stamp = chrono::Local::now().format("%d/%m/%Y").to_string();
+        self.draw_text_aligned_rgb(bx, badge_w, by + 6.5, 7.2, Font::Bold, Align::Center, COL_WHITE, &stamp);
+
+        let mut ty = top_y - 10.0;
+        if has_office {
+            self.draw_text_rgb(
+                x0 + 12.0,
+                ty,
+                6.8,
+                Font::Bold,
+                COL_CYAN_LIGHT,
+                &office_name.trim().to_ascii_uppercase(),
+            );
+            ty -= 13.0;
+        } else {
+            ty -= 2.0;
+        }
+        self.draw_text_rgb(x0 + 12.0, ty, 12.5, Font::Bold, COL_WHITE, title.trim());
+        ty -= 11.0;
+        for line in sub_lines {
+            self.draw_text_rgb(x0 + 12.0, ty, 7.5, Font::Regular, COL_SLATE_LIGHT, &line);
+            ty -= 9.5;
+        }
+
+        self.y = bot_y - 8.0;
+    }
+
+    fn draw_modern_kpis(&mut self, kpis: &[crate::models::ReportKpiItem]) {
+        if kpis.is_empty() {
+            return;
+        }
+        let palette = [COL_INDIGO, COL_EMERALD, COL_CYAN, COL_AMBER, COL_VIOLET, COL_ROSE];
+        let gap = 6.0;
+        let count = kpis.len();
+        let card_w = (self.content_w() - gap * (count.saturating_sub(1) as f64)) / count as f64;
+        let card_h = 34.0;
+        self.ensure_space(card_h + 6.0);
+        let bot_y = self.y - card_h;
+        let mut x = self.margin_x;
+        for (i, k) in kpis.iter().enumerate() {
+            let accent = palette[i % palette.len()];
+            self.draw_rect_rgb(x, bot_y, card_w, card_h, 0.55, Some(COL_BORDER_SOFT), Some(COL_WHITE));
+            self.draw_rect_rgb(x, bot_y, 3.2, card_h, 0.0, None, Some(accent));
+            self.draw_text_rgb(x + 7.0, bot_y + card_h - 10.0, 5.8, Font::Bold, COL_SLATE_MUTED, &k.label.to_ascii_uppercase());
+            self.draw_text_rgb(x + 7.0, bot_y + card_h - 22.0, 9.2, Font::Bold, accent, &k.value);
+            if !k.sub.trim().is_empty() {
+                self.draw_text_rgb(x + 7.0, bot_y + 4.5, 5.6, Font::Regular, COL_SLATE_MUTED, k.sub.trim());
+            }
+            x += card_w + gap;
+        }
+        self.y = bot_y - 8.0;
+    }
+
+    fn draw_modern_section_header(&mut self, idx: usize, title: &str, subtitle: &str) {
+        let accents = [COL_ROYAL_NAVY, COL_EMERALD, COL_VIOLET, COL_AMBER];
+        let accent = accents[idx % accents.len()];
+        let h = if subtitle.trim().is_empty() { 18.0 } else { 25.0 };
+        self.ensure_space(h + 24.0);
+        let bot_y = self.y - h;
+        self.draw_rect_rgb(self.margin_x, bot_y, self.content_w(), h, 0.4, Some(COL_BORDER_SOFT), Some(COL_ZEBRA_TINT));
+        self.draw_rect_rgb(self.margin_x, bot_y, 3.6, h, 0.0, None, Some(accent));
+        self.draw_text_rgb(self.margin_x + 8.0, self.y - 11.5, 8.8, Font::Bold, accent, title);
+        if !subtitle.trim().is_empty() {
+            self.draw_text_rgb(self.margin_x + 8.0, bot_y + 4.5, 6.8, Font::Regular, COL_SLATE_MUTED, subtitle.trim());
+        }
+        self.y = bot_y - 4.0;
+    }
+
     fn draw_paragraph(&mut self, text: &str, size: f64, font: Font, align: Align, line_gap: f64) {
         let lines = wrap_text(text, self.content_w(), size, font);
         let lh = size + line_gap;
@@ -348,7 +550,7 @@ impl PdfDoc {
         };
         let line_h = font_size + 2.2;
         let pad_x = 3.0;
-        let pad_y = 3.0;
+        let pad_y = 3.2;
 
         let total_weight: f64 = columns
             .iter()
@@ -362,7 +564,11 @@ impl PdfDoc {
             })
             .collect();
 
-        let render_row = |doc: &mut PdfDoc, cells: &[String], font: Font, fill: Option<f64>| {
+        let render_row = |doc: &mut PdfDoc,
+                          cells: &[String],
+                          font: Font,
+                          row_kind: u8| {
+            // row_kind: 0=body even, 1=body odd (zebra), 2=header, 3=total
             let wrapped: Vec<Vec<String>> = (0..col_count)
                 .map(|i| {
                     let raw = cells.get(i).map(|s| s.as_str()).unwrap_or("");
@@ -377,19 +583,50 @@ impl PdfDoc {
             let mut x = doc.margin_x;
             for i in 0..col_count {
                 let w = col_widths[i];
-                doc.draw_rect(x, bot_y, w, row_h, 0.45, fill);
+                let text_col = if doc.modern {
+                    let (fill, stroke, sw, tc) = match row_kind {
+                        2 => (Some(COL_ROYAL_NAVY), Some(COL_ROYAL_NAVY), 0.4, COL_WHITE),
+                        3 => (Some(COL_TOTAL_TINT), Some(COL_ROYAL_NAVY), 0.55, COL_INK_DARK),
+                        1 => (Some(COL_ZEBRA_TINT), Some(COL_BORDER_SOFT), 0.38, COL_INK_DARK),
+                        _ => (Some(COL_WHITE), Some(COL_BORDER_SOFT), 0.38, COL_INK_DARK),
+                    };
+                    doc.draw_rect_rgb(x, bot_y, w, row_h, sw, stroke, fill);
+                    tc
+                } else {
+                    let fill_g = match row_kind {
+                        2 => Some(0.92),
+                        3 => Some(0.94),
+                        1 => Some(0.97),
+                        _ => None,
+                    };
+                    doc.draw_rect(x, bot_y, w, row_h, 0.45, fill_g);
+                    Rgb(0.0, 0.0, 0.0)
+                };
                 let align = Align::from_str(&columns[i].align);
                 let mut text_y = top_y - pad_y - font_size;
                 for line in &wrapped[i] {
-                    doc.draw_text_aligned(
-                        x + pad_x,
-                        (w - 2.0 * pad_x).max(4.0),
-                        text_y,
-                        font_size,
-                        font,
-                        align,
-                        line,
-                    );
+                    if doc.modern {
+                        doc.draw_text_aligned_rgb(
+                            x + pad_x,
+                            (w - 2.0 * pad_x).max(4.0),
+                            text_y,
+                            font_size,
+                            font,
+                            align,
+                            text_col,
+                            line,
+                        );
+                    } else {
+                        doc.draw_text_aligned(
+                            x + pad_x,
+                            (w - 2.0 * pad_x).max(4.0),
+                            text_y,
+                            font_size,
+                            font,
+                            align,
+                            line,
+                        );
+                    }
                     text_y -= line_h;
                 }
                 x += w;
@@ -414,16 +651,15 @@ impl PdfDoc {
         if self.y - hdr_h < self.min_y() {
             self.new_page();
         }
-        render_row(self, &header_labels, Font::Bold, Some(0.92));
+        render_row(self, &header_labels, Font::Bold, 2);
 
         for (r_idx, row) in rows.iter().enumerate() {
             let rh = estimate_row_h(row, Font::Regular);
             if self.y - rh < self.min_y() {
                 self.new_page();
-                render_row(self, &header_labels, Font::Bold, Some(0.92));
+                render_row(self, &header_labels, Font::Bold, 2);
             }
-            let zebra = if r_idx % 2 == 1 { Some(0.97) } else { None };
-            render_row(self, row, Font::Regular, zebra);
+            render_row(self, row, Font::Regular, if r_idx % 2 == 1 { 1 } else { 0 });
         }
 
         if let Some(tot) = totals {
@@ -431,9 +667,9 @@ impl PdfDoc {
                 let th = estimate_row_h(tot, Font::Bold);
                 if self.y - th < self.min_y() {
                     self.new_page();
-                    render_row(self, &header_labels, Font::Bold, Some(0.92));
+                    render_row(self, &header_labels, Font::Bold, 2);
                 }
-                render_row(self, tot, Font::Bold, Some(0.94));
+                render_row(self, tot, Font::Bold, 3);
             }
         }
     }
@@ -448,14 +684,31 @@ impl PdfDoc {
         // Stamp footer onto every page
         let w = self.page_w;
         let mx = self.margin_x;
+        let cw = w - 2.0 * mx;
         let footer_left = self.footer_left;
+        let modern = self.modern;
         for (idx, content) in self.pages.iter_mut().enumerate() {
-            let line_y = 24.0;
+            let line_y = 25.0;
             let text_y = 12.0;
-            content.push_str(&format!(
-                "0.40 w {:.2} {:.2} m {:.2} {:.2} l S\n",
-                mx, line_y, w - mx, line_y
-            ));
+            if modern {
+                let seg = cw / 4.0;
+                for (si, col) in [COL_CYAN, COL_INDIGO, COL_VIOLET, COL_EMERALD].iter().enumerate() {
+                    content.push_str(&format!(
+                        "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} 1.80 re f Q\n",
+                        col.0,
+                        col.1,
+                        col.2,
+                        mx + si as f64 * seg,
+                        line_y,
+                        seg + 0.3
+                    ));
+                }
+            } else {
+                content.push_str(&format!(
+                    "0.40 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                    mx, line_y, w - mx, line_y
+                ));
+            }
             let text_x = if let Some(l) = logo {
                 let logo_h = 12.0;
                 let logo_w = logo_h * (l.width as f64 / l.height as f64);
@@ -469,18 +722,41 @@ impl PdfDoc {
                 mx
             };
             let left_safe = sanitize_pdf_text(&footer_left);
-            content.push_str(&format!(
-                "BT /F1 7.20 Tf {:.2} {:.2} Td ({}) Tj ET\n",
-                text_x, text_y, left_safe
-            ));
-            let right_str = format!("Page {} of {}", idx + 1, total_pages);
-            let rw = measure_text(&right_str, 7.5, Font::Regular);
-            content.push_str(&format!(
-                "BT /F1 7.50 Tf {:.2} {:.2} Td ({}) Tj ET\n",
-                w - mx - rw,
-                text_y,
-                right_str
-            ));
+            if modern {
+                content.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg BT /F1 7.00 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                    COL_SLATE_MUTED.0, COL_SLATE_MUTED.1, COL_SLATE_MUTED.2, text_x, text_y, left_safe
+                ));
+                let right_str = format!("Page {} of {}", idx + 1, total_pages);
+                let rw = measure_text(&right_str, 7.0, Font::Bold);
+                let pill_w = rw + 12.0;
+                let pill_h = 13.0;
+                let px = w - mx - pill_w;
+                let py = 8.5;
+                content.push_str(&format!(
+                    "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re f Q\n",
+                    COL_ROYAL_NAVY.0, COL_ROYAL_NAVY.1, COL_ROYAL_NAVY.2, px, py, pill_w, pill_h
+                ));
+                content.push_str(&format!(
+                    "q 1.000 1.000 1.000 rg BT /F2 7.00 Tf {:.2} {:.2} Td ({}) Tj ET Q\n",
+                    px + 6.0,
+                    py + 4.0,
+                    right_str
+                ));
+            } else {
+                content.push_str(&format!(
+                    "BT /F1 7.20 Tf {:.2} {:.2} Td ({}) Tj ET\n",
+                    text_x, text_y, left_safe
+                ));
+                let right_str = format!("Page {} of {}", idx + 1, total_pages);
+                let rw = measure_text(&right_str, 7.5, Font::Regular);
+                content.push_str(&format!(
+                    "BT /F1 7.50 Tf {:.2} {:.2} Td ({}) Tj ET\n",
+                    w - mx - rw,
+                    text_y,
+                    right_str
+                ));
+            }
         }
 
         // Assemble minimal valid PDF 1.4 binary with accurate xref table
@@ -582,64 +858,92 @@ impl PdfDoc {
 }
 
 pub fn render_report_pdf(req: &ReportPdfRequest, settings: &AppSettings) -> Vec<u8> {
-    let footer = format!(
-        "WBIFMS Bill & Allotment Manager  |  {}",
-        chrono::Local::now().format("%d/%m/%Y %I:%M %p")
-    );
-    let mut doc = PdfDoc::new(req.landscape || req.columns.len() >= 8, footer);
+    let modern = req.style.trim().eq_ignore_ascii_case("modern");
+    let footer = if modern {
+        format!(
+            "WBIFMS Bill & Allotment Manager  *  DESIGNER EDITION  |  {}",
+            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+        )
+    } else {
+        format!(
+            "WBIFMS Bill & Allotment Manager  |  {}",
+            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+        )
+    };
+    let mut doc = PdfDoc::new(req.landscape || req.columns.len() >= 8, footer, modern);
 
-    if !settings.office_name.trim().is_empty() {
-        doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
+    if modern {
+        doc.draw_modern_hero(&settings.office_name, &req.title, &req.subtitle);
+    } else {
+        if !settings.office_name.trim().is_empty() {
+            doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
+        }
+        doc.draw_paragraph(&req.title, 11.5, Font::Bold, Align::Center, 2.5);
+        if !req.subtitle.trim().is_empty() {
+            doc.draw_paragraph(req.subtitle.trim(), 8.0, Font::Regular, Align::Center, 4.0);
+        }
+        doc.y -= 4.0;
     }
-    doc.draw_paragraph(&req.title, 11.5, Font::Bold, Align::Center, 2.5);
-    if !req.subtitle.trim().is_empty() {
-        doc.draw_paragraph(req.subtitle.trim(), 8.0, Font::Regular, Align::Center, 4.0);
-    }
-    doc.y -= 4.0;
     doc.draw_table(&req.columns, &req.rows, req.totals.as_deref());
     doc.finish()
 }
 
 pub fn render_multi_section_pdf(req: &MultiSectionReportRequest, settings: &AppSettings) -> Vec<u8> {
+    let modern = req.style.trim().eq_ignore_ascii_case("modern");
     let landscape = req.landscape || req.sections.iter().any(|s| s.columns.len() >= 7);
-    let footer = format!(
-        "WBIFMS Bill & Allotment Manager  |  {}",
-        chrono::Local::now().format("%d/%m/%Y %I:%M %p")
-    );
-    let mut doc = PdfDoc::new(landscape, footer);
+    let footer = if modern {
+        format!(
+            "WBIFMS Bill & Allotment Manager  *  DESIGNER EDITION  |  {}",
+            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+        )
+    } else {
+        format!(
+            "WBIFMS Bill & Allotment Manager  |  {}",
+            chrono::Local::now().format("%d/%m/%Y %I:%M %p")
+        )
+    };
+    let mut doc = PdfDoc::new(landscape, footer, modern);
 
-    if !settings.office_name.trim().is_empty() {
-        doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
-    }
-    doc.draw_paragraph(&req.title, 11.5, Font::Bold, Align::Center, 2.5);
-    if !req.subtitle.trim().is_empty() {
-        doc.draw_paragraph(req.subtitle.trim(), 8.0, Font::Regular, Align::Center, 3.5);
+    if modern {
+        doc.draw_modern_hero(&settings.office_name, &req.title, &req.subtitle);
+    } else {
+        if !settings.office_name.trim().is_empty() {
+            doc.draw_paragraph(settings.office_name.trim(), 10.5, Font::Bold, Align::Center, 2.5);
+        }
+        doc.draw_paragraph(&req.title, 11.5, Font::Bold, Align::Center, 2.5);
+        if !req.subtitle.trim().is_empty() {
+            doc.draw_paragraph(req.subtitle.trim(), 8.0, Font::Regular, Align::Center, 3.5);
+        }
     }
 
     if !req.kpis.is_empty() {
-        doc.y -= 3.0;
-        let kpi_cols: Vec<ReportPdfColumn> = req
-            .kpis
-            .iter()
-            .map(|k| ReportPdfColumn {
-                label: k.label.clone(),
-                align: "center".into(),
-                width: 1.0,
-            })
-            .collect();
-        let kpi_row: Vec<String> = req
-            .kpis
-            .iter()
-            .map(|k| {
-                if k.sub.trim().is_empty() {
-                    k.value.clone()
-                } else {
-                    format!("{}\n{}", k.value, k.sub)
-                }
-            })
-            .collect();
-        doc.draw_table(&kpi_cols, &[kpi_row], None);
-        doc.y -= 6.0;
+        if modern {
+            doc.draw_modern_kpis(&req.kpis);
+        } else {
+            doc.y -= 3.0;
+            let kpi_cols: Vec<ReportPdfColumn> = req
+                .kpis
+                .iter()
+                .map(|k| ReportPdfColumn {
+                    label: k.label.clone(),
+                    align: "center".into(),
+                    width: 1.0,
+                })
+                .collect();
+            let kpi_row: Vec<String> = req
+                .kpis
+                .iter()
+                .map(|k| {
+                    if k.sub.trim().is_empty() {
+                        k.value.clone()
+                    } else {
+                        format!("{}\n{}", k.value, k.sub)
+                    }
+                })
+                .collect();
+            doc.draw_table(&kpi_cols, &[kpi_row], None);
+            doc.y -= 6.0;
+        }
     }
 
     for (idx, sec) in req.sections.iter().enumerate() {
@@ -649,10 +953,14 @@ pub fn render_multi_section_pdf(req: &MultiSectionReportRequest, settings: &AppS
         if idx > 0 {
             doc.y -= 10.0;
         }
-        doc.ensure_space(40.0);
-        doc.draw_paragraph(&sec.title, 9.5, Font::Bold, Align::Left, 2.0);
-        if !sec.subtitle.trim().is_empty() {
-            doc.draw_paragraph(sec.subtitle.trim(), 7.5, Font::Regular, Align::Left, 3.0);
+        if modern {
+            doc.draw_modern_section_header(idx, &sec.title, &sec.subtitle);
+        } else {
+            doc.ensure_space(40.0);
+            doc.draw_paragraph(&sec.title, 9.5, Font::Bold, Align::Left, 2.0);
+            if !sec.subtitle.trim().is_empty() {
+                doc.draw_paragraph(sec.subtitle.trim(), 7.5, Font::Regular, Align::Left, 3.0);
+            }
         }
         if sec.rows.is_empty() {
             doc.draw_paragraph("No records in this section.", 8.0, Font::Regular, Align::Left, 3.0);
@@ -679,7 +987,7 @@ fn fmt_date_ddmmyyyy(raw: &str) -> String {
 
 pub fn render_sanction_orders_pdf(bills: &[BillDetail], settings: &AppSettings) -> Vec<u8> {
     let footer = "WBIFMS Bill & Allotment Manager — Offline Sanction Order";
-    let mut doc = PdfDoc::new(false, footer.to_string());
+    let mut doc = PdfDoc::new(false, footer.to_string(), false);
 
     for (idx, bill) in bills.iter().enumerate() {
         if idx > 0 {
@@ -1036,6 +1344,10 @@ mod tests {
         let mbytes = render_multi_section_pdf(&mreq, &sample_settings());
         assert!(mbytes.starts_with(b"%PDF-1.4"));
         assert!(mbytes.windows(5).any(|w| w == b"%%EOF"));
+        let mtxt = String::from_utf8_lossy(&mbytes);
+        assert!(mtxt.contains("DESIGNER REPORT"));
+        assert!(mtxt.contains("DESIGNER EDITION"));
+        assert!(mtxt.contains("0.118 0.227 0.541 rg"));
 
         let bill = BillDetail {
             bill_id: 1,

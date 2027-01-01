@@ -1019,6 +1019,9 @@ export const api = {
     password: string;
     role: UserRole;
     allowed_modules: ModuleCode[];
+    gdrive_client_id?: string;
+    gdrive_client_secret?: string;
+    gdrive_shared_folder_id?: string;
   }) =>
     requestJson<AuthUser>("/api/users", {
       method: "POST",
@@ -1033,6 +1036,9 @@ export const api = {
       role?: UserRole;
       allowed_modules?: ModuleCode[];
       active?: boolean;
+      gdrive_client_id?: string;
+      gdrive_client_secret?: string;
+      gdrive_shared_folder_id?: string;
     }
   ) =>
     requestJson<AuthUser>(`/api/users/${encodeURIComponent(userId)}`, {

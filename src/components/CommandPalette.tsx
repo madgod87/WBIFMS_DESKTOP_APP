@@ -45,8 +45,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         const res = await api.globalSearch(trimmed, financialYear);
         const filtered = res.filter((item) => {
           if (
-            currentUser.role === "viewer" &&
-            (item.kind === "bill" || item.kind === "fto" || item.kind === "beneficiary")
+            (item.kind === "bill" || item.kind === "fto" || item.kind === "beneficiary") &&
+            !canAccessTab(currentUser, "bills")
           ) {
             return false;
           }
